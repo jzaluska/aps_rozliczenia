@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:mysql1/mysql1.dart';
+import 'package:flutter/services.dart';
 
 class CustomCellWidget extends StatefulWidget {
   final String data;
@@ -40,47 +41,57 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
     return MouseRegion(
       onEnter: (_) => setState(() => _isHovered = true),
       onExit: (_) => setState(() => _isHovered = false),
-      child: Stack(
-        children: [
-          if (widget.columnName == 'dok' || widget.columnName == 'sad' || widget.columnName == 'zc_299_291')
-            Align(
-              alignment: Alignment.center,
-              child: Checkbox(
-                value: _isChecked,
-                onChanged: (bool? value) {
-                  setState(() {
-                    _isChecked = value;
-                  });
-                  widget.onEdit();
-                },
-              ),
-            )
-          else
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 25),
-              child: Align(
+      child: GestureDetector(
+        onTap: () {
+          if (widget.columnName != 'id' && widget.columnName != 'dok' && widget.columnName != 'sad' && widget.columnName != 'zc_299_291') {
+            Clipboard.setData(ClipboardData(text: displayData));
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Skopiowano: $displayData'), duration: const Duration(seconds: 1)),
+            );
+          }
+        },
+        child: Stack(
+          children: [
+            if (widget.columnName == 'dok' || widget.columnName == 'sad' || widget.columnName == 'zc_299_291')
+              Align(
                 alignment: Alignment.center,
-                child: Text(displayData),
-              ),
-            ),
-          if (_isHovered && widget.columnName != 'dok' && widget.columnName != 'sad' && widget.columnName != 'zc_299_291')
-            Align(
-              alignment: Alignment.centerRight,
-              child: SizedBox(
-                height: 35,
-                width: 35,
-                child: IconButton(
-                  iconSize: 20,
-                  icon: const Icon(Icons.edit),
-                  onPressed: widget.onEdit,
+                child: Checkbox(
+                  value: _isChecked,
+                  onChanged: (bool? value) {
+                    setState(() {
+                      _isChecked = value;
+                    });
+                    widget.onEdit();
+                  },
+                ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 25),
+                child: Align(
+                  alignment: Alignment.center,
+                  child: Text(displayData),
                 ),
               ),
-            ),
-        ],
+            if (_isHovered && widget.columnName != 'dok' && widget.columnName != 'sad' && widget.columnName != 'zc_299_291')
+              Align(
+                alignment: Alignment.centerRight,
+                child: SizedBox(
+                  height: 35,
+                  width: 35,
+                  child: IconButton(
+                    iconSize: 20,
+                    icon: const Icon(Icons.edit),
+                    onPressed: widget.onEdit,
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
-} //CustomCellWidgetState
+}
 
 class Trucks extends StatefulWidget {
   const Trucks({super.key});
@@ -131,10 +142,10 @@ class _TrucksState extends State<Trucks> {
         context: context,
         builder: (BuildContext context) {
           return AlertDialog(
-            title: const Text('Edit Data'),
+            title: const Text('Edytuj'),
             content: TextField(
               controller: controller,
-              decoration: const InputDecoration(hintText: 'Enter new data'),
+              decoration: const InputDecoration(hintText: 'Edytuj dane'),
             ),
             actions: <Widget>[
               TextButton(
@@ -191,16 +202,13 @@ class _TrucksState extends State<Trucks> {
     await conn.close();
   }
 
-  DataCell buildCustomCellWidget(Map<String, dynamic> row, String columnName) {
+  DataCell buildCustomCellWidget(Map<String, dynamic> row, String columnName, {String? towarName}) {
     String data = row[columnName]?.toString() ?? '';
-    return DataCell(SizedBox(
-      width: 100, // Set a fixed width
-      child: CustomCellWidget(
-        data: data,
-        columnName: columnName,
-        rowId: row['id']?.toString() ?? '',
-        onEdit: () => _editCell(row['id']?.toString() ?? '', columnName, data),
-      ),
+    return DataCell(CustomCellWidget(
+      data: data,
+      columnName: columnName,
+      rowId: row['id']?.toString() ?? '',
+      onEdit: () => _editCell(row['id']?.toString() ?? '', columnName, data, towarName: towarName),
     ));
   }
 
@@ -297,7 +305,7 @@ class _TrucksState extends State<Trucks> {
                                 data: towar,
                                 columnName: 'towar',
                                 rowId: row['id']?.toString() ?? '',
-                                onEdit: () => _editCell(row['id']?.toString() ?? '', 'towar', towar),
+                                onEdit: () => _editCell(row['id']?.toString() ?? '', 'towar', towar, towarName: towar),
                               ),
                             );
                           }).toList() ?? [],
@@ -309,7 +317,7 @@ class _TrucksState extends State<Trucks> {
                                 data: cena,
                                 columnName: 'cena',
                                 rowId: row['id']?.toString() ?? '',
-                                onEdit: () => _editCell(row['id']?.toString() ?? '', 'cena', cena),
+                                onEdit: () => _editCell(row['id']?.toString() ?? '', 'cena', cena, towarName: row['towary']?.toString() ?? ''),
                               ),
                             );
                           }).toList() ?? [],

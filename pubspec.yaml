@@ -39,7 +39,6 @@ dependencies:
   mysql_client: ^0.0.27
   mysql1: ^0.20.0
   intl: ^0.20.1
-  data_table_2: ^2.5.18
 
 dev_dependencies:
   flutter_test:
