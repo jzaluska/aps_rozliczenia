@@ -1,0 +1,178 @@
+import 'package:flutter/material.dart';
+import 'package:mysql1/mysql1.dart';
+
+class AddTruckDialog extends StatefulWidget {
+  const AddTruckDialog({super.key});
+
+  @override
+  _AddTruckDialogState createState() => _AddTruckDialogState();
+}
+
+class _AddTruckDialogState extends State<AddTruckDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final Map<String, TextEditingController> _controllers = {
+    'id': TextEditingController(),
+    'dostawca': TextEditingController(),
+    'firma_transportowa': TextEditingController(),
+    'uwagi': TextEditingController(),
+  };
+
+  DateTime? _dataZaladunku;
+  final List<Map<String, String>> _towary = [];
+
+  Future<void> _addTruck() async {
+    final settings = ConnectionSettings(
+      host: 'localhost',
+      port: 3306,
+      user: 'flutter_user',
+      db: 'rozliczenia',
+      characterSet: CharacterSet.UTF8MB4,
+    );
+
+    final conn = await MySqlConnection.connect(settings);
+
+    // Insert truck data
+    await conn.query(
+      'INSERT INTO trucks (id, data_zaladunku, dostawca, firma_transportowa, uwagi) VALUES (?, ?, ?, ?, ?)',
+      [
+        _controllers['id']!.text,
+        _dataZaladunku?.toIso8601String(),
+        _controllers['dostawca']!.text,
+        _controllers['firma_transportowa']!.text,
+        _controllers['uwagi']!.text,
+      ],
+    );
+
+    // Insert goods data
+    for (var towar in _towary) {
+      await conn.query(
+        'INSERT INTO goods (truck_id, towar, cena) VALUES (?, ?, ?)',
+        [_controllers['id']!.text, towar['towar'], towar['cena']],
+      );
+    }
+
+    await conn.close();
+  }
+
+  void _showAddTowarDialog() {
+    final towarController = TextEditingController();
+    final cenaController = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Dodaj Towar'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: towarController,
+                decoration: const InputDecoration(labelText: 'Nazwa Towaru'),
+              ),
+              TextField(
+                controller: cenaController,
+                decoration: const InputDecoration(labelText: 'Cena'),
+                keyboardType: TextInputType.number,
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Navigator.pop(context);
+              },
+              child: const Text('Anuluj'),
+            ),
+            TextButton(
+              onPressed: () {
+                setState(() {
+                  _towary.add({
+                    'towar': towarController.text,
+                    'cena': cenaController.text,
+                  });
+                });
+                Navigator.pop(context);
+              },
+              child: const Text('Dodaj'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _selectDate(BuildContext context) async {
+    final DateTime? picked = await showDatePicker(
+      context: context,
+      initialDate: DateTime.now(),
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2101),
+    );
+    if (picked != null && picked != DateTime.now()) {
+      setState(() {
+        _dataZaladunku = picked;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      child: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              children: [
+                for (var entry in _controllers.entries)
+                  TextFormField(
+                    controller: entry.value,
+                    decoration: InputDecoration(labelText: entry.key.replaceAll('_', ' ').capitalize()),
+                  ),
+                ListTile(
+                  title: const Text('Data Załadunku'),
+                  subtitle: Text(_dataZaladunku == null ? 'Wybierz datę' : _dataZaladunku!.toLocal().toString().split(' ')[0]),
+                  onTap: () => _selectDate(context),
+                ),
+                const SizedBox(height: 20),
+                ElevatedButton(
+                  onPressed: _showAddTowarDialog,
+                  child: const Text('Dodaj Towar'),
+                ),
+                const SizedBox(height: 20),
+                ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: _towary.length,
+                  itemBuilder: (context, index) {
+                    return ListTile(
+                      title: Text(_towary[index]['towar']!),
+                      subtitle: Text('Cena: ${_towary[index]['cena']}'),
+                    );
+                  },
+                ),
+                const SizedBox(height: 20),
+                ElevatedButton(
+                  onPressed: () async {
+                    if (_formKey.currentState!.validate()) {
+                      await _addTruck();
+                      Navigator.pop(context);
+                    }
+                  },
+                  child: const Text('Dodaj Auto'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+extension StringExtension on String {
+  String capitalize() {
+    return "${this[0].toUpperCase()}${substring(1)}";
+  }
+}

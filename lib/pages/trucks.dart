@@ -3,6 +3,8 @@ import 'package:intl/intl.dart';
 import 'package:mysql1/mysql1.dart';
 import 'package:flutter/services.dart';
 
+import 'add_truck.dart';
+
 class CustomCellWidget extends StatefulWidget {
   final String data;
   final String columnName;
@@ -223,7 +225,7 @@ class _TrucksState extends State<Trucks> {
           } else if (snapshot.hasError) {
             return Center(child: Text('Error: ${snapshot.error}'));
           } else if (!snapshot.hasData || snapshot.data!.isEmpty) {
-            return const Center(child: Text('No data found'));
+            return const Center(child: Text('Brak danych'));
           } else {
             final data = snapshot.data!;
             final groupedData = <String, Map<String, dynamic>>{};
@@ -330,6 +332,15 @@ class _TrucksState extends State<Trucks> {
             );
           }
         },
+      ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: () {
+          showDialog(context: context, builder: (context) => const AddTruckDialog());
+          setState(() {
+            _trucksData = fetchTrucksData();
+          });
+        },
+        child: const Icon(Icons.add),
       ),
     );
   }

@@ -91,18 +91,18 @@ class _MyHomePageState extends State<MyHomePage> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton(
-        tooltip: 'Dodaj',
-        onPressed: () {
-          final event = CalendarEventData(
-            date: DateTime(2024, 12, 16),
-            title: 'Tescik',
-          );
-
-          CalendarControllerProvider.of(context).controller.add(event);
-        },
-        child: const Icon(Icons.add),
-      ),
+      // floatingActionButton: FloatingActionButton(
+      //   tooltip: 'Dodaj',
+      //   onPressed: () {
+      //     final event = CalendarEventData(
+      //       date: DateTime(2024, 12, 16),
+      //       title: 'Tescik',
+      //     );
+      //
+      //     CalendarControllerProvider.of(context).controller.add(event);
+      //   },
+      //   child: const Icon(Icons.add),
+      // ),
     );
   }
 }
