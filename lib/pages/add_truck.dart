@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:mysql1/mysql1.dart';
 
 class AddTruckDialog extends StatefulWidget {
@@ -46,8 +47,8 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
     // Insert goods data
     for (var towar in _towary) {
       await conn.query(
-        'INSERT INTO goods (truck_id, towar, cena) VALUES (?, ?, ?)',
-        [_controllers['id']!.text, towar['towar'], towar['cena']],
+        'INSERT INTO goods (truck_id, towar, cena, ilosc_palet) VALUES (?, ?, ?, ?)',
+        [_controllers['id']!.text, towar['towar'], towar['cena'], towar['ilosc_palet']],
       );
     }
 
@@ -56,6 +57,7 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
 
   void _showAddTowarDialog() {
     final towarController = TextEditingController();
+    final paletyController = TextEditingController();
     final cenaController = TextEditingController();
 
     showDialog(
@@ -71,9 +73,16 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
                 decoration: const InputDecoration(labelText: 'Nazwa Towaru'),
               ),
               TextField(
+                controller: paletyController,
+                decoration: const InputDecoration(labelText: 'Ilosc Palet'),
+                keyboardType: const TextInputType.numberWithOptions(),
+                inputFormatters: [NumberDotInputFormatter()],
+              ),
+              TextField(
                 controller: cenaController,
                 decoration: const InputDecoration(labelText: 'Cena'),
-                keyboardType: TextInputType.number,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: [NumberDotInputFormatter()],
               ),
             ],
           ),
@@ -89,6 +98,7 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
                 setState(() {
                   _towary.add({
                     'towar': towarController.text,
+                    'ilosc_palet': paletyController.text,
                     'cena': cenaController.text,
                   });
                 });
@@ -148,7 +158,7 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
                   itemBuilder: (context, index) {
                     return ListTile(
                       title: Text(_towary[index]['towar']!),
-                      subtitle: Text('Cena: ${_towary[index]['cena']}'),
+                      subtitle: Text('${_towary[index]['ilosc_palet']} palet | Cena: ${_towary[index]['cena']}'),
                     );
                   },
                 ),
@@ -168,6 +178,17 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
         ),
       ),
     );
+  }
+}
+
+class NumberDotInputFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
+    String newText = newValue.text.replaceAll(',', '.');
+    if (RegExp(r'^[0-9.]*$').hasMatch(newText)) {
+      return newValue.copyWith(text: newText);
+    }
+    return oldValue;
   }
 }
 

@@ -26,7 +26,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
-  Win32Window::Size size(1280, 720);
+  Win32Window::Size size(2002, 1120);
   if (!window.Create(L"aps_rozliczenia", origin, size)) {
     return EXIT_FAILURE;
   }

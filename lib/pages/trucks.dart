@@ -19,6 +19,7 @@ class CustomCellWidget extends StatefulWidget {
 
 class _CustomCellWidgetState extends State<CustomCellWidget> {
   bool _isHovered = false;
+  bool _isClicked = false;
   bool? _isChecked;
 
   @override
@@ -52,6 +53,8 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
             );
           }
         },
+        onTapDown: (_) => setState(() => _isClicked = true),
+        onTapUp: (_) => setState(() => _isClicked = false),
         child: Stack(
           children: [
             if (widget.columnName == 'dok' || widget.columnName == 'sad' || widget.columnName == 'zc_299_291')
@@ -68,17 +71,26 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
                 ),
               )
             else
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 25),
+              Container(
+                width: widget.columnName == 'uwagi' ? 400 : null,
+                decoration: _isHovered
+                    ? BoxDecoration(
+                  color: _isClicked ? Colors.grey.shade300 : (_isHovered ? Colors.grey.shade200 : null),
+                  borderRadius: BorderRadius.circular(16),
+                )
+                    : null,
+                margin: const EdgeInsets.all(3),
+                padding: const EdgeInsets.symmetric(horizontal: 35),
                 child: Align(
                   alignment: Alignment.center,
-                  child: Text(displayData),
+                  child: Text(displayData, textAlign: TextAlign.center, softWrap: true,),
                 ),
               ),
             if (_isHovered && widget.columnName != 'dok' && widget.columnName != 'sad' && widget.columnName != 'zc_299_291')
               Align(
                 alignment: Alignment.centerRight,
-                child: SizedBox(
+                child: Container(
+                  margin: const EdgeInsets.all(8),
                   height: 35,
                   width: 35,
                   child: IconButton(
@@ -121,10 +133,10 @@ class _TrucksState extends State<Trucks> {
 
     final conn = await MySqlConnection.connect(settings);
     final results = await conn.query('''
-      SELECT t.*, g.id AS goods_id, g.towar, g.cena
-      FROM trucks t
-      LEFT JOIN goods g ON t.id = g.truck_id
-      ORDER BY t.id, g.id
+    SELECT t.*, g.id AS goods_id, g.towar, g.cena, g.ilosc_palet
+    FROM trucks t
+    LEFT JOIN goods g ON t.id = g.truck_id
+    ORDER BY t.id, g.id
     ''');
     await conn.close();
 
@@ -190,7 +202,7 @@ class _TrucksState extends State<Trucks> {
     );
 
     final conn = await MySqlConnection.connect(settings);
-    if (columnName == 'towar' || columnName == 'cena') {
+    if (columnName == 'towar' || columnName == 'cena' || columnName == 'ilosc_palet') {
       await conn.query(
         'UPDATE goods SET $columnName = ? WHERE truck_id = ? AND towar = ?',
         [newData, rowId, towarName],
@@ -206,6 +218,7 @@ class _TrucksState extends State<Trucks> {
 
   DataCell buildCustomCellWidget(Map<String, dynamic> row, String columnName, {String? towarName}) {
     String data = row[columnName]?.toString() ?? '';
+
     return DataCell(CustomCellWidget(
       data: data,
       columnName: columnName,
@@ -230,6 +243,12 @@ class _TrucksState extends State<Trucks> {
             final data = snapshot.data!;
             final groupedData = <String, Map<String, dynamic>>{};
 
+            data.sort((a, b) {
+              final numA = int.tryParse(a['id'].split(' ').first.split('-').last) ?? 0;
+              final numB = int.tryParse(b['id'].split(' ').first.split('-').last) ?? 0;
+              return numB.compareTo(numA); // Sort in descending order
+            });
+
             for (var row in data) {
               final id = row['id']?.toString() ?? '';
               if (!groupedData.containsKey(id)) {
@@ -250,10 +269,12 @@ class _TrucksState extends State<Trucks> {
                   'uwagi': row['uwagi'],
                   'towary': <String>[],
                   'ceny': <String>[],
+                  'ilosc_palet': <String>[],
                 };
               }
               groupedData[id]?['towary']?.add(row['towar']?.toString() ?? '');
               groupedData[id]?['ceny']?.add(row['cena']?.toString() ?? '');
+              groupedData[id]?['ilosc_palet']?.add(row['ilosc_palet']?.toString() ?? '');
             }
 
             return SingleChildScrollView(
@@ -263,25 +284,25 @@ class _TrucksState extends State<Trucks> {
                 child: DataTable(
                   headingRowHeight: 50,
                   dataRowMaxHeight: 100,
-                  columnSpacing: 10,
-
+                  columnSpacing: 0,
                   columns: const [
-                    DataColumn(label: Text('ID'), headingRowAlignment: MainAxisAlignment.start),
-                    DataColumn(label: Text('Data Załadunku'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('Dostawca'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('Firma Transportowa'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('Transport [€]'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('Nr Rej Auta'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('FV Transport'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('Data Rozładunku'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('Agencja Celna'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('Dok'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('FV Agencja'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('SAD'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('ZC 299/291'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('Uwagi'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('Towary'), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text('Ceny'), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' ID '), headingRowAlignment: MainAxisAlignment.start),
+                    DataColumn(label: Text(' Data Załadunku  '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' Dostawca '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' Firma Transportowa '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' Transport [€] '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' Nr Rej Auta '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' FV Transport '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' Data Rozładunku '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' Agencja Celna '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' Dok '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' FV Agencja '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' SAD '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' ZC 299/291 '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' Uwagi '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' Towary '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' Ilość Palet '), headingRowAlignment: MainAxisAlignment.center),
+                    DataColumn(label: Text(' Ceny '), headingRowAlignment: MainAxisAlignment.center),
                   ],
                   rows: groupedData.values.map((row) {
                     return DataRow(
@@ -313,13 +334,31 @@ class _TrucksState extends State<Trucks> {
                           }).toList() ?? [],
                         )),
                         DataCell(Column(
-                          children: row['ceny']?.map<Widget>((cena) {
+                          children: row['ilosc_palet']?.asMap().entries.map<Widget>((entry) {
+                            int index = entry.key;
+                            String iloscPalet = entry.value;
+                            String towar = row['towary']?[index] ?? '';
+                            return Expanded(
+                              child: CustomCellWidget(
+                                data: iloscPalet,
+                                columnName: 'ilosc_palet',
+                                rowId: row['id']?.toString() ?? '',
+                                onEdit: () => _editCell(row['id']?.toString() ?? '', 'ilosc_palet', iloscPalet, towarName: towar),
+                              ),
+                            );
+                          }).toList() ?? [],
+                        )),
+                        DataCell(Column(
+                          children: row['ceny']?.asMap().entries.map<Widget>((entry) {
+                            int index = entry.key;
+                            String cena = entry.value;
+                            String towar = row['towary']?[index] ?? '';
                             return Expanded(
                               child: CustomCellWidget(
                                 data: cena,
                                 columnName: 'cena',
                                 rowId: row['id']?.toString() ?? '',
-                                onEdit: () => _editCell(row['id']?.toString() ?? '', 'cena', cena, towarName: row['towary']?.toString() ?? ''),
+                                onEdit: () => _editCell(row['id']?.toString() ?? '', 'cena', cena, towarName: towar),
                               ),
                             );
                           }).toList() ?? [],
