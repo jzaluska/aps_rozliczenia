@@ -48,7 +48,12 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
     for (var towar in _towary) {
       await conn.query(
         'INSERT INTO goods (truck_id, towar, cena, ilosc_palet) VALUES (?, ?, ?, ?)',
-        [_controllers['id']!.text, towar['towar'], towar['cena'], towar['ilosc_palet']],
+        [
+          _controllers['id']!.text,
+          towar['towar'],
+          towar['cena'],
+          towar['ilosc_palet']
+        ],
       );
     }
 
@@ -81,7 +86,8 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
               TextField(
                 controller: cenaController,
                 decoration: const InputDecoration(labelText: 'Cena'),
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
                 inputFormatters: [NumberDotInputFormatter()],
               ),
             ],
@@ -129,8 +135,9 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
   @override
   Widget build(BuildContext context) {
     return Dialog(
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 500),
+        padding: const EdgeInsets.all(24.0),
         child: Form(
           key: _formKey,
           child: SingleChildScrollView(
@@ -139,18 +146,19 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
                 for (var entry in _controllers.entries)
                   TextFormField(
                     controller: entry.value,
-                    decoration: InputDecoration(labelText: entry.key.replaceAll('_', ' ').capitalize()),
+                    decoration: InputDecoration(
+                        labelText: entry.key.replaceAll('_', ' ').capitalize()),
                   ),
                 ListTile(
                   title: const Text('Data Załadunku'),
-                  subtitle: Text(_dataZaladunku == null ? 'Wybierz datę' : _dataZaladunku!.toLocal().toString().split(' ')[0]),
+                  subtitle: Text(_dataZaladunku == null
+                      ? 'Wybierz datę'
+                      : _dataZaladunku!.toLocal().toString().split(' ')[0]),
                   onTap: () => _selectDate(context),
                 ),
-                const SizedBox(height: 20),
-                ElevatedButton(
-                  onPressed: _showAddTowarDialog,
-                  child: const Text('Dodaj Towar'),
-                ),
+                const SizedBox(height: 10),
+                Text('Towary:',
+                    style: Theme.of(context).textTheme.headlineSmall),
                 const SizedBox(height: 20),
                 ListView.builder(
                   shrinkWrap: true,
@@ -158,19 +166,30 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
                   itemBuilder: (context, index) {
                     return ListTile(
                       title: Text(_towary[index]['towar']!),
-                      subtitle: Text('${_towary[index]['ilosc_palet']} palet | Cena: ${_towary[index]['cena']}'),
+                      subtitle: Text(
+                          '${_towary[index]['ilosc_palet']} palet | Cena: ${_towary[index]['cena']}'),
                     );
                   },
                 ),
                 const SizedBox(height: 20),
-                ElevatedButton(
-                  onPressed: () async {
-                    if (_formKey.currentState!.validate()) {
-                      await _addTruck();
-                      Navigator.pop(context);
-                    }
-                  },
-                  child: const Text('Dodaj Auto'),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  mainAxisSize: MainAxisSize.max,
+                  children: [
+                    ElevatedButton(
+                      onPressed: _showAddTowarDialog,
+                      child: const Text('Dodaj Towar'),
+                    ),
+                    ElevatedButton(
+                      onPressed: () async {
+                        if (_formKey.currentState!.validate()) {
+                          await _addTruck();
+                          Navigator.pop(context);
+                        }
+                      },
+                      child: const Text('Dodaj Auto'),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -183,7 +202,8 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
 
 class NumberDotInputFormatter extends TextInputFormatter {
   @override
-  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
+  TextEditingValue formatEditUpdate(
+      TextEditingValue oldValue, TextEditingValue newValue) {
     String newText = newValue.text.replaceAll(',', '.');
     if (RegExp(r'^[0-9.]*$').hasMatch(newText)) {
       return newValue.copyWith(text: newText);

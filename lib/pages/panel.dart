@@ -73,6 +73,11 @@ class PanelWidget extends StatefulWidget {
 class _PanelWidgetState extends State<PanelWidget> {
   List<Map<String, dynamic>> _trucks = [];
 
+  int _autaWDrodze = 0;
+  int _brakDokumentow = 0;
+  int _brakFvZaTransport = 0;
+  int _gotoweWDrodze = 0;
+
   @override
   void initState() {
     super.initState();
@@ -88,21 +93,60 @@ class _PanelWidgetState extends State<PanelWidget> {
     );
 
     final conn = await MySqlConnection.connect(settings);
-    final truckResults = await conn.query('SELECT id, dostawca FROM trucks');
+    final truckResults = await conn.query('''
+    SELECT id, dostawca, data_rozladunku, fv_za_transport, dok, sad, zc_299_291 
+    FROM trucks
+  ''');
     final List<Map<String, dynamic>> trucks = [];
+
+    int autaWDrodze = 0;
+    int brakDokumentow = 0;
+    int brakFvZaTransport = 0;
+    int gotoweWDrodze = 0;
 
     for (var truckRow in truckResults) {
       final truckId = truckRow['id'];
-      final goodsResults = await conn
-          .query('SELECT towar FROM goods WHERE truck_id = ?', [truckId]);
-      final List<String> towary =
-          goodsResults.map((row) => row['towar'].toString()).toList();
+      final goodsResults = await conn.query('SELECT towar FROM goods WHERE truck_id = ?', [truckId]);
+      final List<String> towary = goodsResults.map((row) => row['towar'].toString()).toList();
+
+      final dok = int.tryParse(truckRow['dok'].toString()) ?? 0;
+      final sad = int.tryParse(truckRow['sad'].toString()) ?? 0;
+      final zc299291 = int.tryParse(truckRow['zc_299_291'].toString()) ?? 0;
 
       trucks.add({
         'id': truckRow['id'],
         'dostawca': truckRow['dostawca'],
         'towary': towary.join(', '),
+        'data_rozladunku': truckRow['data_rozladunku'],
+        'fv_za_transport': truckRow['fv_za_transport'],
+        'dok': dok,
+        'sad': sad,
+        'zc_299_291': zc299291,
       });
+
+      // Update counts for InfoCards
+      if (sad == 0 || zc299291 == 0) {
+        autaWDrodze++;
+        if (dok == 0) {
+          brakDokumentow++;
+        }
+        if (truckRow['fv_za_transport'] == null || truckRow['fv_za_transport'].isEmpty) {
+          brakFvZaTransport++;
+        }
+        if (dok != 0 && truckRow['fv_za_transport'] != null && !truckRow['fv_za_transport'].isEmpty) {
+          gotoweWDrodze++;
+        }
+      }
+
+
+      // Create and add calendar event
+      if (truckRow['data_rozladunku'] != null) {
+        final event = CalendarEventData(
+          date: truckRow['data_rozladunku'],
+          title: '${truckRow['id']} - ${truckRow['dostawca']}',
+        );
+        CalendarControllerProvider.of(context).controller.add(event);
+      }
     }
 
     await conn.close();
@@ -114,6 +158,11 @@ class _PanelWidgetState extends State<PanelWidget> {
         final numB = int.tryParse(b['id'].split(' ').first.split('-').last) ?? 0;
         return numB.compareTo(numA); // Sort descending
       });
+
+      _autaWDrodze = autaWDrodze;
+      _brakDokumentow = brakDokumentow;
+      _brakFvZaTransport = brakFvZaTransport;
+      _gotoweWDrodze = gotoweWDrodze;
     });
   }
 
@@ -132,7 +181,6 @@ class _PanelWidgetState extends State<PanelWidget> {
                 child: Align(
                   alignment: Alignment.bottomCenter,
                   child: ListView.builder(
-
                     clipBehavior: Clip.none,
                     scrollDirection: Axis.vertical,
                     itemCount: _trucks.length,
@@ -145,14 +193,10 @@ class _PanelWidgetState extends State<PanelWidget> {
                       return Column(
                         children: [
                           ListTile(
-                            contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 16.0, vertical: 12.0),
-                            tileColor:
-                                Theme.of(context).colorScheme.primaryContainer,
-                            leading: Icon(Icons.fire_truck,
-                                color: Theme.of(context).colorScheme.primary),
-                            trailing: const Icon(Icons.arrow_forward_ios,
-                                color: Colors.blue),
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+                            tileColor: Theme.of(context).colorScheme.primaryContainer,
+                            leading: Icon(Icons.fire_truck, color: Theme.of(context).colorScheme.primary),
+                            trailing: const Icon(Icons.arrow_forward_ios, color: Colors.blue),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(24),
                             ),
@@ -167,64 +211,67 @@ class _PanelWidgetState extends State<PanelWidget> {
                 ),
               ),
               const SizedBox(width: 20),
-              const Expanded(
-                child: Column(mainAxisSize: MainAxisSize.max, children: [
-                  Expanded(
-                    child: Row(
-                      children: [
-                        InfoCard(
-                          title: 'Auta w drodze',
-                          count: '7',
-                          color: Colors.blue,
-                        ),
-                        SizedBox(width: 20),
-                        InfoCard(
-                          title: 'Brak dokumentów',
-                          count: '2',
-                          color: Colors.red,
-                        ),
-                      ],
-                    ),
-                  ),
-                  SizedBox(height: 20),
-                  Expanded(
-                    child: Row(
-                      children: [
-                        InfoCard(
-                          title: 'Brak fv transport',
-                          count: '4',
-                          color: Colors.yellow,
-                        ),
-                        SizedBox(width: 20),
-                        InfoCard(
-                          title: 'Gotowe, w drodze',
-                          count: '3',
-                          color: Colors.green,
-                        ),
-                      ],
-                    ),
-                  ),
-                  SizedBox(height: 20),
-                  Expanded(
-                    flex: 4,
-                    child: Card(
-                      clipBehavior: Clip.antiAliasWithSaveLayer,
-                      elevation: 5.0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.all(Radius.circular(24.0)),
-                      ),
-                      child: Column(
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.max,
+                  children: [
+                    Expanded(
+                      child: Row(
                         children: [
-                          Expanded(
-                            child: MonthView(
-                              cellAspectRatio: 1.34,
-                            ),
+                          InfoCard(
+                            title: 'Auta w drodze',
+                            count: '$_autaWDrodze',
+                            color: Colors.blue,
+                          ),
+                          const SizedBox(width: 20),
+                          InfoCard(
+                            title: 'Brak dokumentów',
+                            count: '$_brakDokumentow',
+                            color: Colors.red,
                           ),
                         ],
                       ),
                     ),
-                  ),
-                ]),
+                    const SizedBox(height: 20),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          InfoCard(
+                            title: 'Brak fv za transport',
+                            count: '$_brakFvZaTransport',
+                            color: Colors.yellow,
+                          ),
+                          const SizedBox(width: 20),
+                          InfoCard(
+                            title: 'Gotowe, w drodze',
+                            count: '$_gotoweWDrodze',
+                            color: Colors.green,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    const Expanded(
+                      flex: 4,
+                      child: Card(
+                        clipBehavior: Clip.antiAliasWithSaveLayer,
+                        elevation: 5.0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.all(Radius.circular(24.0)),
+                        ),
+                        child: Column(
+                          children: [
+                            Expanded(
+                              child: MonthView(
+                                cellAspectRatio: 1.34,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           ),
