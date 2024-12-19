@@ -125,10 +125,11 @@ class _TrucksState extends State<Trucks> {
 
   Future<List<Map<String, dynamic>>> fetchTrucksData() async {
     final settings = ConnectionSettings(
-      host: 'localhost',
+      host: '192.168.1.125',
       port: 3306,
       user: 'flutter_user',
-      db: 'rozliczenia',
+      db: 'program',
+      characterSet: CharacterSet.UTF8MB4,
     );
 
     final conn = await MySqlConnection.connect(settings);
@@ -201,10 +202,11 @@ class _TrucksState extends State<Trucks> {
 
   Future<void> _updateDatabase(String rowId, String columnName, String newData, {String? towarName}) async {
     final settings = ConnectionSettings(
-      host: 'localhost',
+      host: '192.168.1.125',
       port: 3306,
       user: 'flutter_user',
-      db: 'rozliczenia',
+      db: 'program',
+      characterSet: CharacterSet.UTF8MB4,
     );
 
     final conn = await MySqlConnection.connect(settings);
@@ -224,10 +226,11 @@ class _TrucksState extends State<Trucks> {
 
   Future<void> _deleteRow(String rowId) async {
     final settings = ConnectionSettings(
-      host: 'localhost',
+      host: '192.168.1.125',
       port: 3306,
       user: 'flutter_user',
-      db: 'rozliczenia',
+      db: 'program',
+      characterSet: CharacterSet.UTF8MB4,
     );
 
     final conn = await MySqlConnection.connect(settings);

@@ -86,10 +86,10 @@ class _PanelWidgetState extends State<PanelWidget> {
 
   Future<void> fetchTrucksData() async {
     final settings = ConnectionSettings(
-      host: 'localhost',
+      host: '192.168.1.125',
       port: 3306,
       user: 'flutter_user',
-      db: 'rozliczenia',
+      db: 'program',
     );
 
     final conn = await MySqlConnection.connect(settings);

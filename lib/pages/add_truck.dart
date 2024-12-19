@@ -23,10 +23,10 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
 
   Future<void> _addTruck() async {
     final settings = ConnectionSettings(
-      host: 'localhost',
+      host: '192.168.1.125',
       port: 3306,
       user: 'flutter_user',
-      db: 'rozliczenia',
+      db: 'program',
       characterSet: CharacterSet.UTF8MB4,
     );
 
