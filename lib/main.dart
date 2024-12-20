@@ -86,8 +86,8 @@ class _MyHomePageState extends State<MyHomePage> {
           ),
           const VerticalDivider(thickness: 1, width: 1),
           Expanded(
-              // Display the widget corresponding to the selected index
-              child: _destinationWidgets[_selectedIndex],
+            // Display the widget corresponding to the selected index
+            child: _destinationWidgets[_selectedIndex],
           ),
         ],
       ),

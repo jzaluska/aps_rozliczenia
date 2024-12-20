@@ -23,10 +23,10 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
 
   Future<void> _addTruck() async {
     final settings = ConnectionSettings(
-      host: '192.168.1.125',
+      host: 'localhost',
       port: 3306,
       user: 'flutter_user',
-      db: 'program',
+      db: 'rozliczenia',
       characterSet: CharacterSet.UTF8MB4,
     );
 
@@ -87,7 +87,7 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
                 controller: cenaController,
                 decoration: const InputDecoration(labelText: 'Cena'),
                 keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
+                const TextInputType.numberWithOptions(decimal: true),
                 inputFormatters: [NumberDotInputFormatter()],
               ),
             ],

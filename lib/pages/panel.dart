@@ -44,17 +44,17 @@ class InfoCard extends StatelessWidget {
               child: Text(
                 title,
                 style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      fontSize: 16.0,
-                      fontWeight: FontWeight.w500,
-                    ),
+                  fontSize: 16.0,
+                  fontWeight: FontWeight.w500,
+                ),
               ),
             ),
             Text(
               count,
               style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                    fontSize: 24.0,
-                    fontWeight: FontWeight.bold,
-                  ),
+                fontSize: 24.0,
+                fontWeight: FontWeight.bold,
+              ),
             ),
           ],
         ),
@@ -86,10 +86,10 @@ class _PanelWidgetState extends State<PanelWidget> {
 
   Future<void> fetchTrucksData() async {
     final settings = ConnectionSettings(
-      host: '192.168.1.125',
+      host: 'localhost',
       port: 3306,
       user: 'flutter_user',
-      db: 'program',
+      db: 'rozliczenia',
     );
 
     final conn = await MySqlConnection.connect(settings);
