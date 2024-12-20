@@ -125,11 +125,10 @@ class _TrucksState extends State<Trucks> {
 
   Future<List<Map<String, dynamic>>> fetchTrucksData() async {
     final settings = ConnectionSettings(
-      host: '192.168.1.125',
+      host: 'localhost',
       port: 3306,
       user: 'flutter_user',
-      db: 'program',
-      characterSet: CharacterSet.UTF8MB4,
+      db: 'rozliczenia',
     );
 
     final conn = await MySqlConnection.connect(settings);
@@ -151,17 +150,17 @@ class _TrucksState extends State<Trucks> {
       setState(() {
         _trucksData = fetchTrucksData();
       });
-    } else if (columnName == 'data_zaladunku' || columnName == 'data_rozladunku') {
-      DateTime initialDate = DateTime.tryParse(data) ?? DateTime.now();
-      DateTime? picked = await showDatePicker(
+    } else if (columnName == 'data_rozladunku' || columnName == 'data_zaladunku') {
+      DateTime? pickedDate = await showDatePicker(
         context: context,
-        initialDate: initialDate,
+        initialDate: DateTime.tryParse(data) ?? DateTime.now(),
         firstDate: DateTime(2000),
         lastDate: DateTime(2101),
       );
-      if (picked != null && picked != initialDate) {
-        String newData = DateFormat('yyyy-MM-dd').format(picked);
-        await _updateDatabase(rowId, columnName, newData);
+
+      if (pickedDate != null) {
+        String newData = DateFormat('yyyy-MM-dd').format(pickedDate);
+        await _updateDatabase(rowId, columnName, newData, towarName: towarName);
         setState(() {
           _trucksData = fetchTrucksData();
         });
@@ -192,6 +191,15 @@ class _TrucksState extends State<Trucks> {
       );
 
       if (newData != null && newData != data) {
+        if (columnName == 'data_zaladunku' || columnName == 'data_rozladunku') {
+          try {
+            DateTime parsedDate = DateTime.parse(newData);
+            newData = DateFormat('yyyy-MM-dd').format(parsedDate);
+          } catch (e) {
+            // Handle invalid date format
+            return;
+          }
+        }
         await _updateDatabase(rowId, columnName, newData, towarName: towarName);
         setState(() {
           _trucksData = fetchTrucksData();
@@ -202,11 +210,10 @@ class _TrucksState extends State<Trucks> {
 
   Future<void> _updateDatabase(String rowId, String columnName, String newData, {String? towarName}) async {
     final settings = ConnectionSettings(
-      host: '192.168.1.125',
+      host: 'localhost',
       port: 3306,
       user: 'flutter_user',
-      db: 'program',
-      characterSet: CharacterSet.UTF8MB4,
+      db: 'rozliczenia',
     );
 
     final conn = await MySqlConnection.connect(settings);
@@ -222,30 +229,6 @@ class _TrucksState extends State<Trucks> {
       );
     }
     await conn.close();
-  }
-
-  Future<void> _deleteRow(String rowId) async {
-    final settings = ConnectionSettings(
-      host: '192.168.1.125',
-      port: 3306,
-      user: 'flutter_user',
-      db: 'program',
-      characterSet: CharacterSet.UTF8MB4,
-    );
-
-    final conn = await MySqlConnection.connect(settings);
-
-    // Delete all towary associated with the truck
-    await conn.query('DELETE FROM goods WHERE truck_id = ?', [rowId]);
-
-    // Delete the truck
-    await conn.query('DELETE FROM trucks WHERE id = ?', [rowId]);
-
-    await conn.close();
-
-    setState(() {
-      _trucksData = fetchTrucksData();
-    });
   }
 
   DataCell buildCustomCellWidget(Map<String, dynamic> row, String columnName, {String? towarName}) {
@@ -335,7 +318,6 @@ class _TrucksState extends State<Trucks> {
                     DataColumn(label: Text(' Towary '), headingRowAlignment: MainAxisAlignment.center),
                     DataColumn(label: Text(' Ilość Palet '), headingRowAlignment: MainAxisAlignment.center),
                     DataColumn(label: Text(' Ceny '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' Usuń '), headingRowAlignment: MainAxisAlignment.center),
                   ],
                   rows: groupedData.values.map((row) {
                     return DataRow(
@@ -396,12 +378,6 @@ class _TrucksState extends State<Trucks> {
                             );
                           }).toList() ?? [],
                         )),
-                        DataCell(
-                          IconButton(
-                            icon: const Icon(Icons.delete),
-                            onPressed: () => _deleteRow(row['id']?.toString() ?? ''),
-                          ),
-                        ),
                       ],
                     );
                   }).toList(),
@@ -413,11 +389,10 @@ class _TrucksState extends State<Trucks> {
       ),
       floatingActionButton: FloatingActionButton(
         onPressed: () {
-          showDialog(context: context, builder: (context) => const AddTruckDialog()).then(
-                  (value) => setState(() {
-                _trucksData = fetchTrucksData();
-              })
-          );
+          showDialog(context: context, builder: (context) => const AddTruckDialog());
+          setState(() {
+            _trucksData = fetchTrucksData();
+          });
         },
         child: const Icon(Icons.add),
       ),
