@@ -49,7 +49,6 @@ class _MyHomePageState extends State<MyHomePage> {
   int _selectedIndex = 0;
 
   final List<Widget> _destinationWidgets = [
-
     const PanelWidget(),
     const Trucks(),
     const Center(child: Text('Kalendarz', style: TextStyle(fontSize: 24))),
@@ -91,18 +90,6 @@ class _MyHomePageState extends State<MyHomePage> {
           ),
         ],
       ),
-      // floatingActionButton: FloatingActionButton(
-      //   tooltip: 'Dodaj',
-      //   onPressed: () {
-      //     final event = CalendarEventData(
-      //       date: DateTime(2024, 12, 16),
-      //       title: 'Tescik',
-      //     );
-      //
-      //     CalendarControllerProvider.of(context).controller.add(event);
-      //   },
-      //   child: const Icon(Icons.add),
-      // ),
     );
   }
 }

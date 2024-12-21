@@ -11,7 +11,12 @@ class CustomCellWidget extends StatefulWidget {
   final String rowId;
   final VoidCallback onEdit;
 
-  const CustomCellWidget({required this.data, required this.columnName, required this.rowId, required this.onEdit, super.key});
+  const CustomCellWidget(
+      {required this.data,
+      required this.columnName,
+      required this.rowId,
+      required this.onEdit,
+      super.key});
 
   @override
   _CustomCellWidgetState createState() => _CustomCellWidgetState();
@@ -25,7 +30,9 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
   @override
   void initState() {
     super.initState();
-    if (widget.columnName == 'dok' || widget.columnName == 'sad' || widget.columnName == 'zc_299_291') {
+    if (widget.columnName == 'dok' ||
+        widget.columnName == 'sad' ||
+        widget.columnName == 'zc_299_291') {
       _isChecked = widget.data == '1';
     }
   }
@@ -46,10 +53,13 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
       onExit: (_) => setState(() => _isHovered = false),
       child: GestureDetector(
         onTap: () {
-          if (widget.columnName != 'id' && widget.columnName != 'dok' && widget.columnName != 'sad' && widget.columnName != 'zc_299_291') {
+          if (widget.columnName != 'dok' &&
+              widget.columnName != 'sad' &&
+              widget.columnName != 'zc_299_291') {
             Clipboard.setData(ClipboardData(text: displayData));
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Skopiowano: $displayData'), duration: const Duration(seconds: 1)),
+              SnackBar(
+                  content: Text('Skopiowano: $displayData'), duration: const Duration(seconds: 1)),
             );
           }
         },
@@ -57,9 +67,12 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
         onTapUp: (_) => setState(() => _isClicked = false),
         child: Stack(
           children: [
-            if (widget.columnName == 'dok' || widget.columnName == 'sad' || widget.columnName == 'zc_299_291')
+            if (widget.columnName == 'dok' ||
+                widget.columnName == 'sad' ||
+                widget.columnName == 'zc_299_291')
               Align(
                 alignment: Alignment.center,
+                widthFactor: 2.4,
                 child: Checkbox(
                   value: _isChecked,
                   onChanged: (bool? value) {
@@ -75,18 +88,30 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
                 width: widget.columnName == 'uwagi' ? 400 : null,
                 decoration: _isHovered
                     ? BoxDecoration(
-                  color: _isClicked ? Colors.grey.shade300 : (_isHovered ? Colors.grey.shade200 : null),
-                  borderRadius: BorderRadius.circular(16),
-                )
+                        color: _isClicked
+                            ? Theme.of(context).colorScheme.primary.withOpacity(0.2)
+                            : (_isHovered
+                                ? Theme.of(context).colorScheme.primary.withOpacity(0.1)
+                                : null),
+                        borderRadius: BorderRadius.circular(16),
+                      )
                     : null,
                 margin: const EdgeInsets.all(3),
-                padding: const EdgeInsets.symmetric(horizontal: 35),
+                padding: const EdgeInsets.symmetric(horizontal: 30),
                 child: Align(
                   alignment: Alignment.center,
-                  child: Text(displayData, textAlign: TextAlign.center, softWrap: true,),
+                  child: Text(
+                    displayData,
+                    textAlign: TextAlign.center,
+                    softWrap: true,
+                  ),
                 ),
               ),
-            if (_isHovered && widget.columnName != 'dok' && widget.columnName != 'sad' && widget.columnName != 'zc_299_291')
+            if (_isHovered &&
+                widget.columnName != 'id' &&
+                widget.columnName != 'dok' &&
+                widget.columnName != 'sad' &&
+                widget.columnName != 'zc_299_291')
               Align(
                 alignment: Alignment.centerRight,
                 child: Container(
@@ -94,6 +119,7 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
                   height: 35,
                   width: 35,
                   child: IconButton(
+                    padding: EdgeInsets.zero,
                     iconSize: 20,
                     icon: const Icon(Icons.edit),
                     onPressed: widget.onEdit,
@@ -116,11 +142,35 @@ class Trucks extends StatefulWidget {
 
 class _TrucksState extends State<Trucks> {
   late Future<List<Map<String, dynamic>>> _trucksData;
+  final ScrollController _scrollController = ScrollController();
+  bool _isHovered = false;
+  bool _isAtTop = true;
 
   @override
   void initState() {
     super.initState();
     _trucksData = fetchTrucksData();
+    _scrollController.addListener(_scrollListener);
+  }
+
+  void _scrollListener() {
+    if (_scrollController.position.atEdge) {
+      if (_scrollController.position.pixels == 0) {
+        setState(() {
+          _isAtTop = true;
+        });
+      }
+    } else {
+      setState(() {
+        _isAtTop = false;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
   }
 
   Future<List<Map<String, dynamic>>> fetchTrucksData() async {
@@ -200,7 +250,8 @@ class _TrucksState extends State<Trucks> {
     }
   }
 
-  Future<void> _updateDatabase(String rowId, String columnName, String newData, {String? towarName}) async {
+  Future<void> _updateDatabase(String rowId, String columnName, String newData,
+      {String? towarName}) async {
     final settings = ConnectionSettings(
       host: 'localhost',
       port: 3306,
@@ -259,6 +310,27 @@ class _TrucksState extends State<Trucks> {
     ));
   }
 
+  final Map<String, String> columnNames = {
+    'id': 'ID',
+    'data_zaladunku': 'Data Załadunku',
+    'dostawca': 'Dostawca',
+    'firma_transportowa': 'Firma Transportowa',
+    'stawka_za_fracht_euro': 'Transport [€]',
+    'nr_rej_auta': 'Nr Rej Auta',
+    'fv_za_transport': 'FV Transport',
+    'data_rozladunku': 'Data Rozładunku',
+    'agencja_celna': 'Agencja Celna',
+    'dok': 'Dok',
+    'fv_od_agencji': 'FV Agencja',
+    'sad': 'SAD',
+    'zc_299_291': 'ZC 299/291',
+    'uwagi': 'Uwagi',
+    'towary': 'Towary',
+    'ilosc_palet': 'Ilość Palet',
+    'ceny': 'Ceny',
+    'usun': 'Usuń',
+  };
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -309,117 +381,97 @@ class _TrucksState extends State<Trucks> {
               groupedData[id]?['ilosc_palet']?.add(row['ilosc_palet']?.toString() ?? '');
             }
 
-            return SingleChildScrollView(
-              scrollDirection: Axis.vertical,
+            return SizedBox(
+              width: double.infinity,
               child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: DataTable(
-                  headingRowHeight: 50,
-                  dataRowMaxHeight: 100,
-                  columnSpacing: 0,
-                  columns: const [
-                    DataColumn(label: Text(' ID '), headingRowAlignment: MainAxisAlignment.start),
-                    DataColumn(label: Text(' Data Załadunku  '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' Dostawca '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' Firma Transportowa '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' Transport [€] '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' Nr Rej Auta '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' FV Transport '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' Data Rozładunku '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' Agencja Celna '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' Dok '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' FV Agencja '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' SAD '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' ZC 299/291 '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' Uwagi '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' Towary '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' Ilość Palet '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' Ceny '), headingRowAlignment: MainAxisAlignment.center),
-                    DataColumn(label: Text(' Usuń '), headingRowAlignment: MainAxisAlignment.center),
-                  ],
-                  rows: groupedData.values.map((row) {
-                    return DataRow(
-                      cells: [
-                        DataCell(Text(row['id']?.toString() ?? '')),
-                        buildCustomCellWidget(row, 'data_zaladunku'),
-                        buildCustomCellWidget(row, 'dostawca'),
-                        buildCustomCellWidget(row, 'firma_transportowa'),
-                        buildCustomCellWidget(row, 'stawka_za_fracht_euro'),
-                        buildCustomCellWidget(row, 'nr_rej_auta'),
-                        buildCustomCellWidget(row, 'fv_za_transport'),
-                        buildCustomCellWidget(row, 'data_rozladunku'),
-                        buildCustomCellWidget(row, 'agencja_celna'),
-                        buildCustomCellWidget(row, 'dok'),
-                        buildCustomCellWidget(row, 'fv_od_agencji'),
-                        buildCustomCellWidget(row, 'sad'),
-                        buildCustomCellWidget(row, 'zc_299_291'),
-                        buildCustomCellWidget(row, 'uwagi'),
-                        DataCell(Column(
-                          children: row['towary']?.map<Widget>((towar) {
-                            return Expanded(
-                              child: CustomCellWidget(
-                                data: towar,
-                                columnName: 'towar',
-                                rowId: row['id']?.toString() ?? '',
-                                onEdit: () => _editCell(row['id']?.toString() ?? '', 'towar', towar, towarName: towar),
-                              ),
-                            );
-                          }).toList() ?? [],
-                        )),
-                        DataCell(Column(
-                          children: row['ilosc_palet']?.asMap().entries.map<Widget>((entry) {
-                            int index = entry.key;
-                            String iloscPalet = entry.value;
-                            String towar = row['towary']?[index] ?? '';
-                            return Expanded(
-                              child: CustomCellWidget(
-                                data: iloscPalet,
-                                columnName: 'ilosc_palet',
-                                rowId: row['id']?.toString() ?? '',
-                                onEdit: () => _editCell(row['id']?.toString() ?? '', 'ilosc_palet', iloscPalet, towarName: towar),
-                              ),
-                            );
-                          }).toList() ?? [],
-                        )),
-                        DataCell(Column(
-                          children: row['ceny']?.asMap().entries.map<Widget>((entry) {
-                            int index = entry.key;
-                            String cena = entry.value;
-                            String towar = row['towary']?[index] ?? '';
-                            return Expanded(
-                              child: CustomCellWidget(
-                                data: cena,
-                                columnName: 'cena',
-                                rowId: row['id']?.toString() ?? '',
-                                onEdit: () => _editCell(row['id']?.toString() ?? '', 'cena', cena, towarName: towar),
-                              ),
-                            );
-                          }).toList() ?? [],
-                        )),
-                        DataCell(
-                          IconButton(
-                            icon: const Icon(Icons.delete),
-                            onPressed: () => _deleteRow(row['id']?.toString() ?? ''),
-                          ),
+                controller: _scrollController,
+                scrollDirection: Axis.vertical,
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: DataTable(
+                    horizontalMargin: 0,
+                    headingRowHeight: 50,
+                    dataRowMaxHeight: 100,
+                    columnSpacing: 0,
+                    columns: columnNames.entries.map((entry) {
+                      return DataColumn(
+                        label: Text(entry.value),
+                        headingRowAlignment: MainAxisAlignment.center,
+                      );
+                    }).toList(),
+                    rows: groupedData.values.map((row) {
+                      int index = groupedData.values.toList().indexOf(row);
+                      return DataRow(
+                        color: WidgetStateProperty.resolveWith<Color?>(
+                          (Set<WidgetState> states) {
+                            if (index % 2 == 0) {
+                              return Theme.of(context).colorScheme.primary.withOpacity(0.1);
+                            }
+                            return null; // Default color for other rows
+                          },
                         ),
-                      ],
-                    );
-                  }).toList(),
+                        cells: columnNames.keys.map((columnName) {
+                          if (columnName == 'usun') {
+                            return DataCell(
+                              Container(
+                                margin: const EdgeInsets.all(15),
+                                child: IconButton(
+                                  icon: const Icon(Icons.delete),
+                                  onPressed: () => _deleteRow(row['id']?.toString() ?? ''),
+                                ),
+                              ),
+                            );
+                          } else if (columnName == 'towary' ||
+                              columnName == 'ilosc_palet' ||
+                              columnName == 'ceny') {
+                            return DataCell(Column(
+                              children: row[columnName]?.asMap().entries.map<Widget>((entry) {
+                                    int index = entry.key;
+                                    String data = entry.value;
+                                    String towar = row['towary']?[index] ?? '';
+                                    return Expanded(
+                                      child: CustomCellWidget(
+                                        data: data,
+                                        columnName: columnName,
+                                        rowId: row['id']?.toString() ?? '',
+                                        onEdit: () => _editCell(
+                                            row['id']?.toString() ?? '', columnName, data,
+                                            towarName: towar),
+                                      ),
+                                    );
+                                  }).toList() ??
+                                  [],
+                            ));
+                          } else {
+                            return buildCustomCellWidget(row, columnName);
+                          }
+                        }).toList(),
+                      );
+                    }).toList(),
+                  ),
                 ),
               ),
             );
           }
         },
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () {
-          showDialog(context: context, builder: (context) => const AddTruckDialog()).then(
-                  (value) => setState(() {
-                _trucksData = fetchTrucksData();
-              })
-          );
-        },
-        child: const Icon(Icons.add),
+      floatingActionButton: MouseRegion(
+        onEnter: (_) => setState(() => _isHovered = true),
+        onExit: (_) => setState(() => _isHovered = false),
+        child: AnimatedOpacity(
+          opacity: _isHovered || _isAtTop ? 1.0 : 0.4,
+          duration: const Duration(milliseconds: 300),
+          child: FloatingActionButton.extended(
+            onPressed: () {
+              showDialog(context: context, builder: (context) => const AddTruckDialog())
+                  .then((value) => setState(() {
+                        _trucksData = fetchTrucksData();
+                      }));
+            },
+            label: const Text('Dodaj auto'),
+            icon: const Icon(Icons.add),
+          ),
+        ),
       ),
     );
   }

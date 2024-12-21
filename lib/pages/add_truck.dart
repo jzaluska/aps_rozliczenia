@@ -6,10 +6,10 @@ class AddTruckDialog extends StatefulWidget {
   const AddTruckDialog({super.key});
 
   @override
-  _AddTruckDialogState createState() => _AddTruckDialogState();
+  AddTruckDialogState createState() => AddTruckDialogState();
 }
 
-class _AddTruckDialogState extends State<AddTruckDialog> {
+class AddTruckDialogState extends State<AddTruckDialog> {
   final _formKey = GlobalKey<FormState>();
   final Map<String, TextEditingController> _controllers = {
     'id': TextEditingController(),
@@ -48,12 +48,7 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
     for (var towar in _towary) {
       await conn.query(
         'INSERT INTO goods (truck_id, towar, cena, ilosc_palet) VALUES (?, ?, ?, ?)',
-        [
-          _controllers['id']!.text,
-          towar['towar'],
-          towar['cena'],
-          towar['ilosc_palet']
-        ],
+        [_controllers['id']!.text, towar['towar'], towar['cena'], towar['ilosc_palet']],
       );
     }
 
@@ -86,8 +81,7 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
               TextField(
                 controller: cenaController,
                 decoration: const InputDecoration(labelText: 'Cena'),
-                keyboardType:
-                const TextInputType.numberWithOptions(decimal: true),
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 inputFormatters: [NumberDotInputFormatter()],
               ),
             ],
@@ -146,8 +140,8 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
                 for (var entry in _controllers.entries)
                   TextFormField(
                     controller: entry.value,
-                    decoration: InputDecoration(
-                        labelText: entry.key.replaceAll('_', ' ').capitalize()),
+                    decoration:
+                        InputDecoration(labelText: entry.key.replaceAll('_', ' ').capitalize()),
                   ),
                 ListTile(
                   title: const Text('Data Załadunku'),
@@ -157,8 +151,7 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
                   onTap: () => _selectDate(context),
                 ),
                 const SizedBox(height: 10),
-                Text('Towary:',
-                    style: Theme.of(context).textTheme.headlineSmall),
+                Text('Towary:', style: Theme.of(context).textTheme.headlineSmall),
                 const SizedBox(height: 20),
                 ListView.builder(
                   shrinkWrap: true,
@@ -202,8 +195,7 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
 
 class NumberDotInputFormatter extends TextInputFormatter {
   @override
-  TextEditingValue formatEditUpdate(
-      TextEditingValue oldValue, TextEditingValue newValue) {
+  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
     String newText = newValue.text.replaceAll(',', '.');
     if (RegExp(r'^[0-9.]*$').hasMatch(newText)) {
       return newValue.copyWith(text: newText);

@@ -32,6 +32,7 @@ class InfoCard extends StatelessWidget {
         clipBehavior: Clip.antiAliasWithSaveLayer,
         color: color,
         elevation: 5.0,
+        margin: const EdgeInsets.all(0),
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(24.0)),
         ),
@@ -39,22 +40,24 @@ class InfoCard extends StatelessWidget {
           mainAxisSize: MainAxisSize.max,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Align(
-              alignment: Alignment.topCenter,
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 5.0),
               child: Text(
                 title,
                 style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                  fontSize: 16.0,
-                  fontWeight: FontWeight.w500,
-                ),
+                      fontSize: 18.0,
+                      fontWeight: FontWeight.w500,
+                    ),
+                textAlign: TextAlign.center,
               ),
             ),
+            const SizedBox(height: 10),
             Text(
               count,
               style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                fontSize: 24.0,
-                fontWeight: FontWeight.bold,
-              ),
+                    fontSize: 30.0,
+                    fontWeight: FontWeight.bold,
+                  ),
             ),
           ],
         ),
@@ -106,8 +109,10 @@ class _PanelWidgetState extends State<PanelWidget> {
 
     for (var truckRow in truckResults) {
       final truckId = truckRow['id'];
-      final goodsResults = await conn.query('SELECT towar FROM goods WHERE truck_id = ?', [truckId]);
-      final List<String> towary = goodsResults.map((row) => row['towar'].toString()).toList();
+      final goodsResults = await conn
+          .query('SELECT towar FROM goods WHERE truck_id = ?', [truckId]);
+      final List<String> towary =
+          goodsResults.map((row) => row['towar'].toString()).toList();
 
       final dok = int.tryParse(truckRow['dok'].toString()) ?? 0;
       final sad = int.tryParse(truckRow['sad'].toString()) ?? 0;
@@ -130,17 +135,19 @@ class _PanelWidgetState extends State<PanelWidget> {
         if (dok == 0) {
           brakDokumentow++;
         }
-        if (truckRow['fv_za_transport'] == null || truckRow['fv_za_transport'].isEmpty) {
+        if (truckRow['fv_za_transport'] == null ||
+            truckRow['fv_za_transport'].isEmpty) {
           brakFvZaTransport++;
         }
-        if (dok != 0 && truckRow['fv_za_transport'] != null && !truckRow['fv_za_transport'].isEmpty) {
+        if (dok != 0 &&
+            truckRow['fv_za_transport'] != null &&
+            !truckRow['fv_za_transport'].isEmpty) {
           gotoweWDrodze++;
         }
       }
 
-
       // Create and add calendar event
-      if (truckRow['data_rozladunku'] != null) {
+      if (truckRow['data_rozladunku'] != null && mounted) {
         final event = CalendarEventData(
           date: truckRow['data_rozladunku'],
           title: '${truckRow['id']} - ${truckRow['dostawca']}',
@@ -154,8 +161,10 @@ class _PanelWidgetState extends State<PanelWidget> {
     setState(() {
       _trucks = trucks;
       _trucks.sort((a, b) {
-        final numA = int.tryParse(a['id'].split(' ').first.split('-').last) ?? 0;
-        final numB = int.tryParse(b['id'].split(' ').first.split('-').last) ?? 0;
+        final numA =
+            int.tryParse(a['id'].split(' ').first.split('-').last) ?? 0;
+        final numB =
+            int.tryParse(b['id'].split(' ').first.split('-').last) ?? 0;
         return numB.compareTo(numA); // Sort descending
       });
 
@@ -193,10 +202,14 @@ class _PanelWidgetState extends State<PanelWidget> {
                       return Column(
                         children: [
                           ListTile(
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
-                            tileColor: Theme.of(context).colorScheme.primaryContainer,
-                            leading: Icon(Icons.fire_truck, color: Theme.of(context).colorScheme.primary),
-                            trailing: const Icon(Icons.arrow_forward_ios, color: Colors.blue),
+                            contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 16.0, vertical: 12.0),
+                            tileColor:
+                                Theme.of(context).colorScheme.primaryContainer,
+                            leading: Icon(Icons.fire_truck,
+                                color: Theme.of(context).colorScheme.primary),
+                            trailing: const Icon(Icons.arrow_forward_ios,
+                                color: Colors.blue),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(24),
                             ),
@@ -223,12 +236,6 @@ class _PanelWidgetState extends State<PanelWidget> {
                             count: '$_autaWDrodze',
                             color: Colors.blue,
                           ),
-                          const SizedBox(width: 20),
-                          InfoCard(
-                            title: 'Brak dokumentów',
-                            count: '$_brakDokumentow',
-                            color: Colors.red,
-                          ),
                         ],
                       ),
                     ),
@@ -240,6 +247,12 @@ class _PanelWidgetState extends State<PanelWidget> {
                             title: 'Brak fv za transport',
                             count: '$_brakFvZaTransport',
                             color: Colors.yellow,
+                          ),
+                          const SizedBox(width: 20),
+                          InfoCard(
+                            title: 'Brak dokumentów',
+                            count: '$_brakDokumentow',
+                            color: Colors.red,
                           ),
                           const SizedBox(width: 20),
                           InfoCard(
