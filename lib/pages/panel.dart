@@ -109,10 +109,9 @@ class _PanelWidgetState extends State<PanelWidget> {
 
     for (var truckRow in truckResults) {
       final truckId = truckRow['id'];
-      final goodsResults = await conn
-          .query('SELECT towar FROM goods WHERE truck_id = ?', [truckId]);
-      final List<String> towary =
-          goodsResults.map((row) => row['towar'].toString()).toList();
+      final goodsResults =
+          await conn.query('SELECT towar FROM goods WHERE truck_id = ?', [truckId]);
+      final List<String> towary = goodsResults.map((row) => row['towar'].toString()).toList();
 
       final dok = int.tryParse(truckRow['dok'].toString()) ?? 0;
       final sad = int.tryParse(truckRow['sad'].toString()) ?? 0;
@@ -135,8 +134,7 @@ class _PanelWidgetState extends State<PanelWidget> {
         if (dok == 0) {
           brakDokumentow++;
         }
-        if (truckRow['fv_za_transport'] == null ||
-            truckRow['fv_za_transport'].isEmpty) {
+        if (truckRow['fv_za_transport'] == null || truckRow['fv_za_transport'].isEmpty) {
           brakFvZaTransport++;
         }
         if (dok != 0 &&
@@ -161,10 +159,8 @@ class _PanelWidgetState extends State<PanelWidget> {
     setState(() {
       _trucks = trucks;
       _trucks.sort((a, b) {
-        final numA =
-            int.tryParse(a['id'].split(' ').first.split('-').last) ?? 0;
-        final numB =
-            int.tryParse(b['id'].split(' ').first.split('-').last) ?? 0;
+        final numA = int.tryParse(a['id'].split(' ').first.split('-').last) ?? 0;
+        final numB = int.tryParse(b['id'].split(' ').first.split('-').last) ?? 0;
         return numB.compareTo(numA); // Sort descending
       });
 
@@ -202,14 +198,12 @@ class _PanelWidgetState extends State<PanelWidget> {
                       return Column(
                         children: [
                           ListTile(
-                            contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 16.0, vertical: 12.0),
-                            tileColor:
-                                Theme.of(context).colorScheme.primaryContainer,
+                            contentPadding:
+                                const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+                            tileColor: Theme.of(context).colorScheme.primaryContainer,
                             leading: Icon(Icons.fire_truck,
                                 color: Theme.of(context).colorScheme.primary),
-                            trailing: const Icon(Icons.arrow_forward_ios,
-                                color: Colors.blue),
+                            trailing: const Icon(Icons.arrow_forward_ios, color: Colors.blue),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(24),
                             ),

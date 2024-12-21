@@ -19,18 +19,9 @@ class MyApp extends StatelessWidget {
           title: 'Flutter Demo',
           theme: ThemeData(
             colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
-            useMaterial3: true,
-          ),
-          darkTheme: ThemeData(
-            // Dark theme
-            colorScheme: ColorScheme.fromSeed(
-              seedColor: Colors.blue,
-              // brightness: Brightness.dark, // Use dark brightness
-            ),
-            useMaterial3: true,
+            brightness: Brightness.light,
           ),
           debugShowCheckedModeBanner: false,
-          themeMode: ThemeMode.system,
           home: const MyHomePage(title: 'APS'),
         ));
   }
