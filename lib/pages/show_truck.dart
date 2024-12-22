@@ -56,9 +56,9 @@ class ShowTruckDialogState extends State<ShowTruckDialog> {
         _controllers['uwagi']!.text = (row['uwagi'] ?? '').toString();
         _dataRozladunku = row['data_rozladunku'];
         _controllers['fv_za_transport']!.text = (row['fv_za_transport'] ?? '').toString();
-        _dok = row['dok'];
-        _sad = row['sad'];
-        _zc_299_291 = row['zc_299_291'];
+        _dok = row['dok'] == 1;
+        _sad = row['sad'] == 1;
+        _zc_299_291 = row['zc_299_291'] == 1;
       });
     }
 

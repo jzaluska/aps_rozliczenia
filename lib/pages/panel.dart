@@ -154,7 +154,9 @@ class _PanelWidgetState extends State<PanelWidget> {
           date: truckRow['data_rozladunku'],
           title: '${truckRow['id']} - ${truckRow['dostawca']}',
         );
-        CalendarControllerProvider.of(context).controller.add(event);
+        setState(() {
+          CalendarControllerProvider.of(context).controller.add(event);
+        });
       }
     }
 
