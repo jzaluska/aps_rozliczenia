@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mysql1/mysql1.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 class AddTruckDialog extends StatefulWidget {
   const AddTruckDialog({super.key});
@@ -23,10 +24,11 @@ class AddTruckDialogState extends State<AddTruckDialog> {
 
   Future<void> _addTruck() async {
     final settings = ConnectionSettings(
-      host: 'localhost',
-      port: 3306,
-      user: 'flutter_user',
-      db: 'rozliczenia',
+      host: dotenv.env['DB_HOST']!,
+      port: int.parse(dotenv.env['DB_PORT']!),
+      user: dotenv.env['DB_USER']!,
+      password: dotenv.env['DB_PASSWORD']!,
+      db: dotenv.env['DB_NAME']!,
       characterSet: CharacterSet.UTF8MB4,
     );
 

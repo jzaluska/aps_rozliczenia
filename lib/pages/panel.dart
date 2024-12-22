@@ -1,5 +1,7 @@
+import 'package:aps_rozliczenia/pages/show_truck.dart';
 import 'package:flutter/material.dart';
 import 'package:calendar_view/calendar_view.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:mysql1/mysql1.dart';
 
 // Elevation
@@ -89,10 +91,12 @@ class _PanelWidgetState extends State<PanelWidget> {
 
   Future<void> fetchTrucksData() async {
     final settings = ConnectionSettings(
-      host: 'localhost',
-      port: 3306,
-      user: 'flutter_user',
-      db: 'rozliczenia',
+      host: dotenv.env['DB_HOST']!,
+      port: int.parse(dotenv.env['DB_PORT']!),
+      user: dotenv.env['DB_USER']!,
+      password: dotenv.env['DB_PASSWORD']!,
+      db: dotenv.env['DB_NAME']!,
+      characterSet: CharacterSet.UTF8MB4,
     );
 
     final conn = await MySqlConnection.connect(settings);
@@ -197,18 +201,26 @@ class _PanelWidgetState extends State<PanelWidget> {
 
                       return Column(
                         children: [
-                          ListTile(
-                            contentPadding:
-                                const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
-                            tileColor: Theme.of(context).colorScheme.primaryContainer,
-                            leading: Icon(Icons.fire_truck,
-                                color: Theme.of(context).colorScheme.primary),
-                            trailing: const Icon(Icons.arrow_forward_ios, color: Colors.blue),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(24),
+                          GestureDetector(
+                            onTap: () {
+                              showDialog(
+                                  context: context,
+                                  builder: (context) => ShowTruckDialog(truckId: truckId),
+                              );
+                            },
+                            child: ListTile(
+                              contentPadding:
+                                  const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+                              tileColor: Theme.of(context).colorScheme.primaryContainer,
+                              leading: Icon(Icons.fire_truck,
+                                  color: Theme.of(context).colorScheme.primary),
+                              trailing: const Icon(Icons.arrow_forward_ios, color: Colors.blue),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(24),
+                              ),
+                              title: Text('$truckId - $dostawca'),
+                              subtitle: Text(towary),
                             ),
-                            title: Text('$truckId - $dostawca'),
-                            subtitle: Text(towary),
                           ),
                           const SizedBox(height: 10),
                         ],

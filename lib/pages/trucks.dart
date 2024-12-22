@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:intl/intl.dart';
 import 'package:mysql1/mysql1.dart';
 import 'package:flutter/services.dart';
@@ -146,11 +147,20 @@ class _TrucksState extends State<Trucks> {
   bool _isHovered = false;
   bool _isAtTop = true;
 
+  final connectionSettings = ConnectionSettings(
+    host: dotenv.env['DB_HOST']!,
+    port: int.parse(dotenv.env['DB_PORT']!),
+    user: dotenv.env['DB_USER']!,
+    password: dotenv.env['DB_PASSWORD']!,
+    db: dotenv.env['DB_NAME']!,
+    characterSet: CharacterSet.UTF8MB4,
+  );
+
   @override
   void initState() {
     super.initState();
-    _trucksData = fetchTrucksData();
     _scrollController.addListener(_scrollListener);
+    _trucksData = fetchTrucksData();
   }
 
   void _scrollListener() {
@@ -174,15 +184,8 @@ class _TrucksState extends State<Trucks> {
   }
 
   Future<List<Map<String, dynamic>>> fetchTrucksData() async {
-    final settings = ConnectionSettings(
-      host: 'localhost',
-      port: 3306,
-      user: 'flutter_user',
-      db: 'rozliczenia',
-      characterSet: CharacterSet.UTF8MB4,
-    );
+    final conn = await MySqlConnection.connect(connectionSettings);
 
-    final conn = await MySqlConnection.connect(settings);
     final results = await conn.query('''
     SELECT t.*, g.id AS goods_id, g.towar, g.cena, g.ilosc_palet
     FROM trucks t
@@ -245,6 +248,7 @@ class _TrucksState extends State<Trucks> {
         await _updateDatabase(rowId, columnName, newData, towarName: towarName);
         setState(() {
           _trucksData = fetchTrucksData();
+          // _trucksData[rowId]![columnName] = newData;
         });
       }
     }
@@ -252,15 +256,8 @@ class _TrucksState extends State<Trucks> {
 
   Future<void> _updateDatabase(String rowId, String columnName, String newData,
       {String? towarName}) async {
-    final settings = ConnectionSettings(
-      host: 'localhost',
-      port: 3306,
-      user: 'flutter_user',
-      db: 'rozliczenia',
-      characterSet: CharacterSet.UTF8MB4,
-    );
+    final conn = await MySqlConnection.connect(connectionSettings);
 
-    final conn = await MySqlConnection.connect(settings);
     if (columnName == 'towar' || columnName == 'cena' || columnName == 'ilosc_palet') {
       await conn.query(
         'UPDATE goods SET $columnName = ? WHERE truck_id = ? AND towar = ?',
@@ -276,15 +273,7 @@ class _TrucksState extends State<Trucks> {
   }
 
   Future<void> _deleteRow(String rowId) async {
-    final settings = ConnectionSettings(
-      host: 'localhost',
-      port: 3306,
-      user: 'flutter_user',
-      db: 'rozliczenia',
-      characterSet: CharacterSet.UTF8MB4,
-    );
-
-    final conn = await MySqlConnection.connect(settings);
+    final conn = await MySqlConnection.connect(connectionSettings);
 
     // Delete all towary associated with the truck
     await conn.query('DELETE FROM goods WHERE truck_id = ?', [rowId]);

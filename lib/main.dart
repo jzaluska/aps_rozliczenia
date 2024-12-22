@@ -2,8 +2,10 @@ import 'package:aps_rozliczenia/pages/panel.dart';
 import 'package:aps_rozliczenia/pages/trucks.dart';
 import 'package:flutter/material.dart';
 import 'package:calendar_view/calendar_view.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 
-void main() {
+Future main() async {
+  await dotenv.load(fileName: ".env");
   runApp(const MyApp());
 }
 
