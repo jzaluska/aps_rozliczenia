@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'custom_cell.dart';
 
 mixin TruckOperations<T extends StatefulWidget> on State<T> {
-  late Future<List<Map<String, dynamic>>> trucksData;
+  late List<Map<String, dynamic>> trucksData = [];
 
   final connectionSettings = ConnectionSettings(
     host: dotenv.env['DB_HOST']!,
@@ -28,7 +28,7 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
     ));
   }
 
-  Future<List<Map<String, dynamic>>> fetchTrucksData() async {
+  Future<void> fetchTrucksData() async {
     final conn = await MySqlConnection.connect(connectionSettings);
 
     final results = await conn.query('''
@@ -37,9 +37,18 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
     LEFT JOIN goods g ON t.id = g.truck_id
     ORDER BY t.id, g.id
     ''');
+
+    final List<Map<String, dynamic>> trucks = [];
+
+    for (var row in results) {
+      trucks.add(row.fields);
+    }
+
     await conn.close();
 
-    return results.map((row) => row.fields).toList();
+    setState(() {
+      trucksData = trucks;
+    });
   }
 
   void editCell(String rowId, String columnName, String data, {String? towarName}) async {
@@ -47,7 +56,7 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
       bool newValue = data == '1' ? false : true;
       await _updateDatabase(rowId, columnName, newValue ? '1' : '0');
       setState(() {
-        trucksData = fetchTrucksData();
+        fetchTrucksData();
       });
     } else if (columnName == 'data_zaladunku' || columnName == 'data_rozladunku') {
       DateTime initialDate = DateTime.tryParse(data) ?? DateTime.now();
@@ -61,7 +70,7 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
         String newData = DateFormat('yyyy-MM-dd').format(picked);
         await _updateDatabase(rowId, columnName, newData);
         setState(() {
-          trucksData = fetchTrucksData();
+          fetchTrucksData();
         });
       }
     } else {
@@ -92,7 +101,7 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
       if (newData != null && newData != data) {
         await _updateDatabase(rowId, columnName, newData, towarName: towarName);
         setState(() {
-          trucksData = fetchTrucksData();
+          fetchTrucksData();
         });
       }
     }
@@ -110,7 +119,7 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
     await conn.close();
 
     setState(() {
-      trucksData = fetchTrucksData();
+      fetchTrucksData();
     });
   }
 
