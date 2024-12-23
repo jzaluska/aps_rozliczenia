@@ -67,12 +67,12 @@ class _MyHomePageState extends State<MyHomePage> {
                 label: Text('Panel'),
               ),
               NavigationRailDestination(
-                icon: Icon(Icons.list_rounded),
+                icon: Icon(Icons.fire_truck),
                 label: Text('Auta'),
               ),
               NavigationRailDestination(
-                icon: Icon(Icons.calendar_month_rounded),
-                label: Text('Kalendarz'),
+                icon: Icon(Icons.monetization_on),
+                label: Text('Zakup'),
               ),
             ],
           ),

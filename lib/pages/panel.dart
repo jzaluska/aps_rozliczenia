@@ -258,7 +258,7 @@ class _PanelWidgetState extends State<PanelWidget> {
                           ),
                           const SizedBox(width: 20),
                           InfoCard(
-                            title: 'Brak dokumentów',
+                            title: 'Niewysłane dokumenty',
                             count: '$_brakDokumentow',
                             color: Colors.red,
                           ),
