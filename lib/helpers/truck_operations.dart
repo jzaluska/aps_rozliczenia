@@ -1,0 +1,133 @@
+import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:intl/intl.dart';
+import 'package:mysql1/mysql1.dart';
+import 'package:flutter/material.dart';
+
+import 'custom_cell.dart';
+
+mixin TruckOperations<T extends StatefulWidget> on State<T> {
+  late Future<List<Map<String, dynamic>>> trucksData;
+
+  final connectionSettings = ConnectionSettings(
+    host: dotenv.env['DB_HOST']!,
+    port: int.parse(dotenv.env['DB_PORT']!),
+    user: dotenv.env['DB_USER']!,
+    password: dotenv.env['DB_PASSWORD']!,
+    db: dotenv.env['DB_NAME']!,
+    characterSet: CharacterSet.UTF8MB4,
+  );
+
+  DataCell buildCustomCellWidget(Map<String, dynamic> row, String columnName, {String? towarName}) {
+    String data = row[columnName]?.toString() ?? '';
+
+    return DataCell(CustomCellWidget(
+      data: data,
+      columnName: columnName,
+      rowId: row['id']?.toString() ?? '',
+      onEdit: () => editCell(row['id']?.toString() ?? '', columnName, data, towarName: towarName),
+    ));
+  }
+
+  Future<List<Map<String, dynamic>>> fetchTrucksData() async {
+    final conn = await MySqlConnection.connect(connectionSettings);
+
+    final results = await conn.query('''
+    SELECT t.*, g.id AS goods_id, g.towar, g.cena, g.ilosc_palet, g.ilosc_kg_w_op, g.ilosc_opakowan, g.cena_pl
+    FROM trucks t
+    LEFT JOIN goods g ON t.id = g.truck_id
+    ORDER BY t.id, g.id
+    ''');
+    await conn.close();
+
+    return results.map((row) => row.fields).toList();
+  }
+
+  void editCell(String rowId, String columnName, String data, {String? towarName}) async {
+    if (columnName == 'dok' || columnName == 'sad' || columnName == 'zc_299_291' || columnName == 'czy_kg') {
+      bool newValue = data == '1' ? false : true;
+      await _updateDatabase(rowId, columnName, newValue ? '1' : '0');
+      setState(() {
+        trucksData = fetchTrucksData();
+      });
+    } else if (columnName == 'data_zaladunku' || columnName == 'data_rozladunku') {
+      DateTime initialDate = DateTime.tryParse(data) ?? DateTime.now();
+      DateTime? picked = await showDatePicker(
+        context: context,
+        initialDate: initialDate,
+        firstDate: DateTime(2000),
+        lastDate: DateTime(2101),
+      );
+      if (picked != null && picked != initialDate) {
+        String newData = DateFormat('yyyy-MM-dd').format(picked);
+        await _updateDatabase(rowId, columnName, newData);
+        setState(() {
+          trucksData = fetchTrucksData();
+        });
+      }
+    } else {
+      TextEditingController controller = TextEditingController(text: data);
+      String? newData = await showDialog<String>(
+        context: context,
+        builder: (BuildContext context) {
+          return AlertDialog(
+            title: const Text('Edytuj'),
+            content: TextField(
+              controller: controller,
+              decoration: const InputDecoration(hintText: 'Edytuj dane'),
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.pop(context, null),
+                child: const Text('Anuluj'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context, controller.text),
+                child: const Text('Zapisz'),
+              ),
+            ],
+          );
+        },
+      );
+
+      if (newData != null && newData != data) {
+        await _updateDatabase(rowId, columnName, newData, towarName: towarName);
+        setState(() {
+          trucksData = fetchTrucksData();
+        });
+      }
+    }
+  }
+
+  Future<void> deleteRow(String rowId) async {
+    final conn = await MySqlConnection.connect(connectionSettings);
+
+    // Delete all towary associated with the truck
+    await conn.query('DELETE FROM goods WHERE truck_id = ?', [rowId]);
+
+    // Delete the truck
+    await conn.query('DELETE FROM trucks WHERE id = ?', [rowId]);
+
+    await conn.close();
+
+    setState(() {
+      trucksData = fetchTrucksData();
+    });
+  }
+
+  Future<void> _updateDatabase(String rowId, String columnName, String newData, {String? towarName}) async {
+    final conn = await MySqlConnection.connect(connectionSettings);
+
+    if (columnName == 'towar' || columnName == 'cena' || columnName == 'cena_pl' || columnName == 'ilosc_palet' || columnName == 'ilosc_kg_w_op' || columnName == 'ilosc_opakowan') {
+      await conn.query(
+        'UPDATE goods SET $columnName = ? WHERE truck_id = ? AND towar = ?',
+        [newData, rowId, towarName],
+      );
+    } else {
+      await conn.query(
+        'UPDATE trucks SET $columnName = ? WHERE id = ?',
+        [newData, rowId],
+      );
+    }
+    await conn.close();
+  }
+}

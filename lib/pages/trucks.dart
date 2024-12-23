@@ -1,138 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
-import 'package:intl/intl.dart';
-import 'package:mysql1/mysql1.dart';
-import 'package:flutter/services.dart';
-
-import 'add_truck.dart';
-
-class CustomCellWidget extends StatefulWidget {
-  final String data;
-  final String columnName;
-  final String rowId;
-  final VoidCallback onEdit;
-
-  const CustomCellWidget(
-      {required this.data,
-      required this.columnName,
-      required this.rowId,
-      required this.onEdit,
-      super.key});
-
-  @override
-  _CustomCellWidgetState createState() => _CustomCellWidgetState();
-}
-
-class _CustomCellWidgetState extends State<CustomCellWidget> {
-  bool _isHovered = false;
-  bool _isClicked = false;
-  bool? _isChecked;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.columnName == 'dok' ||
-        widget.columnName == 'sad' ||
-        widget.columnName == 'zc_299_291') {
-      _isChecked = widget.data == '1';
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    String displayData = '';
-
-    try {
-      DateTime date = DateTime.parse(widget.data);
-      displayData = DateFormat('dd-MM-yyyy').format(date);
-    } catch (e) {
-      displayData = widget.data;
-    }
-
-    return MouseRegion(
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
-      child: GestureDetector(
-        onTap: () {
-          if (widget.columnName != 'dok' &&
-              widget.columnName != 'sad' &&
-              widget.columnName != 'zc_299_291') {
-            Clipboard.setData(ClipboardData(text: displayData));
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                  content: Text('Skopiowano: $displayData'), duration: const Duration(seconds: 1)),
-            );
-          }
-        },
-        onTapDown: (_) => setState(() => _isClicked = true),
-        onTapUp: (_) => setState(() => _isClicked = false),
-        child: Stack(
-          children: [
-            if (widget.columnName == 'dok' ||
-                widget.columnName == 'sad' ||
-                widget.columnName == 'zc_299_291')
-              Align(
-                alignment: Alignment.center,
-                widthFactor: 2.4,
-                child: Checkbox(
-                  value: _isChecked,
-                  onChanged: (bool? value) {
-                    setState(() {
-                      _isChecked = value;
-                    });
-                    widget.onEdit();
-                  },
-                ),
-              )
-            else
-              Container(
-                width: widget.columnName == 'uwagi' ? 400 : null,
-                decoration: _isHovered
-                    ? BoxDecoration(
-                        color: _isClicked
-                            ? Theme.of(context).colorScheme.primary.withOpacity(0.2)
-                            : (_isHovered
-                                ? Theme.of(context).colorScheme.primary.withOpacity(0.1)
-                                : null),
-                        borderRadius: BorderRadius.circular(16),
-                      )
-                    : null,
-                margin: const EdgeInsets.all(3),
-                padding: const EdgeInsets.symmetric(horizontal: 30),
-                child: Align(
-                  alignment: Alignment.center,
-                  child: Text(
-                    displayData,
-                    textAlign: TextAlign.center,
-                    softWrap: true,
-                  ),
-                ),
-              ),
-            if (_isHovered &&
-                widget.columnName != 'id' &&
-                widget.columnName != 'dok' &&
-                widget.columnName != 'sad' &&
-                widget.columnName != 'zc_299_291')
-              Align(
-                alignment: Alignment.centerRight,
-                child: Container(
-                  margin: const EdgeInsets.all(8),
-                  height: 35,
-                  width: 35,
-                  child: IconButton(
-                    padding: EdgeInsets.zero,
-                    iconSize: 20,
-                    icon: const Icon(Icons.edit),
-                    onPressed: widget.onEdit,
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
+import '../dialogs/add_truck.dart';
+import '../helpers/custom_cell.dart';
+import '../helpers/truck_operations.dart';
 
 class Trucks extends StatefulWidget {
   const Trucks({super.key});
@@ -141,26 +10,17 @@ class Trucks extends StatefulWidget {
   _TrucksState createState() => _TrucksState();
 }
 
-class _TrucksState extends State<Trucks> {
-  late Future<List<Map<String, dynamic>>> _trucksData;
+class _TrucksState extends State<Trucks> with TruckOperations<Trucks> {
+  //late Future<List<Map<String, dynamic>>> trucksData;
   final ScrollController _scrollController = ScrollController();
   bool _isHovered = false;
   bool _isAtTop = true;
-
-  final connectionSettings = ConnectionSettings(
-    host: dotenv.env['DB_HOST']!,
-    port: int.parse(dotenv.env['DB_PORT']!),
-    user: dotenv.env['DB_USER']!,
-    password: dotenv.env['DB_PASSWORD']!,
-    db: dotenv.env['DB_NAME']!,
-    characterSet: CharacterSet.UTF8MB4,
-  );
 
   @override
   void initState() {
     super.initState();
     _scrollController.addListener(_scrollListener);
-    _trucksData = fetchTrucksData();
+    trucksData = fetchTrucksData();
   }
 
   void _scrollListener() {
@@ -181,122 +41,6 @@ class _TrucksState extends State<Trucks> {
   void dispose() {
     _scrollController.dispose();
     super.dispose();
-  }
-
-  Future<List<Map<String, dynamic>>> fetchTrucksData() async {
-    final conn = await MySqlConnection.connect(connectionSettings);
-
-    final results = await conn.query('''
-    SELECT t.*, g.id AS goods_id, g.towar, g.cena, g.ilosc_palet
-    FROM trucks t
-    LEFT JOIN goods g ON t.id = g.truck_id
-    ORDER BY t.id, g.id
-    ''');
-    await conn.close();
-
-    return results.map((row) => row.fields).toList();
-  }
-
-  void _editCell(String rowId, String columnName, String data, {String? towarName}) async {
-    if (columnName == 'dok' || columnName == 'sad' || columnName == 'zc_299_291') {
-      bool newValue = data == '1' ? false : true;
-      await _updateDatabase(rowId, columnName, newValue ? '1' : '0');
-      setState(() {
-        _trucksData = fetchTrucksData();
-      });
-    } else if (columnName == 'data_zaladunku' || columnName == 'data_rozladunku') {
-      DateTime initialDate = DateTime.tryParse(data) ?? DateTime.now();
-      DateTime? picked = await showDatePicker(
-        context: context,
-        initialDate: initialDate,
-        firstDate: DateTime(2000),
-        lastDate: DateTime(2101),
-      );
-      if (picked != null && picked != initialDate) {
-        String newData = DateFormat('yyyy-MM-dd').format(picked);
-        await _updateDatabase(rowId, columnName, newData);
-        setState(() {
-          _trucksData = fetchTrucksData();
-        });
-      }
-    } else {
-      TextEditingController controller = TextEditingController(text: data);
-      String? newData = await showDialog<String>(
-        context: context,
-        builder: (BuildContext context) {
-          return AlertDialog(
-            title: const Text('Edytuj'),
-            content: TextField(
-              controller: controller,
-              decoration: const InputDecoration(hintText: 'Edytuj dane'),
-            ),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.pop(context, null),
-                child: const Text('Cancel'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(context, controller.text),
-                child: const Text('Save'),
-              ),
-            ],
-          );
-        },
-      );
-
-      if (newData != null && newData != data) {
-        await _updateDatabase(rowId, columnName, newData, towarName: towarName);
-        setState(() {
-          _trucksData = fetchTrucksData();
-          // _trucksData[rowId]![columnName] = newData;
-        });
-      }
-    }
-  }
-
-  Future<void> _updateDatabase(String rowId, String columnName, String newData,
-      {String? towarName}) async {
-    final conn = await MySqlConnection.connect(connectionSettings);
-
-    if (columnName == 'towar' || columnName == 'cena' || columnName == 'ilosc_palet') {
-      await conn.query(
-        'UPDATE goods SET $columnName = ? WHERE truck_id = ? AND towar = ?',
-        [newData, rowId, towarName],
-      );
-    } else {
-      await conn.query(
-        'UPDATE trucks SET $columnName = ? WHERE id = ?',
-        [newData, rowId],
-      );
-    }
-    await conn.close();
-  }
-
-  Future<void> _deleteRow(String rowId) async {
-    final conn = await MySqlConnection.connect(connectionSettings);
-
-    // Delete all towary associated with the truck
-    await conn.query('DELETE FROM goods WHERE truck_id = ?', [rowId]);
-
-    // Delete the truck
-    await conn.query('DELETE FROM trucks WHERE id = ?', [rowId]);
-
-    await conn.close();
-
-    setState(() {
-      _trucksData = fetchTrucksData();
-    });
-  }
-
-  DataCell buildCustomCellWidget(Map<String, dynamic> row, String columnName, {String? towarName}) {
-    String data = row[columnName]?.toString() ?? '';
-
-    return DataCell(CustomCellWidget(
-      data: data,
-      columnName: columnName,
-      rowId: row['id']?.toString() ?? '',
-      onEdit: () => _editCell(row['id']?.toString() ?? '', columnName, data, towarName: towarName),
-    ));
   }
 
   final Map<String, String> columnNames = {
@@ -324,7 +68,7 @@ class _TrucksState extends State<Trucks> {
   Widget build(BuildContext context) {
     return Scaffold(
       body: FutureBuilder<List<Map<String, dynamic>>>(
-        future: _trucksData,
+        future: trucksData,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
@@ -406,7 +150,7 @@ class _TrucksState extends State<Trucks> {
                                 margin: const EdgeInsets.all(15),
                                 child: IconButton(
                                   icon: const Icon(Icons.delete),
-                                  onPressed: () => _deleteRow(row['id']?.toString() ?? ''),
+                                  onPressed: () => deleteRow(row['id']?.toString() ?? ''),
                                 ),
                               ),
                             );
@@ -423,7 +167,7 @@ class _TrucksState extends State<Trucks> {
                                         data: data,
                                         columnName: columnName,
                                         rowId: row['id']?.toString() ?? '',
-                                        onEdit: () => _editCell(
+                                        onEdit: () => editCell(
                                             row['id']?.toString() ?? '', columnName, data,
                                             towarName: towar),
                                       ),
@@ -454,7 +198,7 @@ class _TrucksState extends State<Trucks> {
             onPressed: () {
               showDialog(context: context, builder: (context) => const AddTruckDialog())
                   .then((value) => setState(() {
-                        _trucksData = fetchTrucksData();
+                        trucksData = fetchTrucksData();
                       }));
             },
             label: const Text('Dodaj auto'),

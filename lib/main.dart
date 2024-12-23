@@ -1,4 +1,5 @@
 import 'package:aps_rozliczenia/pages/panel.dart';
+import 'package:aps_rozliczenia/pages/prices.dart';
 import 'package:aps_rozliczenia/pages/trucks.dart';
 import 'package:flutter/material.dart';
 import 'package:calendar_view/calendar_view.dart';
@@ -20,7 +21,7 @@ class MyApp extends StatelessWidget {
         child: MaterialApp(
           title: 'Flutter Demo',
           theme: ThemeData(
-            colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
+            colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF263180)),
             brightness: Brightness.light,
           ),
           debugShowCheckedModeBanner: false,
@@ -44,7 +45,7 @@ class _MyHomePageState extends State<MyHomePage> {
   final List<Widget> _destinationWidgets = [
     const PanelWidget(),
     const Trucks(),
-    const Center(child: Text('Kalendarz', style: TextStyle(fontSize: 24))),
+    const TruckPrices(),
   ];
 
   @override

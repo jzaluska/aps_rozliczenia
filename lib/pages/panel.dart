@@ -1,4 +1,4 @@
-import 'package:aps_rozliczenia/pages/show_truck.dart';
+import 'package:aps_rozliczenia/dialogs/show_truck.dart';
 import 'package:flutter/material.dart';
 import 'package:calendar_view/calendar_view.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
