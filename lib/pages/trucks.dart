@@ -59,7 +59,7 @@ class _TrucksState extends State<Trucks> with TruckOperations<Trucks> {
     'uwagi': 'Uwagi',
     'towar': 'Towary',
     'ilosc_palet': 'Ilość Palet',
-    'ceny': 'Ceny',
+    'cena': 'Ceny',
     'usun': 'Usuń',
   };
 
@@ -110,9 +110,7 @@ class _TrucksState extends State<Trucks> with TruckOperations<Trucks> {
                           ),
                         ),
                       );
-                    } else if (columnName == 'towar' ||
-                        columnName == 'ilosc_palet' ||
-                        columnName == 'ceny') {
+                    } else if (goodsColumns.contains(columnName)) {
                       return DataCell(Column(
                         children: row[columnName]?.asMap().entries.map<Widget>((entry) {
                               int index = entry.key;

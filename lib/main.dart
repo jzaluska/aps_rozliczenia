@@ -4,6 +4,7 @@ import 'package:aps_rozliczenia/pages/trucks.dart';
 import 'package:flutter/material.dart';
 import 'package:calendar_view/calendar_view.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 Future main() async {
   await dotenv.load(fileName: ".env");
@@ -19,6 +20,15 @@ class MyApp extends StatelessWidget {
     return CalendarControllerProvider(
         controller: EventController(),
         child: MaterialApp(
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          supportedLocales: const [
+            Locale('pl', 'PL'), // Polish locale
+          ],
+          locale: const Locale('pl', 'PL'), // Set the locale to Polish
           title: 'Flutter Demo',
           theme: ThemeData(
             colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF263180)),

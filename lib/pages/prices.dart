@@ -104,11 +104,7 @@ class _TruckPricesState extends State<TruckPrices> with TruckOperations<TruckPri
                               [],
                         ),
                       );
-                    } else if (columnName == 'towar' ||
-                        columnName == 'ilosc_palet' ||
-                        columnName == 'cena' ||
-                        columnName == 'ilosc_kg_w_op' ||
-                        columnName == 'ilosc_opakowan') {
+                    } else if (goodsColumns.contains(columnName)) {
                       return DataCell(Column(
                         children: row[columnName]?.asMap().entries.map<Widget>((entry) {
                           int index = entry.key;

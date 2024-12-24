@@ -8,6 +8,16 @@ import 'custom_cell.dart';
 mixin TruckOperations<T extends StatefulWidget> on State<T> {
   late Map<String, Map<String, dynamic>> trucksData = {};
 
+  final List<String> _boolColumns = ['dok', 'sad', 'zc_299_291', 'czy_kg'];
+  final List<String> goodsColumns = [
+    'towar',
+    'cena',
+    'ilosc_palet',
+    'ilosc_kg_w_op',
+    'ilosc_opakowan',
+    'cena_pl'
+  ];
+
   final connectionSettings = ConnectionSettings(
     host: dotenv.env['DB_HOST']!,
     port: int.parse(dotenv.env['DB_PORT']!),
@@ -47,12 +57,12 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
           'id': id,
           'data_zaladunku': row['data_zaladunku'],
           'data_rozladunku': row['data_rozladunku'],
-          'dok': row['dok'],
-          'sad': row['sad'],
-          'zc_299_291': row['zc_299_291'],
-          'czy_kg': row['czy_kg'],
+          'dok': row['dok'] ?? '0',
+          'sad': row['sad'] ?? '0',
+          'zc_299_291': row['zc_299_291'] ?? '0',
+          'czy_kg': row['czy_kg'] ?? '0',
           'towar': <String>[],
-          'ceny': <String>[],
+          'cena': <String>[],
           'ilosc_palet': <String>[],
           'ilosc_kg_w_op': <String>[],
           'ilosc_opakowan': <String>[],
@@ -67,12 +77,9 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
           'fv_od_agencji': row['fv_od_agencji'],
         };
       }
-      trucks[id]?['towar']?.add(row['towar']?.toString() ?? '');
-      trucks[id]?['cena']?.add(row['cena']?.toString() ?? '');
-      trucks[id]?['cena_pl']?.add(row['cena_pl']?.toString() ?? '');
-      trucks[id]?['ilosc_palet']?.add(row['ilosc_palet']?.toString() ?? '');
-      trucks[id]?['ilosc_kg_w_op']?.add(row['ilosc_kg_w_op']?.toString() ?? '');
-      trucks[id]?['ilosc_opakowan']?.add(row['ilosc_opakowan']?.toString() ?? '');
+      for(String columnName in goodsColumns) { // Add each goods column to the corresponding list
+        trucks[id]?[columnName]?.add(row[columnName]?.toString() ?? '');
+      }
     }
 
     await conn.close();
@@ -82,16 +89,12 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
     });
   }
 
-  void editCell(Map<String, dynamic> row, String columnName, String data, {String? towarName}) async {
-    String rowId = row['id']?.toString() ?? '';
-    if (columnName == 'dok' || columnName == 'sad' || columnName == 'zc_299_291' || columnName == 'czy_kg') {
-      bool newValue = data == '1' ? false : true;
-      await _updateDatabase(rowId, columnName, newValue ? '1' : '0').then((_) {
-        setState(() {
-          trucksData[rowId]?[columnName] = newValue ? '1' : '0';
-        });
-      });
-
+  void editCell(Map<String, dynamic> row, String columnName, String data,
+      {String? towarName}) async {
+    String rowId = row['id'];
+    String? newData;
+    if (_boolColumns.contains(columnName)) {
+      newData = data == '1' ? '0' : '1';
     } else if (columnName == 'data_zaladunku' || columnName == 'data_rozladunku') {
       DateTime initialDate = DateTime.tryParse(data) ?? DateTime.now();
       DateTime? picked = await showDatePicker(
@@ -101,16 +104,11 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
         lastDate: DateTime(2101),
       );
       if (picked != null && picked != initialDate) {
-        String newData = DateFormat('yyyy-MM-dd').format(picked);
-        await _updateDatabase(rowId, columnName, newData).then((_) {
-          setState(() {
-            trucksData[rowId]?[columnName] = newData;
-          });
-        });
+        newData = DateFormat('yyyy-MM-dd').format(picked);
       }
     } else {
       TextEditingController controller = TextEditingController(text: data);
-      String? newData = await showDialog<String>(
+      newData = await showDialog<String>(
         context: context,
         builder: (BuildContext context) {
           return AlertDialog(
@@ -132,18 +130,19 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
           );
         },
       );
+    }
 
-      if (newData != null && newData != data) {
-        await _updateDatabase(rowId, columnName, newData, towarName: towarName).then((_) {
-          setState(() {
-            if (towarName != null) {
-              trucksData[rowId]?[columnName]?[trucksData[rowId]?[columnName]?.indexOf(data)] = newData;
-            } else {
-              trucksData[rowId]?[columnName] = newData;
-            }
-          });
+    if (newData != null && newData != data) {
+      await _updateDatabase(rowId, columnName, newData, towarName: towarName).then((_) {
+        setState(() {
+          if (towarName != null) {
+            trucksData[rowId]?[columnName]?[trucksData[rowId]?[columnName]?.indexOf(data)] =
+                newData;
+          } else {
+            trucksData[rowId]?[columnName] = newData;
+          }
         });
-      }
+      });
     }
   }
 
@@ -159,14 +158,15 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
     await conn.close();
 
     setState(() {
-      fetchTrucksData();
+      trucksData.remove(rowId);
     });
   }
 
-  Future<void> _updateDatabase(String rowId, String columnName, String newData, {String? towarName}) async {
+  Future<void> _updateDatabase(String rowId, String columnName, String newData,
+      {String? towarName}) async {
     final conn = await MySqlConnection.connect(connectionSettings);
 
-    if (columnName == 'towar' || columnName == 'cena' || columnName == 'cena_pl' || columnName == 'ilosc_palet' || columnName == 'ilosc_kg_w_op' || columnName == 'ilosc_opakowan') {
+    if (goodsColumns.contains(columnName)) {
       await conn.query(
         'UPDATE goods SET $columnName = ? WHERE truck_id = ? AND towar = ?',
         [newData, rowId, towarName],
