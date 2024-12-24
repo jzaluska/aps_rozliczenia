@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'custom_cell.dart';
 
 mixin TruckOperations<T extends StatefulWidget> on State<T> {
-  late List<Map<String, dynamic>> trucksData = [];
+  late Map<String, Map<String, dynamic>> trucksData = {};
 
   final connectionSettings = ConnectionSettings(
     host: dotenv.env['DB_HOST']!,
@@ -24,7 +24,7 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
       data: data,
       columnName: columnName,
       rowId: row['id']?.toString() ?? '',
-      onEdit: () => editCell(row['id']?.toString() ?? '', columnName, data, towarName: towarName),
+      onEdit: () => editCell(row, columnName, data, towarName: towarName),
     ));
   }
 
@@ -32,16 +32,47 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
     final conn = await MySqlConnection.connect(connectionSettings);
 
     final results = await conn.query('''
-    SELECT t.*, g.id AS goods_id, g.towar, g.cena, g.ilosc_palet, g.ilosc_kg_w_op, g.ilosc_opakowan, g.cena_pl
+    SELECT t.*, g.towar, g.cena, g.ilosc_palet, g.ilosc_kg_w_op, g.ilosc_opakowan, g.cena_pl
     FROM trucks t
     LEFT JOIN goods g ON t.id = g.truck_id
     ORDER BY t.id, g.id
     ''');
 
-    final List<Map<String, dynamic>> trucks = [];
+    final Map<String, Map<String, dynamic>> trucks = {};
 
     for (var row in results) {
-      trucks.add(row.fields);
+      final id = row['id']?.toString() ?? '';
+      if (!trucks.containsKey(id)) {
+        trucks[id] = {
+          'id': id,
+          'data_zaladunku': row['data_zaladunku'],
+          'data_rozladunku': row['data_rozladunku'],
+          'dok': row['dok'],
+          'sad': row['sad'],
+          'zc_299_291': row['zc_299_291'],
+          'czy_kg': row['czy_kg'],
+          'towar': <String>[],
+          'ceny': <String>[],
+          'ilosc_palet': <String>[],
+          'ilosc_kg_w_op': <String>[],
+          'ilosc_opakowan': <String>[],
+          'cena_pl': <String>[],
+          'dostawca': row['dostawca'],
+          'stawka_za_fracht_euro': row['stawka_za_fracht_euro'],
+          'nr_rej_auta': row['nr_rej_auta'],
+          'uwagi': row['uwagi'],
+          'firma_transportowa': row['firma_transportowa'],
+          'fv_za_transport': row['fv_za_transport'],
+          'agencja_celna': row['agencja_celna'],
+          'fv_od_agencji': row['fv_od_agencji'],
+        };
+      }
+      trucks[id]?['towar']?.add(row['towar']?.toString() ?? '');
+      trucks[id]?['cena']?.add(row['cena']?.toString() ?? '');
+      trucks[id]?['cena_pl']?.add(row['cena_pl']?.toString() ?? '');
+      trucks[id]?['ilosc_palet']?.add(row['ilosc_palet']?.toString() ?? '');
+      trucks[id]?['ilosc_kg_w_op']?.add(row['ilosc_kg_w_op']?.toString() ?? '');
+      trucks[id]?['ilosc_opakowan']?.add(row['ilosc_opakowan']?.toString() ?? '');
     }
 
     await conn.close();
@@ -51,13 +82,16 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
     });
   }
 
-  void editCell(String rowId, String columnName, String data, {String? towarName}) async {
+  void editCell(Map<String, dynamic> row, String columnName, String data, {String? towarName}) async {
+    String rowId = row['id']?.toString() ?? '';
     if (columnName == 'dok' || columnName == 'sad' || columnName == 'zc_299_291' || columnName == 'czy_kg') {
       bool newValue = data == '1' ? false : true;
-      await _updateDatabase(rowId, columnName, newValue ? '1' : '0');
-      setState(() {
-        fetchTrucksData();
+      await _updateDatabase(rowId, columnName, newValue ? '1' : '0').then((_) {
+        setState(() {
+          trucksData[rowId]?[columnName] = newValue ? '1' : '0';
+        });
       });
+
     } else if (columnName == 'data_zaladunku' || columnName == 'data_rozladunku') {
       DateTime initialDate = DateTime.tryParse(data) ?? DateTime.now();
       DateTime? picked = await showDatePicker(
@@ -68,9 +102,10 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
       );
       if (picked != null && picked != initialDate) {
         String newData = DateFormat('yyyy-MM-dd').format(picked);
-        await _updateDatabase(rowId, columnName, newData);
-        setState(() {
-          fetchTrucksData();
+        await _updateDatabase(rowId, columnName, newData).then((_) {
+          setState(() {
+            trucksData[rowId]?[columnName] = newData;
+          });
         });
       }
     } else {
@@ -99,9 +134,14 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
       );
 
       if (newData != null && newData != data) {
-        await _updateDatabase(rowId, columnName, newData, towarName: towarName);
-        setState(() {
-          fetchTrucksData();
+        await _updateDatabase(rowId, columnName, newData, towarName: towarName).then((_) {
+          setState(() {
+            if (towarName != null) {
+              trucksData[rowId]?[columnName]?[trucksData[rowId]?[columnName]?.indexOf(data)] = newData;
+            } else {
+              trucksData[rowId]?[columnName] = newData;
+            }
+          });
         });
       }
     }
@@ -110,7 +150,7 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
   Future<void> deleteRow(String rowId) async {
     final conn = await MySqlConnection.connect(connectionSettings);
 
-    // Delete all towary associated with the truck
+    // Delete all towar associated with the truck
     await conn.query('DELETE FROM goods WHERE truck_id = ?', [rowId]);
 
     // Delete the truck

@@ -36,7 +36,7 @@ class _TruckPricesState extends State<TruckPrices> with TruckOperations<TruckPri
     'stawka_za_fracht_euro': 'Transport [€]',
     'nr_rej_auta': 'Nr Rej Auta',
     'uwagi': 'Uwagi',
-    'towary': 'Towary',
+    'towar': 'Towary',
     'ilosc_palet': 'Ilość Palet',
     'cena': 'Cena',
     'ilosc_kg_w_op': 'KG w Opakowaniu',
@@ -51,40 +51,6 @@ class _TruckPricesState extends State<TruckPrices> with TruckOperations<TruckPri
   Widget build(BuildContext context) {
     if (trucksData.isEmpty) {
       return const Center(child: CircularProgressIndicator());
-    }
-
-    final groupedData = <String, Map<String, dynamic>>{};
-
-    trucksData.sort((a, b) {
-      final numA = int.tryParse(a['id'].split(' ').first.split('-').last) ?? 0;
-      final numB = int.tryParse(b['id'].split(' ').first.split('-').last) ?? 0;
-      return numB.compareTo(numA); // Sort in descending order
-    });
-
-    for (var row in trucksData) {
-      final id = row['id']?.toString() ?? '';
-      if (!groupedData.containsKey(id)) {
-        groupedData[id] = {
-          'id': row['id'],
-          'data_zaladunku': row['data_zaladunku'],
-          'dostawca': row['dostawca'],
-          'stawka_za_fracht_euro': row['stawka_za_fracht_euro'],
-          'nr_rej_auta': row['nr_rej_auta'],
-          'uwagi': row['uwagi'],
-          'towary': <String>[],
-          'cena': <String>[],
-          'ilosc_palet': <String>[],
-          'ilosc_kg_w_op': <String>[],
-          'ilosc_opakowan': <String>[],
-          'cena_pl': <String>[],
-        };
-      }
-      groupedData[id]?['towary']?.add(row['towar']?.toString() ?? '');
-      groupedData[id]?['cena']?.add(row['cena']?.toString() ?? '');
-      groupedData[id]?['cena_pl']?.add(row['cena_pl']?.toString() ?? '');
-      groupedData[id]?['ilosc_palet']?.add(row['ilosc_palet']?.toString() ?? '');
-      groupedData[id]?['ilosc_kg_w_op']?.add(row['ilosc_kg_w_op']?.toString() ?? '');
-      groupedData[id]?['ilosc_opakowan']?.add(row['ilosc_opakowan']?.toString() ?? '');
     }
 
     return Scaffold(
@@ -106,8 +72,8 @@ class _TruckPricesState extends State<TruckPrices> with TruckOperations<TruckPri
                   headingRowAlignment: MainAxisAlignment.center,
                 );
               }).toList(),
-              rows: groupedData.values.map((row) {
-                int index = groupedData.values.toList().indexOf(row);
+              rows: trucksData.values.map((row) {
+                int index = trucksData.values.toList().indexOf(row);
                 return DataRow(
                   color: WidgetStateProperty.resolveWith<Color?>(
                         (Set<WidgetState> states) {
@@ -124,7 +90,7 @@ class _TruckPricesState extends State<TruckPrices> with TruckOperations<TruckPri
                           children: row[columnName]?.asMap().entries.map<Widget>((entry) {
                             int index = entry.key;
                             String data = entry.value;
-                            String towar = row['towary']?[index] ?? '';
+                            String towar = row['towar']?[index] ?? '';
                             return Expanded(
                               child: CustomCellWidget(
                                 data: data,
@@ -138,7 +104,7 @@ class _TruckPricesState extends State<TruckPrices> with TruckOperations<TruckPri
                               [],
                         ),
                       );
-                    } else if (columnName == 'towary' ||
+                    } else if (columnName == 'towar' ||
                         columnName == 'ilosc_palet' ||
                         columnName == 'cena' ||
                         columnName == 'ilosc_kg_w_op' ||
@@ -147,14 +113,14 @@ class _TruckPricesState extends State<TruckPrices> with TruckOperations<TruckPri
                         children: row[columnName]?.asMap().entries.map<Widget>((entry) {
                           int index = entry.key;
                           String data = entry.value;
-                          String towar = row['towary']?[index] ?? '';
+                          String towar = row['towar']?[index] ?? '';
                           return Expanded(
                             child: CustomCellWidget(
                               data: data,
                               columnName: columnName,
                               rowId: row['id']?.toString() ?? '',
                               onEdit: () => editCell(
-                                  row['id']?.toString() ?? '', columnName, data,
+                                  row, columnName, data,
                                   towarName: towar),
                             ),
                           );
