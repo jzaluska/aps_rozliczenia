@@ -4,7 +4,7 @@ class CalculatePriceDialog extends StatefulWidget {
   final String rowId;
   final String towar;
 
-  const CalculatePriceDialog({required this.rowId, required this.towar, Key? key}) : super(key: key);
+  const CalculatePriceDialog({required this.rowId, required this.towar, super.key});
 
   @override
   _CalculatePriceDialogState createState() => _CalculatePriceDialogState();

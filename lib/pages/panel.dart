@@ -1,6 +1,7 @@
 import 'package:aps_rozliczenia/dialogs/show_truck.dart';
 import 'package:flutter/material.dart';
 import 'package:calendar_view/calendar_view.dart';
+import 'package:syncfusion_flutter_calendar/calendar.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:mysql1/mysql1.dart';
 
@@ -148,7 +149,7 @@ class _PanelWidgetState extends State<PanelWidget> {
         }
       }
 
-      // Create and add calendar event
+      // Create and add calendar event -------------------------------------------------------------
       if (truckRow['data_rozladunku'] != null && mounted) {
         final event = CalendarEventData(
           date: truckRow['data_rozladunku'],
@@ -272,19 +273,31 @@ class _PanelWidgetState extends State<PanelWidget> {
                       ),
                     ),
                     const SizedBox(height: 20),
-                    const Expanded(
+                    Expanded(
                       flex: 4,
                       child: Card(
                         clipBehavior: Clip.antiAliasWithSaveLayer,
                         elevation: 5.0,
-                        shape: RoundedRectangleBorder(
+                        shape: const RoundedRectangleBorder(
                           borderRadius: BorderRadius.all(Radius.circular(24.0)),
                         ),
                         child: Column(
                           children: [
                             Expanded(
-                              child: MonthView(
-                                cellAspectRatio: 1.34,
+                              child: SfCalendar(
+                                view: CalendarView.month,
+                                headerStyle: CalendarHeaderStyle(
+                                    backgroundColor: Theme.of(context).colorScheme.primary,
+                                    textStyle: const TextStyle(color: Colors.white),
+                                    textAlign: TextAlign.center),
+                                firstDayOfWeek: 1,
+                                monthViewSettings: const MonthViewSettings(
+                                    appointmentDisplayMode: MonthAppointmentDisplayMode.appointment,
+                                    appointmentDisplayCount: 10,
+                                    monthCellStyle: MonthCellStyle(
+                                      textStyle: TextStyle(fontSize: 14, color: Colors.black),
+                                    ),
+                                ),
                               ),
                             ),
                           ],
