@@ -68,7 +68,6 @@ class _TrucksState extends State<Trucks> with TruckOperations<Trucks> {
     if (trucksData.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
-
     return Scaffold(
       body: SizedBox(
         width: double.infinity,

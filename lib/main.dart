@@ -1,3 +1,4 @@
+import 'package:aps_rozliczenia/pages/calendar_panel.dart';
 import 'package:aps_rozliczenia/pages/panel.dart';
 import 'package:aps_rozliczenia/pages/prices.dart';
 import 'package:aps_rozliczenia/pages/trucks.dart';
@@ -56,6 +57,7 @@ class _MyHomePageState extends State<MyHomePage> {
     const PanelWidget(),
     const Trucks(),
     const TruckPrices(),
+    const CalendarPanel(),
   ];
 
   @override
@@ -84,6 +86,10 @@ class _MyHomePageState extends State<MyHomePage> {
               NavigationRailDestination(
                 icon: Icon(Icons.monetization_on),
                 label: Text('Zakup'),
+              ),
+              NavigationRailDestination(
+                icon: Icon(Icons.calendar_month_rounded),
+                label: Text('Kalendarz'),
               ),
             ],
           ),

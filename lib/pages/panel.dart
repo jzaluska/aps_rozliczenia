@@ -1,9 +1,10 @@
 import 'package:aps_rozliczenia/dialogs/show_truck.dart';
 import 'package:flutter/material.dart';
-import 'package:calendar_view/calendar_view.dart';
 import 'package:syncfusion_flutter_calendar/calendar.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:mysql1/mysql1.dart';
+
+import '../helpers/calendar_data.dart';
 
 // Elevation
 const double cardElevation = 5.0;
@@ -75,9 +76,9 @@ class PanelWidget extends StatefulWidget {
   @override
   State<PanelWidget> createState() => _PanelWidgetState();
 }
-
 class _PanelWidgetState extends State<PanelWidget> {
   List<Map<String, dynamic>> _trucks = [];
+  List<CarCalendarEvent> _calendarEvents = []; // Calendar events
 
   int _autaWDrodze = 0;
   int _brakDokumentow = 0;
@@ -151,13 +152,11 @@ class _PanelWidgetState extends State<PanelWidget> {
 
       // Create and add calendar event -------------------------------------------------------------
       if (truckRow['data_rozladunku'] != null && mounted) {
-        final event = CalendarEventData(
-          date: truckRow['data_rozladunku'],
-          title: '${truckRow['id']} - ${truckRow['dostawca']}',
-        );
-        setState(() {
-          CalendarControllerProvider.of(context).controller.add(event);
-        });
+        _calendarEvents.add(CarCalendarEvent(
+          eventName: 'Rozładunek: ${truckRow['id']}',
+          unloadingDate: truckRow['data_rozladunku'],
+          background: Colors.green,
+        ));
       }
     }
 
@@ -286,16 +285,22 @@ class _PanelWidgetState extends State<PanelWidget> {
                             Expanded(
                               child: SfCalendar(
                                 view: CalendarView.month,
+                                dataSource: CalendarData(_calendarEvents),
+                                headerHeight: 30,
                                 headerStyle: CalendarHeaderStyle(
                                     backgroundColor: Theme.of(context).colorScheme.primary,
                                     textStyle: const TextStyle(color: Colors.white),
-                                    textAlign: TextAlign.center),
+                                    textAlign: TextAlign.center
+                                ),
                                 firstDayOfWeek: 1,
+                                todayTextStyle: const TextStyle(fontSize: 10),
                                 monthViewSettings: const MonthViewSettings(
                                     appointmentDisplayMode: MonthAppointmentDisplayMode.appointment,
-                                    appointmentDisplayCount: 10,
+                                    appointmentDisplayCount: 3,
                                     monthCellStyle: MonthCellStyle(
-                                      textStyle: TextStyle(fontSize: 14, color: Colors.black),
+                                      textStyle: TextStyle(fontSize: 10, color: Colors.black),
+                                      trailingDatesTextStyle: TextStyle(fontSize: 10),
+                                      leadingDatesTextStyle: TextStyle(fontSize: 10),
                                     ),
                                 ),
                               ),
