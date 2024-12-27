@@ -179,7 +179,9 @@ class AddTruckDialogState extends State<AddTruckDialog> {
                       onPressed: () async {
                         if (_formKey.currentState!.validate()) {
                           await _addTruck();
-                          Navigator.pop(context);
+                          if(context.mounted) {
+                            Navigator.pop(context);
+                          }
                         }
                       },
                       child: const Text('Dodaj Auto'),

@@ -78,7 +78,7 @@ class _TruckPricesState extends State<TruckPrices> with TruckOperations<TruckPri
                   color: WidgetStateProperty.resolveWith<Color?>(
                         (Set<WidgetState> states) {
                       if (index % 2 == 0) {
-                        return Theme.of(context).colorScheme.primary.withOpacity(0.1);
+                        return Theme.of(context).colorScheme.primary.withValues(alpha: 0.1);
                       }
                       return null; // Default color for other rows
                     },

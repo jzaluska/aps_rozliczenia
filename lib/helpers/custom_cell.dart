@@ -82,9 +82,9 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
                 decoration: _isHovered
                     ? BoxDecoration(
                   color: _isClicked
-                      ? Theme.of(context).colorScheme.primary.withOpacity(0.2)
+                      ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.2)
                       : (_isHovered
-                      ? Theme.of(context).colorScheme.primary.withOpacity(0.1)
+                      ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.1)
                       : null),
                   borderRadius: BorderRadius.circular(16),
                 )
