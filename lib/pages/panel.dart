@@ -1,10 +1,10 @@
 import 'package:aps_rozliczenia/dialogs/show_truck.dart';
 import 'package:flutter/material.dart';
-import 'package:syncfusion_flutter_calendar/calendar.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:mysql1/mysql1.dart';
 
 import '../helpers/calendar_data.dart';
+import '../helpers/calendar_widget.dart';
 
 // Elevation
 const double cardElevation = 5.0;
@@ -272,38 +272,18 @@ class _PanelWidgetState extends State<PanelWidget> {
                       ),
                     ),
                     const SizedBox(height: 20),
-                    Expanded(
+                    const Expanded(
                       flex: 4,
                       child: Card(
                         clipBehavior: Clip.antiAliasWithSaveLayer,
                         elevation: 5.0,
-                        shape: const RoundedRectangleBorder(
+                        shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.all(Radius.circular(24.0)),
                         ),
                         child: Column(
                           children: [
                             Expanded(
-                              child: SfCalendar(
-                                view: CalendarView.month,
-                                dataSource: CalendarData(_calendarEvents),
-                                headerHeight: 30,
-                                headerStyle: CalendarHeaderStyle(
-                                    backgroundColor: Theme.of(context).colorScheme.primary,
-                                    textStyle: const TextStyle(color: Colors.white),
-                                    textAlign: TextAlign.center
-                                ),
-                                firstDayOfWeek: 1,
-                                todayTextStyle: const TextStyle(fontSize: 10),
-                                monthViewSettings: const MonthViewSettings(
-                                    appointmentDisplayMode: MonthAppointmentDisplayMode.appointment,
-                                    appointmentDisplayCount: 3,
-                                    monthCellStyle: MonthCellStyle(
-                                      textStyle: TextStyle(fontSize: 10, color: Colors.black),
-                                      trailingDatesTextStyle: TextStyle(fontSize: 10),
-                                      leadingDatesTextStyle: TextStyle(fontSize: 10),
-                                    ),
-                                ),
-                              ),
+                              child: CalendarWidget(appointmentDisplayCount: 3),
                             ),
                           ],
                         ),
