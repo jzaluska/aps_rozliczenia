@@ -128,12 +128,15 @@ class ShowTruckDialogState extends State<ShowTruckDialog> {
           child: SingleChildScrollView(
             child: Column(
               children: [
-                for (var entry in _controllers.entries)
+                Text(widget.truckId, style: Theme.of(context).textTheme.headlineLarge),
+                const SizedBox(height: 20),
+                for (var entry in _controllers.entries) ...[
                   TextFormField(
                     controller: entry.value,
                     decoration: InputDecoration(labelText: entry.key.replaceAll('_', ' ')),
                   ),
-                const SizedBox(height: 10),
+                  const SizedBox(height: 10),
+                ],
                 Row(
                   children: [
                     Expanded(

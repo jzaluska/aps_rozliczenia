@@ -78,7 +78,7 @@ class PanelWidget extends StatefulWidget {
 }
 class _PanelWidgetState extends State<PanelWidget> {
   List<Map<String, dynamic>> _trucks = [];
-  List<CarCalendarEvent> _calendarEvents = []; // Calendar events
+  final List<CarCalendarEvent> _calendarEvents = [];
 
   int _autaWDrodze = 0;
   int _brakDokumentow = 0;

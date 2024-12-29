@@ -35,11 +35,15 @@ class CalendarData extends CalendarDataSource {
 class CarCalendarEvent {
   CarCalendarEvent({
     required this.eventName,
+    this.producer = '',
     required this.unloadingDate,
+    this.goods = '',
     required this.background,
   });
 
   String eventName;
+  String producer;
   DateTime unloadingDate;
+  String goods;
   Color background;
 }
