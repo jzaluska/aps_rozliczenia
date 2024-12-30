@@ -1,3 +1,4 @@
+import 'package:data_table_2/data_table_2.dart';
 import 'package:flutter/material.dart';
 import '../dialogs/add_truck.dart';
 import '../helpers/custom_cell.dart';
@@ -14,6 +15,8 @@ class _TrucksState extends State<Trucks> with TruckOperations<Trucks> {
   final ScrollController _scrollController = ScrollController();
   bool _isHovered = false;
   bool _isAtTop = true;
+
+  double _minWidth = 2002;
 
   @override
   void initState() {
@@ -69,74 +72,99 @@ class _TrucksState extends State<Trucks> with TruckOperations<Trucks> {
       return const Center(child: CircularProgressIndicator());
     }
     return Scaffold(
-      body: SizedBox(
-        width: double.infinity,
-        child: SingleChildScrollView(
-          controller: _scrollController,
-          scrollDirection: Axis.vertical,
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: DataTable(
-              horizontalMargin: 0,
-              headingRowHeight: 50,
-              dataRowMaxHeight: 100,
-              columnSpacing: 0,
-              columns: columnNames.entries.map((entry) {
-                return DataColumn(
-                  label: Text(entry.value),
-                  headingRowAlignment: MainAxisAlignment.center,
-                );
-              }).toList(),
-              rows: trucksData.values.map((row) {
-                int index = trucksData.values.toList().indexOf(row);
-                return DataRow(
-                  color: WidgetStateProperty.resolveWith<Color?>(
-                    (Set<WidgetState> states) {
-                      if (index % 2 == 0) {
-                        return Theme.of(context).colorScheme.primary.withValues(alpha: 0.1);
-                      }
-                      return null; // Default color for other rows
-                    },
-                  ),
-                  cells: columnNames.keys.map((columnName) {
-                    if (columnName == 'usun') {
-                      return DataCell(
-                        Container(
-                          margin: const EdgeInsets.all(15),
-                          child: IconButton(
-                            icon: const Icon(Icons.delete),
-                            onPressed: () => deleteRow(row['id']?.toString() ?? ''),
-                          ),
-                        ),
-                      );
-                    } else if (goodsColumns.contains(columnName)) {
-                      return DataCell(Column(
-                        children: row[columnName]?.asMap().entries.map<Widget>((entry) {
-                              int index = entry.key;
-                              String data = entry.value;
-                              String towar = row['towar']?[index] ?? '';
-                              return Expanded(
-                                child: CustomCellWidget(
-                                  data: data,
-                                  columnName: columnName,
-                                  rowId: row['id']?.toString() ?? '',
-                                  onEdit: () => editCell(
-                                      row, columnName, data,
-                                      towarName: towar),
-                                ),
-                              );
-                            }).toList() ??
-                            [],
-                      ));
-                    } else {
-                      return buildCustomCellWidget(row, columnName);
-                    }
-                  }).toList(),
-                );
-              }).toList(),
+      persistentFooterButtons: [
+        Row(
+          children: [
+            Slider(
+              value: _minWidth,
+              min: 1300,
+              max: 2800,
+              divisions: 15,
+              label: _minWidth.round().toString(),
+              onChanged: (double value) {
+                setState(() {
+                  _minWidth = value;
+                });
+              },
             ),
-          ),
-        ),
+            TextButton(
+              onPressed: () {
+                fetchTrucksData();
+              },
+              child: const Text('Odśwież'),
+            ),
+          ],
+        )
+      ],
+      body: DataTable2(
+        minWidth: _minWidth,
+        isHorizontalScrollBarVisible: true,
+        scrollController: _scrollController,
+        fixedTopRows: 1,
+        horizontalMargin: 0,
+        bottomMargin: 10,
+        headingRowHeight: 50,
+        dataRowHeight: 80,
+        columnSpacing: 0,
+        columns: columnNames.entries.map((entry) {
+          return DataColumn2(
+            label: Text(entry.value),
+            size: entry.key == 'uwagi'
+                ? ColumnSize.L
+                : (boolColumns.contains(entry.key) || entry.key == 'id'
+                ? ColumnSize.S : ColumnSize.M),
+            headingRowAlignment: MainAxisAlignment.center,
+          );
+        }).toList(),
+        rows: trucksData.values.map((row) {
+          int index = trucksData.values.toList().indexOf(row);
+          return DataRow2(
+            color: WidgetStateProperty.resolveWith<Color?>(
+              (Set<WidgetState> states) {
+                if (index % 2 == 0) {
+                  return Theme.of(context)
+                      .colorScheme
+                      .primary
+                      .withValues(alpha: 0.1);
+                }
+                return null; // Default color for other rows
+              },
+            ),
+            cells: columnNames.keys.map((columnName) {
+              if (columnName == 'usun') {
+                return DataCell(
+                  Center(
+                    child: IconButton(
+                      icon: const Icon(Icons.delete),
+                      onPressed: () => deleteRow(row['id']?.toString() ?? ''),
+                    ),
+                  ),
+                );
+              } else if (goodsColumns.contains(columnName)) {
+                return DataCell(Column(
+                  children:
+                      row[columnName]?.asMap().entries.map<Widget>((entry) {
+                            int index = entry.key;
+                            String data = entry.value;
+                            String towar = row['towar']?[index] ?? '';
+                            return Expanded(
+                              child: CustomCellWidget(
+                                data: data,
+                                columnName: columnName,
+                                rowId: row['id']?.toString() ?? '',
+                                onEdit: () => editCell(row, columnName, data,
+                                    towarName: towar),
+                              ),
+                            );
+                          }).toList() ??
+                          [],
+                ));
+              } else {
+                return buildCustomCellWidget(row, columnName);
+              }
+            }).toList(),
+          );
+        }).toList(),
       ),
       floatingActionButton: MouseRegion(
         onEnter: (_) => setState(() => _isHovered = true),
@@ -146,7 +174,9 @@ class _TrucksState extends State<Trucks> with TruckOperations<Trucks> {
           duration: const Duration(milliseconds: 300),
           child: FloatingActionButton.extended(
             onPressed: () {
-              showDialog(context: context, builder: (context) => const AddTruckDialog())
+              showDialog(
+                      context: context,
+                      builder: (context) => const AddTruckDialog())
                   .then((value) => setState(() {
                         setState(() {
                           fetchTrucksData();

@@ -8,7 +8,7 @@ import 'custom_cell.dart';
 mixin TruckOperations<T extends StatefulWidget> on State<T> {
   late Map<String, Map<String, dynamic>> trucksData = {};
 
-  final List<String> _boolColumns = ['dok', 'sad', 'zc_299_291', 'czy_kg'];
+  final List<String> boolColumns = ['dok', 'sad', 'zc_299_291', 'czy_kg'];
   final List<String> goodsColumns = [
     'towar',
     'cena',
@@ -93,7 +93,7 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
       {String? towarName}) async {
     String rowId = row['id'];
     String? newData;
-    if (_boolColumns.contains(columnName)) {
+    if (boolColumns.contains(columnName)) {
       newData = data == '1' ? '0' : '1';
     } else if (columnName == 'data_zaladunku' || columnName == 'data_rozladunku') {
       DateTime initialDate = DateTime.tryParse(data) ?? DateTime.now();

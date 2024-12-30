@@ -65,7 +65,7 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
             if (_boolColumns.contains(widget.columnName))
               Align(
                 alignment: Alignment.center,
-                widthFactor: 2.4,
+                //widthFactor: 2.4,
                 child: Checkbox(
                   value: _isChecked,
                   onChanged: (bool? value) {
@@ -90,12 +90,12 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
                 )
                     : null,
                 margin: const EdgeInsets.all(3),
-                padding: const EdgeInsets.symmetric(horizontal: 30),
                 child: Align(
                   alignment: Alignment.center,
                   child: Text(
                     displayData,
                     textAlign: TextAlign.center,
+                    //textScaler: TextScaler.linear(0.75),
                     softWrap: true,
                   ),
                 ),
