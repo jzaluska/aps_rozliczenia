@@ -60,7 +60,6 @@ class _TrucksState extends State<Trucks> with TruckOperations<Trucks> {
     'towar': 'Towary',
     'ilosc_palet': 'Ilość Palet',
     'cena': 'Ceny',
-    'edytuj_towary': 'Ed. Towary',
     'usun': 'Usuń',
   };
 
@@ -107,16 +106,6 @@ class _TrucksState extends State<Trucks> with TruckOperations<Trucks> {
                           child: IconButton(
                             icon: const Icon(Icons.delete),
                             onPressed: () => deleteRow(row['id']?.toString() ?? ''),
-                          ),
-                        ),
-                      );
-                    } else if (columnName == 'edytuj_towary') {
-                      return DataCell(
-                        Container(
-                          margin: const EdgeInsets.all(15),
-                          child: IconButton(
-                            icon: const Icon(Icons.edit_note),
-                            onPressed: () => editGoods(row['id']?.toString() ?? ''),
                           ),
                         ),
                       );

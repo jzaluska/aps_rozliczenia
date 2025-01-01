@@ -1,3 +1,4 @@
+import 'package:data_table_2/data_table_2.dart';
 import 'package:flutter/material.dart';
 
 import '../dialogs/calculate_price.dart';
@@ -11,7 +12,8 @@ class TruckPrices extends StatefulWidget {
   _TruckPricesState createState() => _TruckPricesState();
 }
 
-class _TruckPricesState extends State<TruckPrices> with TruckOperations<TruckPrices> {
+class _TruckPricesState extends State<TruckPrices>
+    with TruckOperations<TruckPrices> {
   final ScrollController _scrollController = ScrollController();
 
   @override
@@ -54,40 +56,65 @@ class _TruckPricesState extends State<TruckPrices> with TruckOperations<TruckPri
     }
 
     return Scaffold(
-      body: SizedBox(
-        width: double.infinity,
-        child: SingleChildScrollView(
-          controller: _scrollController,
-          scrollDirection: Axis.vertical,
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: DataTable(
-              horizontalMargin: 0,
-              headingRowHeight: 50,
-              dataRowMaxHeight: 100,
-              columnSpacing: 0,
-              columns: columnNames.entries.map((entry) {
-                return DataColumn(
-                  label: Text(entry.value),
-                  headingRowAlignment: MainAxisAlignment.center,
-                );
-              }).toList(),
-              rows: trucksData.values.map((row) {
-                int index = trucksData.values.toList().indexOf(row);
-                return DataRow(
-                  color: WidgetStateProperty.resolveWith<Color?>(
-                        (Set<WidgetState> states) {
-                      if (index % 2 == 0) {
-                        return Theme.of(context).colorScheme.primary.withValues(alpha: 0.1);
-                      }
-                      return null; // Default color for other rows
-                    },
+      body: DataTable2(
+        minWidth: 2000,
+        isHorizontalScrollBarVisible: true,
+        scrollController: _scrollController,
+        fixedTopRows: 1,
+        horizontalMargin: 0,
+        headingRowHeight: 50,
+        dataRowHeight: 80,
+        columnSpacing: 0,
+        columns: columnNames.entries.map((entry) {
+          return DataColumn2(
+            label: Text(entry.value),
+            size: entry.key == 'uwagi'
+                ? ColumnSize.L
+                : (boolColumns.contains(entry.key) || entry.key == 'id'
+                ? ColumnSize.S : ColumnSize.M),
+            headingRowAlignment: MainAxisAlignment.center,
+          );
+        }).toList(),
+        rows: trucksData.values.map((row) {
+          int index = trucksData.values.toList().indexOf(row);
+          return DataRow2(
+            color: WidgetStateProperty.resolveWith<Color?>(
+              (Set<WidgetState> states) {
+                if (index % 2 == 0) {
+                  return Theme.of(context)
+                      .colorScheme
+                      .primary
+                      .withValues(alpha: 0.1);
+                }
+                return null; // Default color for other rows
+              },
+            ),
+            cells: columnNames.keys.map((columnName) {
+              if (columnName == 'cena_pl') {
+                return DataCell(
+                  Column(
+                    children:
+                        row[columnName]?.asMap().entries.map<Widget>((entry) {
+                              int index = entry.key;
+                              String data = entry.value;
+                              String towar = row['towar']?[index] ?? '';
+                              return Expanded(
+                                child: CustomCellWidget(
+                                  data: data,
+                                  columnName: columnName,
+                                  rowId: row['id']?.toString() ?? '',
+                                  onEdit: () => _showPriceDialog(
+                                      row['id']?.toString() ?? '', towar),
+                                ),
+                              );
+                            }).toList() ??
+                            [],
                   ),
-                  cells: columnNames.keys.map((columnName) {
-                    if (columnName == 'cena_pl') {
-                      return DataCell(
-                        Column(
-                          children: row[columnName]?.asMap().entries.map<Widget>((entry) {
+                );
+              } else if (goodsColumns.contains(columnName)) {
+                return DataCell(Column(
+                  children:
+                      row[columnName]?.asMap().entries.map<Widget>((entry) {
                             int index = entry.key;
                             String data = entry.value;
                             String towar = row['towar']?[index] ?? '';
@@ -96,42 +123,19 @@ class _TruckPricesState extends State<TruckPrices> with TruckOperations<TruckPri
                                 data: data,
                                 columnName: columnName,
                                 rowId: row['id']?.toString() ?? '',
-                                onEdit: () =>
-                                    _showPriceDialog(row['id']?.toString() ?? '', towar),
+                                onEdit: () => editCell(row, columnName, data,
+                                    towarName: towar),
                               ),
                             );
                           }).toList() ??
-                              [],
-                        ),
-                      );
-                    } else if (goodsColumns.contains(columnName)) {
-                      return DataCell(Column(
-                        children: row[columnName]?.asMap().entries.map<Widget>((entry) {
-                          int index = entry.key;
-                          String data = entry.value;
-                          String towar = row['towar']?[index] ?? '';
-                          return Expanded(
-                            child: CustomCellWidget(
-                              data: data,
-                              columnName: columnName,
-                              rowId: row['id']?.toString() ?? '',
-                              onEdit: () => editCell(
-                                  row, columnName, data,
-                                  towarName: towar),
-                            ),
-                          );
-                        }).toList() ??
-                            [],
-                      ));
-                    } else {
-                      return buildCustomCellWidget(row, columnName);
-                    }
-                  }).toList(),
-                );
-              }).toList(),
-            ),
-          ),
-        ),
+                          [],
+                ));
+              } else {
+                return buildCustomCellWidget(row, columnName);
+              }
+            }).toList(),
+          );
+        }).toList(),
       ),
     );
   }
