@@ -146,20 +146,142 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
     }
   }
 
+  Future<void> editGoods(String rowId) async {
+    Map<String, List<String>> goodsData = {};
+    for (String columnName in goodsColumns) {
+      goodsData[columnName] = trucksData[rowId]?[columnName] ?? [];
+    }
+
+    await showDialog(
+      context: context,
+      builder: (BuildContext context) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setState) {
+            return AlertDialog(
+              title: const Text('Edytuj towary'),
+              content: SingleChildScrollView(
+                child: Column(
+                  children: [
+                    for (int i = 0; i < goodsData['towar']!.length; i++)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(goodsData['towar']![i]),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.delete, color: Colors.red),
+                            onPressed: () {
+                              setState(() {
+                                for (String columnName in goodsColumns) {
+                                  trucksData[rowId]![columnName]!.removeAt(i);
+                                }
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                    const SizedBox(height: 20),
+                    ElevatedButton.icon(
+                      onPressed: () async {
+                        String? newTowar = await showDialog<String>(
+                          context: context,
+                          builder: (BuildContext context) {
+                            TextEditingController controller = TextEditingController();
+                            return AlertDialog(
+                              title: const Text('Dodaj towar'),
+                              content: TextField(
+                                controller: controller,
+                                decoration: const InputDecoration(hintText: 'Nazwa towaru'),
+                              ),
+                              actions: <Widget>[
+                                TextButton(
+                                  onPressed: () => Navigator.pop(context, null),
+                                  child: const Text('Anuluj'),
+                                ),
+                                TextButton(
+                                  onPressed: () => Navigator.pop(context, controller.text),
+                                  child: const Text('Dodaj'),
+                                ),
+                              ],
+                            );
+                          },
+                        );
+
+                        if (newTowar != null && newTowar.isNotEmpty) {
+                          setState(() {
+                            for (String columnName in goodsColumns) {
+                              trucksData[rowId]![columnName]!.add('');
+                            }
+                            trucksData[rowId]!['towar']!.last = newTowar;
+                          });
+                        }
+                      },
+                      icon: const Icon(Icons.add),
+                      label: const Text('Dodaj towar'),
+                    ),
+                  ],
+                ),
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Zamknij'),
+                ),
+                TextButton(
+                  onPressed: () async {
+                    // Update the database with the new goods data
+                    for (int i = 0; i < goodsData['towar']!.length; i++) {
+                      await _updateDatabase(rowId, 'towar', goodsData['towar']![i]);
+                      // Update other columns as needed
+                    }
+                    Navigator.pop(context);
+                  },
+                  child: const Text('Zapisz'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   Future<void> deleteRow(String rowId) async {
-    final conn = await MySqlConnection.connect(connectionSettings);
+    bool? confirmDelete = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) {
+        return AlertDialog(
+          title: const Text('Potwierdź'),
+          content: Text("Czy na pewno usunąć auto $rowId?"),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Anuluj'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Usuń', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
+            ),
+          ],
+        );
+      },
+    );
 
-    // Delete all towar associated with the truck
-    await conn.query('DELETE FROM goods WHERE truck_id = ?', [rowId]);
+    if (confirmDelete == true) {
+      final conn = await MySqlConnection.connect(connectionSettings);
 
-    // Delete the truck
-    await conn.query('DELETE FROM trucks WHERE id = ?', [rowId]);
+      // Delete all towar associated with the truck
+      await conn.query('DELETE FROM goods WHERE truck_id = ?', [rowId]);
 
-    await conn.close();
+      // Delete the truck
+      await conn.query('DELETE FROM trucks WHERE id = ?', [rowId]);
 
-    setState(() {
-      trucksData.remove(rowId);
-    });
+      await conn.close();
+
+      setState(() {
+        trucksData.remove(rowId);
+      });
+    }
   }
 
   Future<void> _updateDatabase(String rowId, String columnName, String newData,
