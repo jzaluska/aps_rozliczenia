@@ -33,7 +33,7 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
     return DataCell(CustomCellWidget(
       data: data,
       columnName: columnName,
-      rowId: row['id']?.toString() ?? '',
+      rowId: row['id']!,
       onEdit: () => editCell(row, columnName, data, towarName: towarName),
     ));
   }
@@ -51,7 +51,7 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
     final Map<String, Map<String, dynamic>> trucks = {};
 
     for (var row in results) {
-      final id = row['id']?.toString() ?? '';
+      final id = row['id']!;
       if (!trucks.containsKey(id)) {
         trucks[id] = {
           'id': id,
@@ -67,14 +67,14 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
           'ilosc_kg_w_op': <String>[],
           'ilosc_opakowan': <String>[],
           'cena_pl': <String>[],
-          'dostawca': row['dostawca'],
-          'stawka_za_fracht_euro': row['stawka_za_fracht_euro'],
-          'nr_rej_auta': row['nr_rej_auta'],
-          'uwagi': row['uwagi'],
-          'firma_transportowa': row['firma_transportowa'],
-          'fv_za_transport': row['fv_za_transport'],
-          'agencja_celna': row['agencja_celna'],
-          'fv_od_agencji': row['fv_od_agencji'],
+          'dostawca': row['dostawca'] ?? '',
+          'stawka_za_fracht_euro': row['stawka_za_fracht_euro'] ?? '',
+          'nr_rej_auta': row['nr_rej_auta'] ?? '',
+          'uwagi': row['uwagi'] ?? '',
+          'firma_transportowa': row['firma_transportowa'] ?? '',
+          'fv_za_transport': row['fv_za_transport'] ?? '',
+          'agencja_celna': row['agencja_celna'] ?? '',
+          'fv_od_agencji': row['fv_od_agencji'] ?? '',
         };
       }
       for(String columnName in goodsColumns) { // Add each goods column to the corresponding list

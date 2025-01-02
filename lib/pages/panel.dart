@@ -76,6 +76,7 @@ class PanelWidget extends StatefulWidget {
   @override
   State<PanelWidget> createState() => _PanelWidgetState();
 }
+
 class _PanelWidgetState extends State<PanelWidget> {
   List<Map<String, dynamic>> _trucks = [];
   final List<CarCalendarEvent> _calendarEvents = [];
@@ -161,20 +162,21 @@ class _PanelWidgetState extends State<PanelWidget> {
     }
 
     await conn.close();
+    if (mounted) {
+      setState(() {
+        _trucks = trucks;
+        _trucks.sort((a, b) {
+          final numA = int.tryParse(a['id'].split(' ').first.split('-').last) ?? 0;
+          final numB = int.tryParse(b['id'].split(' ').first.split('-').last) ?? 0;
+          return numB.compareTo(numA); // Sort descending
+        });
 
-    setState(() {
-      _trucks = trucks;
-      _trucks.sort((a, b) {
-        final numA = int.tryParse(a['id'].split(' ').first.split('-').last) ?? 0;
-        final numB = int.tryParse(b['id'].split(' ').first.split('-').last) ?? 0;
-        return numB.compareTo(numA); // Sort descending
+        _autaWDrodze = autaWDrodze;
+        _brakDokumentow = brakDokumentow;
+        _brakFvZaTransport = brakFvZaTransport;
+        _gotoweWDrodze = gotoweWDrodze;
       });
-
-      _autaWDrodze = autaWDrodze;
-      _brakDokumentow = brakDokumentow;
-      _brakFvZaTransport = brakFvZaTransport;
-      _gotoweWDrodze = gotoweWDrodze;
-    });
+    }
   }
 
   @override
@@ -206,8 +208,8 @@ class _PanelWidgetState extends State<PanelWidget> {
                           GestureDetector(
                             onTap: () {
                               showDialog(
-                                  context: context,
-                                  builder: (context) => ShowTruckDialog(truckId: truckId),
+                                context: context,
+                                builder: (context) => ShowTruckDialog(truckId: truckId),
                               );
                             },
                             child: ListTile(
@@ -273,7 +275,7 @@ class _PanelWidgetState extends State<PanelWidget> {
                     ),
                     const SizedBox(height: 20),
                     const Expanded(
-                      flex: 4,
+                      flex: 5,
                       child: Card(
                         clipBehavior: Clip.antiAliasWithSaveLayer,
                         elevation: 5.0,
