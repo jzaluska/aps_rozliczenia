@@ -19,7 +19,10 @@ class CustomDataTable extends StatefulWidget {
 }
 
 class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<CustomDataTable> {
-  double _minWidth = 2000;
+  double _minWidth = 1300;
+
+  List<String> smallColumns = ['id', 'cena', 'usun', 'edytuj_towary', 'ilosc_palet', 'ilosc_kg_w_op'
+      'ilosc_opakowan', 'ilosc_kg_auto', 'kurs_eur', 'cena_pl'];
 
   @override
   void initState() {
@@ -42,12 +45,19 @@ class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<
         headingRowHeight: 50,
         dataRowHeight: 80,
         columnSpacing: 0,
+        dataTextStyle: const TextStyle(fontSize: 12, color: Colors.black),
+        headingTextStyle: const TextStyle(fontSize: 12, color: Colors.black, fontWeight: FontWeight.bold),
+        headingRowColor: WidgetStateProperty.resolveWith<Color?>(
+          (Set<WidgetState> states) {
+            return Theme.of(context).colorScheme.primary.withValues(alpha: 0.25);
+          },
+        ),
         columns: widget.columnNames.entries.map((entry) {
           return DataColumn2(
             label: Text(entry.value),
             size: entry.key == 'uwagi'
                 ? ColumnSize.L
-                : (boolColumns.contains(entry.key) || entry.key == 'id'
+                : (boolColumns.contains(entry.key) || smallColumns.contains(entry.key)
                     ? ColumnSize.S
                     : ColumnSize.M),
             headingRowAlignment: MainAxisAlignment.center,
@@ -58,7 +68,7 @@ class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<
           return DataRow2(
             color: WidgetStateProperty.resolveWith<Color?>(
               (Set<WidgetState> states) {
-                if (index % 2 == 0) {
+                if (index % 2 != 0) {
                   return Theme.of(context).colorScheme.primary.withValues(alpha: 0.1);
                 }
                 return null; // Default color for other rows

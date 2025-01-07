@@ -66,6 +66,7 @@ class _MyHomePageState extends State<MyHomePage> {
       body: Row(
         children: [
           NavigationRail(
+            minWidth: 26.0,
             leading: const SizedBox(height: 10.0),
             labelType: NavigationRailLabelType.all,
             selectedIndex: _selectedIndex,
@@ -74,22 +75,22 @@ class _MyHomePageState extends State<MyHomePage> {
                 _selectedIndex = index;
               });
             },
-            destinations: const <NavigationRailDestination>[
-              NavigationRailDestination(
-                icon: Icon(Icons.dashboard),
-                label: Text('Panel'),
+            destinations: <NavigationRailDestination>[
+              CustomNavigationRailDestination(
+                icon: Icons.dashboard,
+                label: 'Panel',
               ),
-              NavigationRailDestination(
-                icon: Icon(Icons.fire_truck),
-                label: Text('Auta'),
+              CustomNavigationRailDestination(
+                icon: Icons.fire_truck,
+                label: 'Auta',
               ),
-              NavigationRailDestination(
-                icon: Icon(Icons.monetization_on),
-                label: Text('Zakup'),
+              CustomNavigationRailDestination(
+                icon: Icons.monetization_on,
+                label: 'Zakup',
               ),
-              NavigationRailDestination(
-                icon: Icon(Icons.calendar_month_rounded),
-                label: Text('Kalendarz'),
+              CustomNavigationRailDestination(
+                icon: Icons.calendar_month_rounded,
+                label: 'Kalend.',
               ),
             ],
           ),
@@ -102,4 +103,15 @@ class _MyHomePageState extends State<MyHomePage> {
       ),
     );
   }
+}
+
+class CustomNavigationRailDestination extends NavigationRailDestination {
+  CustomNavigationRailDestination({
+    required IconData icon,
+    required String label,
+  }) : super(
+    padding: const EdgeInsets.symmetric(horizontal: 6.0),
+    icon: Icon(icon, size: 20,),
+    label: Text(label, style: const TextStyle(fontSize: 12.0)),
+  );
 }
