@@ -21,8 +21,18 @@ class CustomDataTable extends StatefulWidget {
 class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<CustomDataTable> {
   double _minWidth = 1300;
 
-  List<String> smallColumns = ['id', 'cena', 'usun', 'edytuj_towary', 'ilosc_palet', 'ilosc_kg_w_op'
-      'ilosc_opakowan', 'ilosc_kg_auto', 'kurs_eur', 'cena_pl'];
+  List<String> smallColumns = [
+    'id',
+    'cena',
+    'usun',
+    'edytuj_towary',
+    'ilosc_palet',
+    'ilosc_kg_w_op'
+        'ilosc_opakowan',
+    'ilosc_kg_auto',
+    'kurs_eur',
+    'cena_pl'
+  ];
 
   @override
   void initState() {
@@ -46,7 +56,8 @@ class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<
         dataRowHeight: 80,
         columnSpacing: 0,
         dataTextStyle: const TextStyle(fontSize: 12, color: Colors.black),
-        headingTextStyle: const TextStyle(fontSize: 12, color: Colors.black, fontWeight: FontWeight.bold),
+        headingTextStyle:
+            const TextStyle(fontSize: 12, color: Colors.black, fontWeight: FontWeight.bold),
         headingRowColor: WidgetStateProperty.resolveWith<Color?>(
           (Set<WidgetState> states) {
             return Theme.of(context).colorScheme.primary.withValues(alpha: 0.25);
@@ -137,41 +148,37 @@ class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<
         }).toList(),
       ),
       persistentFooterButtons: [
-        Row(
-          children: [
-            Slider(
-              value: _minWidth,
-              min: 1300,
-              max: 2800,
-              divisions: 15,
-              label: _minWidth.round().toString(),
-              onChanged: (double value) {
-                setState(() {
-                  _minWidth = value;
-                });
-              },
-            ),
-            TextButton(
-              onPressed: () {
-                fetchTrucksData();
-              },
-              child: const Text('Odśwież'),
-            ),
-            const Spacer(),
-            FloatingActionButton.extended(
-              onPressed: () {
-                showDialog(context: context, builder: (context) => const AddTruckDialog())
-                    .then((value) => setState(() {
-                          setState(() {
-                            fetchTrucksData();
-                          });
-                        }));
-              },
-              label: const Text('Dodaj auto'),
-              icon: const Icon(Icons.add),
-            ),
-          ],
-        )
+        const Spacer(),
+        TextButton(
+          onPressed: () {
+            fetchTrucksData();
+          },
+          child: const Text('Odśwież'),
+        ),
+        Slider(
+          value: _minWidth,
+          min: 1300,
+          max: 2800,
+          divisions: 15,
+          label: _minWidth.round().toString(),
+          onChanged: (double value) {
+            setState(() {
+              _minWidth = value;
+            });
+          },
+        ),
+        FloatingActionButton.extended(
+          onPressed: () {
+            showDialog(context: context, builder: (context) => const AddTruckDialog())
+                .then((value) => setState(() {
+                      setState(() {
+                        fetchTrucksData();
+                      });
+                    }));
+          },
+          label: const Text('Dodaj auto'),
+          icon: const Icon(Icons.add),
+        ),
       ],
     );
   }

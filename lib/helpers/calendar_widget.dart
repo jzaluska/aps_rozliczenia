@@ -85,13 +85,9 @@ class _CalendarWidgetState extends State<CalendarWidget> with TruckOperations {
       if (truck['sad'] != 1 || truck['zc_299_291'] != 1) {
         if (truck['dok'] == 0) {
           background = Colors.red;
-        }
-        if (truck['fv_za_transport'] == null || truck['fv_za_transport'].isEmpty) {
+        } else if (truck['fv_za_transport'] == null || truck['fv_za_transport'].isEmpty) {
           background = Colors.yellow;
-        }
-        if (truck['dok'] != 0 &&
-            truck['fv_za_transport'] != null &&
-            !truck['fv_za_transport'].isEmpty) {
+        } else {
           background = Colors.green;
         }
       }
