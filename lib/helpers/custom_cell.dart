@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
+import '../dialogs/show_truck.dart';
+
 class CustomCellWidget extends StatefulWidget {
   final String data;
   final String columnName;
@@ -10,10 +12,10 @@ class CustomCellWidget extends StatefulWidget {
 
   const CustomCellWidget(
       {required this.data,
-        required this.columnName,
-        required this.rowId,
-        required this.onEdit,
-        super.key});
+      required this.columnName,
+      required this.rowId,
+      required this.onEdit,
+      super.key});
 
   @override
   _CustomCellWidgetState createState() => _CustomCellWidgetState();
@@ -51,11 +53,17 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
       child: GestureDetector(
         onTap: () {
           if (!_boolColumns.contains(widget.columnName)) {
-            Clipboard.setData(ClipboardData(text: displayData));
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                  content: Text('Skopiowano: $displayData'), duration: const Duration(seconds: 1)),
-            );
+            if (widget.columnName == 'id') {
+              showDialog(
+                  context: context, builder: (context) => ShowTruckDialog(truckId: widget.rowId));
+            } else {
+              Clipboard.setData(ClipboardData(text: displayData));
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                    content: Text('Skopiowano: $displayData'),
+                    duration: const Duration(seconds: 1)),
+              );
+            }
           }
         },
         onTapDown: (_) => setState(() => _isClicked = true),
@@ -81,13 +89,13 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
                 width: widget.columnName == 'uwagi' ? 400 : null,
                 decoration: _isHovered
                     ? BoxDecoration(
-                  color: _isClicked
-                      ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.2)
-                      : (_isHovered
-                      ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.1)
-                      : null),
-                  borderRadius: BorderRadius.circular(16),
-                )
+                        color: _isClicked
+                            ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.2)
+                            : (_isHovered
+                                ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.1)
+                                : null),
+                        borderRadius: BorderRadius.circular(16),
+                      )
                     : null,
                 margin: const EdgeInsets.all(3),
                 child: Align(
@@ -100,8 +108,7 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
                   ),
                 ),
               ),
-            if (_isHovered &&
-                !_boolColumns.contains(widget.columnName))
+            if (_isHovered && !_boolColumns.contains(widget.columnName) && widget.columnName != 'id')
               Align(
                 alignment: Alignment.centerRight,
                 child: Container(

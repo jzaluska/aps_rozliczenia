@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:mysql1/mysql1.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
-class ShowTruckDialog extends StatefulWidget {
+import '../helpers/truck_operations.dart';
+
+class ShowTruckDialog extends StatefulWidget{
   final String truckId;
 
   const ShowTruckDialog({super.key, required this.truckId});
@@ -11,7 +13,7 @@ class ShowTruckDialog extends StatefulWidget {
   ShowTruckDialogState createState() => ShowTruckDialogState();
 }
 
-class ShowTruckDialogState extends State<ShowTruckDialog> {
+class ShowTruckDialogState extends State<ShowTruckDialog> with TruckOperations<ShowTruckDialog> {
   final _formKey = GlobalKey<FormState>();
   final Map<String, TextEditingController> _controllers = {
     'dostawca': TextEditingController(),
@@ -20,65 +22,37 @@ class ShowTruckDialogState extends State<ShowTruckDialog> {
     'fv_za_transport': TextEditingController(),
   };
 
-  final connectionSettings = ConnectionSettings(
-    host: dotenv.env['DB_HOST']!,
-    port: int.parse(dotenv.env['DB_PORT']!),
-    user: dotenv.env['DB_USER']!,
-    password: dotenv.env['DB_PASSWORD']!,
-    db: dotenv.env['DB_NAME']!,
-    characterSet: CharacterSet.UTF8MB4,
-  );
-
   DateTime? _dataZaladunku, _dataRozladunku;
   bool? _dok, _sad, _zc_299_291;
   final List<Map<String, String>> _towary = [];
+  dynamic row;
 
   @override
   void initState() {
     super.initState();
-    _fetchTruckData();
-  }
-
-  Future<void> _fetchTruckData() async {
-    final conn = await MySqlConnection.connect(connectionSettings);
-
-    var results = await conn.query(
-      'SELECT * FROM trucks WHERE id = ?',
-      [widget.truckId],
-    );
-
-    if (results.isNotEmpty) {
-      var row = results.first;
+    fetchTrucksData().then((_) {
       setState(() {
-        _dataZaladunku = row['data_rozladunku'];
-        _controllers['dostawca']!.text = (row['dostawca'] ?? '').toString();
-        _controllers['firma_transportowa']!.text = (row['firma_transportowa'] ?? '').toString();
-        _controllers['uwagi']!.text = (row['uwagi'] ?? '').toString();
-        _dataRozladunku = row['data_rozladunku'];
-        _controllers['fv_za_transport']!.text = (row['fv_za_transport'] ?? '').toString();
-        _dok = row['dok'] == 1;
-        _sad = row['sad'] == 1;
-        _zc_299_291 = row['zc_299_291'] == 1;
+        row = trucksData[widget.truckId];
+        _dataZaladunku = row['data_zaladunku'] ?? '';
+        _controllers['dostawca']!.text = row['dostawca'];
+        _controllers['firma_transportowa']!.text = row['firma_transportowa'];
+        _controllers['uwagi']!.text = row['uwagi'];
+        _dataRozladunku = row['data_rozladunku'] ?? '';
+        _controllers['fv_za_transport']!.text = row['fv_za_transport'];
+        _dok = row['dok'];
+        _sad = row['sad'];
+        _zc_299_291 = row['zc_299_291'];
       });
-    }
-
-    var goodsResults = await conn.query(
-      'SELECT * FROM goods WHERE truck_id = ?',
-      [widget.truckId],
-    );
-
-    setState(() {
-      _towary.clear();
-      for (var row in goodsResults) {
-        _towary.add({
-          'towar': row['towar'],
-          'ilosc_palet': row['ilosc_palet'].toString(),
-          'cena': row['cena'].toString(),
+      for (int i = 0; i < row['towar'].length; i++) {
+        setState(() {
+          _towary.add({
+            'towar': row['towar'][i],
+            'ilosc_palet': row['ilosc_palet'][i].toString(),
+            'cena': row['cena'][i].toString(),
+          });
         });
       }
     });
-
-    await conn.close();
   }
 
   Future<void> _saveChanges() async {
@@ -199,7 +173,15 @@ class ShowTruckDialogState extends State<ShowTruckDialog> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                Text('Towary:', style: Theme.of(context).textTheme.headlineSmall),
+                Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.edit_note),
+                      onPressed: () => editGoods(row['id']?.toString() ?? ''),
+                    ),
+                    Text('Towary:', style: Theme.of(context).textTheme.headlineSmall),
+                  ]
+                    ),
                 const SizedBox(height: 20),
                 ListView.builder(
                   shrinkWrap: true,
