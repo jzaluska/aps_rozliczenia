@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:mysql1/mysql1.dart';
 import 'package:flutter/material.dart';
 
+import '../dialogs/edit_goods.dart';
 import 'custom_cell.dart';
 
 mixin TruckOperations<T extends StatefulWidget> on State<T> {
@@ -133,7 +134,7 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
     }
 
     if (newData != null && newData != data) {
-      await _updateDatabase(rowId, columnName, newData, towarName: towarName).then((_) {
+      await updateDatabase(rowId, columnName, newData, towarName: towarName).then((_) {
         setState(() {
           if (towarName != null) {
             trucksData[rowId]?[columnName]?[trucksData[rowId]?[columnName]?.indexOf(data)] =
@@ -147,100 +148,13 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
   }
 
   Future<void> editGoods(String rowId) async {
-    Map<String, List<String>> goodsData = {};
-    for (String columnName in goodsColumns) {
-      goodsData[columnName] = trucksData[rowId]?[columnName] ?? [];
-    }
-
     await showDialog(
       context: context,
       builder: (BuildContext context) {
-        return StatefulBuilder(
-          builder: (BuildContext context, StateSetter setState) {
-            return AlertDialog(
-              title: const Text('Edytuj towary'),
-              content: SingleChildScrollView(
-                child: Column(
-                  children: [
-                    for (int i = 0; i < goodsData['towar']!.length; i++)
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(goodsData['towar']![i]),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.delete, color: Colors.red),
-                            onPressed: () {
-                              setState(() {
-                                for (String columnName in goodsColumns) {
-                                  trucksData[rowId]![columnName]!.removeAt(i);
-                                }
-                              });
-                            },
-                          ),
-                        ],
-                      ),
-                    const SizedBox(height: 20),
-                    ElevatedButton.icon(
-                      onPressed: () async {
-                        String? newTowar = await showDialog<String>(
-                          context: context,
-                          builder: (BuildContext context) {
-                            TextEditingController controller = TextEditingController();
-                            return AlertDialog(
-                              title: const Text('Dodaj towar'),
-                              content: TextField(
-                                controller: controller,
-                                decoration: const InputDecoration(hintText: 'Nazwa towaru'),
-                              ),
-                              actions: <Widget>[
-                                TextButton(
-                                  onPressed: () => Navigator.pop(context, null),
-                                  child: const Text('Anuluj'),
-                                ),
-                                TextButton(
-                                  onPressed: () => Navigator.pop(context, controller.text),
-                                  child: const Text('Dodaj'),
-                                ),
-                              ],
-                            );
-                          },
-                        );
-
-                        if (newTowar != null && newTowar.isNotEmpty) {
-                          setState(() {
-                            for (String columnName in goodsColumns) {
-                              trucksData[rowId]![columnName]!.add('');
-                            }
-                            trucksData[rowId]!['towar']!.last = newTowar;
-                          });
-                        }
-                      },
-                      icon: const Icon(Icons.add),
-                      label: const Text('Dodaj towar'),
-                    ),
-                  ],
-                ),
-              ),
-              actions: <Widget>[
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('Zamknij'),
-                ),
-                TextButton(
-                  onPressed: () async {
-                    // Update the database with the new goods data
-                    for (int i = 0; i < goodsData['towar']!.length; i++) {
-                      await _updateDatabase(rowId, 'towar', goodsData['towar']![i]);
-                      // Update other columns as needed
-                    }
-                    Navigator.pop(context);
-                  },
-                  child: const Text('Zapisz'),
-                ),
-              ],
-            );
-          },
+        return EditGoodsDialog(
+          trucksData: trucksData,
+          goodsColumns: goodsColumns,
+          rowId: rowId,
         );
       },
     );
@@ -284,7 +198,7 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
     }
   }
 
-  Future<void> _updateDatabase(String rowId, String columnName, String newData,
+  Future<void> updateDatabase(String rowId, String columnName, String newData,
       {String? towarName}) async {
     final conn = await MySqlConnection.connect(connectionSettings);
 
