@@ -148,36 +148,58 @@ class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<
         }).toList(),
       ),
       persistentFooterButtons: [
-        const Spacer(),
-        TextButton(
-          onPressed: () {
-            fetchTrucksData();
-          },
-          child: const Text('Odśwież'),
-        ),
-        Slider(
-          value: _minWidth,
-          min: 1300,
-          max: 2800,
-          divisions: 15,
-          label: _minWidth.round().toString(),
-          onChanged: (double value) {
-            setState(() {
-              _minWidth = value;
-            });
-          },
-        ),
-        FloatingActionButton.extended(
-          onPressed: () {
-            showDialog(context: context, builder: (context) => const AddTruckDialog())
-                .then((value) => setState(() {
-                      setState(() {
-                        fetchTrucksData();
-                      });
-                    }));
-          },
-          label: const Text('Dodaj auto'),
-          icon: const Icon(Icons.add),
+        Row(
+          children: [
+            const SizedBox(width: 10),
+            IconButton(
+              onPressed: () {
+                // Your onPressed function here
+              },
+              icon: const Icon(Icons.edit_note),
+              iconSize: 30,
+              tooltip: 'Edytuj towary',
+            ),
+            const SizedBox(width: 10),
+            IconButton(
+              onPressed: () {
+                // Your onPressed function here
+              },
+              icon: const Icon(Icons.delete),
+              iconSize: 30,
+              tooltip: 'Usuń',
+            ),
+            const Spacer(),
+            TextButton(
+              onPressed: () {
+                fetchTrucksData();
+              },
+              child: const Text('Odśwież'),
+            ),
+            Slider(
+              value: _minWidth,
+              min: 1300,
+              max: 2800,
+              divisions: 15,
+              label: _minWidth.round().toString(),
+              onChanged: (double value) {
+                setState(() {
+                  _minWidth = value;
+                });
+              },
+            ),
+            FloatingActionButton.extended(
+              onPressed: () {
+                showDialog(context: context, builder: (context) => const AddTruckDialog())
+                    .then((value) => setState(() {
+                          setState(() {
+                            fetchTrucksData();
+                          });
+                        }));
+              },
+              label: const Text('Dodaj auto'),
+              icon: const Icon(Icons.add),
+            ),
+          ],
         ),
       ],
     );
