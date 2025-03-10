@@ -33,15 +33,15 @@ class ShowTruckDialogState extends State<ShowTruckDialog> with TruckOperations<S
     fetchTrucksData().then((_) {
       setState(() {
         row = trucksData[widget.truckId];
-        _dataZaladunku = row['data_zaladunku'] ?? '';
+        _dataZaladunku = row['data_zaladunku'];
         _controllers['dostawca']!.text = row['dostawca'];
         _controllers['firma_transportowa']!.text = row['firma_transportowa'];
-        _controllers['uwagi']!.text = row['uwagi'];
-        _dataRozladunku = row['data_rozladunku'] ?? '';
+        _controllers['uwagi']!.text = row['uwagi'].toString();
+        _dataRozladunku = row['data_rozladunku'];
         _controllers['fv_za_transport']!.text = row['fv_za_transport'];
-        _dok = row['dok'];
-        _sad = row['sad'];
-        _zc_299_291 = row['zc_299_291'];
+        _dok = row['dok'] == 1;
+        _sad = row['sad'] == 1;
+        _zc_299_291 = row['zc_299_291'] == 1;
       });
       for (int i = 0; i < row['towar'].length; i++) {
         setState(() {

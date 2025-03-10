@@ -55,9 +55,9 @@ class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<
         headingRowHeight: 50,
         dataRowHeight: 80,
         columnSpacing: 0,
-        dataTextStyle: const TextStyle(fontSize: 12, color: Colors.black),
+        dataTextStyle: const TextStyle(fontSize: 16, color: Colors.black),
         headingTextStyle:
-            const TextStyle(fontSize: 12, color: Colors.black, fontWeight: FontWeight.bold),
+            const TextStyle(fontSize: 16, color: Colors.black, fontWeight: FontWeight.bold),
         headingRowColor: WidgetStateProperty.resolveWith<Color?>(
           (Set<WidgetState> states) {
             return Theme.of(context).colorScheme.primary.withValues(alpha: 0.25);
@@ -116,7 +116,7 @@ class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<
                               data: data,
                               columnName: columnName,
                               rowId: row['id']?.toString() ?? '',
-                              onEdit: () => _showPriceDialog(row['id']?.toString() ?? '', towar),
+                              onEdit: () => _showPriceDialog(row, towar),
                             ),
                           );
                         }).toList() ??
@@ -178,8 +178,8 @@ class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<
             Slider(
               value: _minWidth,
               min: 1300,
-              max: 2800,
-              divisions: 15,
+              max: 2900,
+              divisions: 16,
               label: _minWidth.round().toString(),
               onChanged: (double value) {
                 setState(() {
@@ -205,11 +205,11 @@ class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<
     );
   }
 
-  void _showPriceDialog(String rowId, String towar) {
+  void _showPriceDialog(dynamic row, String towar) {
     showDialog(
       context: context,
       builder: (context) {
-        return CalculatePriceDialog(rowId: rowId, towar: towar);
+        return CalculatePriceDialog(row: row, towar: towar);
       },
     );
   }

@@ -1,16 +1,18 @@
 import 'package:flutter/material.dart';
 
+import '../helpers/truck_operations.dart';
+
 class CalculatePriceDialog extends StatefulWidget {
-  final String rowId;
+  final dynamic row;
   final String towar;
 
-  const CalculatePriceDialog({required this.rowId, required this.towar, super.key});
+  const CalculatePriceDialog({required this.row, required this.towar, super.key});
 
   @override
   _CalculatePriceDialogState createState() => _CalculatePriceDialogState();
 }
 
-class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
+class _CalculatePriceDialogState extends State<CalculatePriceDialog> with TruckOperations<CalculatePriceDialog>{
   final TextEditingController _iloscPaletController = TextEditingController();
   final TextEditingController _cenaController = TextEditingController();
   final TextEditingController _kgWOpakowaniuController = TextEditingController();
@@ -20,6 +22,26 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
   final TextEditingController _stawkaZaFrachtEuroController = TextEditingController();
   bool _czyKg = false;
   double _cenaPl = 0.0;
+
+  dynamic row;
+  late int towarIndex, towarCount;
+
+  @override
+  void initState() {
+    super.initState();
+    setState(() {
+      row = widget.row;
+      towarIndex = row['towar'].indexOf(widget.towar);
+      towarCount = row['towar'].length;
+      _iloscPaletController.text = row['ilosc_palet'][towarIndex];
+      _cenaController.text = row['cena'][towarIndex];
+      _kgWOpakowaniuController.text = row['ilosc_kg_w_op'][towarIndex];
+      _iloscOpakowanController.text = row['ilosc_opakowan'][towarIndex];
+      _kgWAucieController.text = row['ilosc_kg_auto'] ?? '';
+      _kursEurController.text = row['kurs_eur'] ?? '';
+      _stawkaZaFrachtEuroController.text = row['stawka_za_fracht_euro'] ?? '';
+    });
+  }
 
   void _calculateCenaPl() {
     final iloscPalet = double.tryParse(_iloscPaletController.text) ?? 0.0;
@@ -31,7 +53,7 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
     final stawkaZaFrachtEuro = double.tryParse(_stawkaZaFrachtEuroController.text) ?? 0.0;
 
     setState(() {
-      _cenaPl = (iloscPalet * cena * kgWOpakowaniu * iloscOpakowan * (_czyKg ? 1 : 0) * kgWAucie * kursEur * stawkaZaFrachtEuro);
+      _cenaPl = (iloscPalet * cena * kgWOpakowaniu * iloscOpakowan * kgWAucie * kursEur * stawkaZaFrachtEuro);
     });
   }
 
