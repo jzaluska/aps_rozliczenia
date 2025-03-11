@@ -28,7 +28,7 @@ class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<
     'edytuj_towary',
     'ilosc_palet',
     'ilosc_kg_w_op'
-        'ilosc_opakowan',
+    'ilosc_opakowan',
     'ilosc_kg_auto',
     'kurs_eur',
     'cena_pl'
@@ -191,9 +191,7 @@ class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<
               onPressed: () {
                 showDialog(context: context, builder: (context) => const AddTruckDialog())
                     .then((value) => setState(() {
-                          setState(() {
                             fetchTrucksData();
-                          });
                         }));
               },
               label: const Text('Dodaj auto'),
@@ -211,6 +209,8 @@ class _CustomDataTableState extends State<CustomDataTable> with TruckOperations<
       builder: (context) {
         return CalculatePriceDialog(row: row, towar: towar);
       },
-    );
+    ).then((value) => setState(() {
+        fetchTrucksData();
+    }));
   }
 }

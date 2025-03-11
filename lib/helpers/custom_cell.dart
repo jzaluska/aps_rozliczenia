@@ -32,7 +32,9 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
   void initState() {
     super.initState();
     if (_boolColumns.contains(widget.columnName)) {
-      _isChecked = widget.data == '1';
+      setState(() {
+        _isChecked = widget.data == '1';
+      });
     }
   }
 

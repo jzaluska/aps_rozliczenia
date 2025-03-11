@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:intl/intl.dart';
 import 'package:mysql1/mysql1.dart';
@@ -76,6 +77,8 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
           'fv_za_transport': row['fv_za_transport'] ?? '',
           'agencja_celna': row['agencja_celna'] ?? '',
           'fv_od_agencji': row['fv_od_agencji'] ?? '',
+          'ilosc_kg_auto': row['ilosc_kg_auto'] ?? '',
+          'kurs_eur': row['kurs_eur'] ?? '',
         };
       }
       for(String columnName in goodsColumns) { // Add each goods column to the corresponding list
@@ -214,5 +217,16 @@ mixin TruckOperations<T extends StatefulWidget> on State<T> {
       );
     }
     await conn.close();
+  }
+}
+
+class NumberInputFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
+    String newText = newValue.text.replaceAll(',', '.');
+    if (RegExp(r'^[0-9]*\.?[0-9]*$').hasMatch(newText)) {
+      return newValue.copyWith(text: newText);
+    }
+    return oldValue;
   }
 }
