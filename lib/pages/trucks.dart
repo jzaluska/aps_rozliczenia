@@ -1,17 +1,12 @@
-import 'package:aps_rozliczenia/helpers/custom_data_table.dart';
-import 'package:flutter/material.dart';
-import '../helpers/truck_operations.dart';
+import 'package:material_ui/material_ui.dart';
 
-class Trucks extends StatefulWidget {
-  const Trucks({super.key});
+import '../widgets/custom_data_table.dart';
 
-  @override
-  _TrucksState createState() => _TrucksState();
-}
+/// Full shipment management table (`Auta` tab).
+class TrucksPage extends StatelessWidget {
+  const TrucksPage({super.key});
 
-class _TrucksState extends State<Trucks> with TruckOperations<Trucks> {
-
-  final Map<String, String> columnNames = {
+  static const Map<String, String> _columnNames = {
     'id': 'ID',
     'data_zaladunku': 'Data zał.',
     'dostawca': 'Dostawca',
@@ -27,14 +22,17 @@ class _TrucksState extends State<Trucks> with TruckOperations<Trucks> {
     'zc_299_291': 'ZC 299/1',
     'uwagi': 'Uwagi',
     'towar': 'Towary',
-    'ilosc_palet': 'il. pal.',
-    'cena': 'Ceny',
-    'edytuj_towary': 'ed. towary',
+    'ilosc_palet': 'Il. pal.',
+    'cena': 'Ceny [€]',
+    'edytuj_towary': 'Ed. towary',
     'usun': 'Usuń',
   };
 
   @override
   Widget build(BuildContext context) {
-    return CustomDataTable(columnNames: columnNames);
+    return const CustomDataTable(
+      title: 'Auta',
+      columnNames: _columnNames,
+    );
   }
 }

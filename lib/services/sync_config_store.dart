@@ -1,0 +1,440 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
+
+import '../models/truck.dart';
+import '../utils/formatters.dart';
+
+/// How the read-only Excel workbook is accessed.
+enum ExcelSourceMode {
+  /// Local `.xlsx` file on disk (including a Windows OneDrive-synced folder).
+  localFile,
+
+  /// Live `.xlsx` file fetched read-only via Microsoft 365 / Graph API OAuth2.
+  microsoft365,
+}
+
+/// Persisted read-only settings for Microsoft Excel / OneDrive import.
+class MicrosoftExcelConfig {
+  const MicrosoftExcelConfig({
+    this.mode = ExcelSourceMode.localFile,
+    this.localFilePath = '',
+    this.clientId = '',
+    this.tenantId = 'common',
+    this.oneDriveFileUrl = '',
+    this.sheetName = '',
+    this.accountEmail = '',
+    this.accessToken = '',
+    this.refreshToken = '',
+    this.tokenExpiresAt,
+  });
+
+  final ExcelSourceMode mode;
+  final String localFilePath;
+  final String clientId;
+  final String tenantId;
+  final String oneDriveFileUrl;
+  final String sheetName;
+  final String accountEmail;
+  final String accessToken;
+  final String refreshToken;
+  final DateTime? tokenExpiresAt;
+
+  bool get isSignedInToMicrosoft =>
+      refreshToken.trim().isNotEmpty || accessToken.trim().isNotEmpty;
+
+  bool get isConfigured => switch (mode) {
+        ExcelSourceMode.localFile => localFilePath.trim().isNotEmpty,
+        ExcelSourceMode.microsoft365 =>
+          clientId.trim().isNotEmpty &&
+              oneDriveFileUrl.trim().isNotEmpty &&
+              isSignedInToMicrosoft,
+      };
+
+  /// Short human-readable display name of the configured file or account.
+  String get displayLabel {
+    if (mode == ExcelSourceMode.localFile) {
+      final cleaned = localFilePath.trim();
+      if (cleaned.isEmpty) return '';
+      final parts = cleaned.split(RegExp(r'[/\\]'));
+      return parts.isNotEmpty ? parts.last : cleaned;
+    }
+    if (accountEmail.trim().isNotEmpty) return accountEmail.trim();
+    return 'Microsoft 365 / OneDrive';
+  }
+
+  MicrosoftExcelConfig copyWith({
+    ExcelSourceMode? mode,
+    String? localFilePath,
+    String? clientId,
+    String? tenantId,
+    String? oneDriveFileUrl,
+    String? sheetName,
+    String? accountEmail,
+    String? accessToken,
+    String? refreshToken,
+    DateTime? tokenExpiresAt,
+    bool clearTokenExpiresAt = false,
+  }) {
+    return MicrosoftExcelConfig(
+      mode: mode ?? this.mode,
+      localFilePath: localFilePath ?? this.localFilePath,
+      clientId: clientId ?? this.clientId,
+      tenantId: tenantId ?? this.tenantId,
+      oneDriveFileUrl: oneDriveFileUrl ?? this.oneDriveFileUrl,
+      sheetName: sheetName ?? this.sheetName,
+      accountEmail: accountEmail ?? this.accountEmail,
+      accessToken: accessToken ?? this.accessToken,
+      refreshToken: refreshToken ?? this.refreshToken,
+      tokenExpiresAt:
+          clearTokenExpiresAt ? null : (tokenExpiresAt ?? this.tokenExpiresAt),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'mode': mode.name,
+        'localFilePath': localFilePath.trim(),
+        'clientId': clientId.trim(),
+        'tenantId': tenantId.trim().isEmpty ? 'common' : tenantId.trim(),
+        'oneDriveFileUrl': oneDriveFileUrl.trim(),
+        'sheetName': sheetName.trim(),
+        'accountEmail': accountEmail.trim(),
+        'accessToken': accessToken.trim(),
+        'refreshToken': refreshToken.trim(),
+        'tokenExpiresAt': tokenExpiresAt?.toIso8601String(),
+      };
+
+  factory MicrosoftExcelConfig.fromJson(Map<String, dynamic> json) {
+    final modeStr = json['mode']?.toString();
+    final mode = modeStr == ExcelSourceMode.microsoft365.name
+        ? ExcelSourceMode.microsoft365
+        : ExcelSourceMode.localFile;
+    return MicrosoftExcelConfig(
+      mode: mode,
+      localFilePath: json['localFilePath']?.toString() ?? '',
+      clientId: json['clientId']?.toString() ?? '',
+      tenantId: json['tenantId']?.toString().trim().isNotEmpty == true
+          ? json['tenantId'].toString().trim()
+          : 'common',
+      oneDriveFileUrl: json['oneDriveFileUrl']?.toString() ?? '',
+      sheetName: json['sheetName']?.toString() ?? '',
+      accountEmail: json['accountEmail']?.toString() ?? '',
+      accessToken: json['accessToken']?.toString() ?? '',
+      refreshToken: json['refreshToken']?.toString() ?? '',
+      tokenExpiresAt: DateTime.tryParse(json['tokenExpiresAt']?.toString() ?? ''),
+    );
+  }
+}
+
+/// Persisted settings for connecting to Google Sheets and Microsoft Excel / OneDrive.
+class SyncConfig {
+  const SyncConfig({
+    this.webAppUrl = '',
+    this.token = '',
+    this.sheetGid = defaultSheetGid,
+    this.spreadsheetUrl = defaultSpreadsheetUrl,
+    this.microsoftExcel = const MicrosoftExcelConfig(),
+  });
+
+  static const int defaultSheetGid = 1200400097;
+  static const String defaultSpreadsheetUrl =
+      'https://docs.google.com/spreadsheets/d/1OrkTZaZXjwu4x5Bj47XI97EMxwqotSOz-KZc1__pWlQ/edit?gid=1200400097#gid=1200400097';
+
+  final String webAppUrl;
+  final String token;
+  final int sheetGid;
+  final String spreadsheetUrl;
+  final MicrosoftExcelConfig microsoftExcel;
+
+  bool get isConfigured => webAppUrl.trim().startsWith('https://');
+  bool get isGoogleConfigured => isConfigured;
+  bool get isMicrosoftConfigured => microsoftExcel.isConfigured;
+  bool get hasAnySourceConfigured => isGoogleConfigured || isMicrosoftConfigured;
+
+  SyncConfig copyWith({
+    String? webAppUrl,
+    String? token,
+    int? sheetGid,
+    String? spreadsheetUrl,
+    MicrosoftExcelConfig? microsoftExcel,
+  }) {
+    return SyncConfig(
+      webAppUrl: webAppUrl ?? this.webAppUrl,
+      token: token ?? this.token,
+      sheetGid: sheetGid ?? this.sheetGid,
+      spreadsheetUrl: spreadsheetUrl ?? this.spreadsheetUrl,
+      microsoftExcel: microsoftExcel ?? this.microsoftExcel,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'webAppUrl': webAppUrl.trim(),
+        'token': token.trim(),
+        'sheetGid': sheetGid,
+        'spreadsheetUrl': spreadsheetUrl.trim(),
+        'microsoftExcel': microsoftExcel.toJson(),
+      };
+
+  factory SyncConfig.fromJson(Map<String, dynamic> json) {
+    final msRaw = json['microsoftExcel'];
+    return SyncConfig(
+      webAppUrl: json['webAppUrl']?.toString() ?? '',
+      token: json['token']?.toString() ?? '',
+      sheetGid: int.tryParse(json['sheetGid']?.toString() ?? '') ?? defaultSheetGid,
+      spreadsheetUrl: json['spreadsheetUrl']?.toString().isNotEmpty == true
+          ? json['spreadsheetUrl'].toString()
+          : defaultSpreadsheetUrl,
+      microsoftExcel: msRaw is Map<String, dynamic>
+          ? MicrosoftExcelConfig.fromJson(msRaw)
+          : const MicrosoftExcelConfig(),
+    );
+  }
+}
+
+/// Metadata for a local pre-sync JSON backup snapshot.
+class BackupSnapshotMeta {
+  const BackupSnapshotMeta({
+    required this.filePath,
+    required this.createdAt,
+    required this.truckCount,
+    required this.goodCount,
+    required this.reason,
+  });
+
+  final String filePath;
+  final DateTime createdAt;
+  final int truckCount;
+  final int goodCount;
+  final String reason;
+}
+
+/// Stores sync configuration and pre-import JSON backups in the user's app data
+/// directory (`%APPDATA%\aps_rozliczenia` on Windows) so secrets and snapshots
+/// stay outside the project repository.
+class SyncConfigStore with ChangeNotifier {
+  SyncConfigStore({Directory? baseDirectory}) : _overrideBaseDir = baseDirectory;
+
+  static final SyncConfigStore instance = SyncConfigStore();
+
+  final Directory? _overrideBaseDir;
+
+  static const int _maxBackupsToKeep = 15;
+
+  Directory _resolveBaseDir() {
+    if (_overrideBaseDir != null) return _overrideBaseDir;
+    final appData = Platform.environment['APPDATA'];
+    if (appData != null && appData.isNotEmpty) {
+      return Directory('$appData${Platform.pathSeparator}aps_rozliczenia');
+    }
+    final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
+    return Directory('$home${Platform.pathSeparator}.aps_rozliczenia');
+  }
+
+  File get _configFile =>
+      File('${_resolveBaseDir().path}${Platform.pathSeparator}sync_config.json');
+
+  Directory get _backupsDir =>
+      Directory('${_resolveBaseDir().path}${Platform.pathSeparator}backups');
+
+  Future<SyncConfig> loadConfig() async {
+    final envUrl =
+        dotenv.isInitialized ? (dotenv.env['GOOGLE_APPS_SCRIPT_URL'] ?? '') : '';
+    final envToken =
+        dotenv.isInitialized ? (dotenv.env['GOOGLE_APPS_SCRIPT_TOKEN'] ?? '') : '';
+    final envGid = dotenv.isInitialized
+        ? int.tryParse(dotenv.env['GOOGLE_SHEET_GID'] ?? '')
+        : null;
+
+    final fallback = SyncConfig(
+      webAppUrl: envUrl.trim(),
+      token: envToken.trim(),
+      sheetGid: envGid ?? SyncConfig.defaultSheetGid,
+    );
+
+    try {
+      final file = _configFile;
+      if (!await file.exists()) return fallback;
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map<String, dynamic>) return fallback;
+      final stored = SyncConfig.fromJson(decoded);
+      return stored.copyWith(
+        webAppUrl: stored.webAppUrl.isNotEmpty ? stored.webAppUrl : fallback.webAppUrl,
+        token: stored.token.isNotEmpty ? stored.token : fallback.token,
+      );
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  Future<void> saveConfig(SyncConfig config) async {
+    final dir = _resolveBaseDir();
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    await _configFile.writeAsString(
+      const JsonEncoder.withIndent('  ').convert(config.toJson()),
+    );
+    notifyListeners();
+  }
+
+  /// Saves a full snapshot of all trucks and goods before an import overwrite.
+  Future<BackupSnapshotMeta> saveBackup(
+    List<Truck> trucks, {
+    String reason = 'Automatyczna kopia przed importem',
+  }) async {
+    final dir = _backupsDir;
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+
+    final now = DateTime.now();
+    final stamp = '${now.year}'
+        '${now.month.toString().padLeft(2, '0')}'
+        '${now.day.toString().padLeft(2, '0')}_'
+        '${now.hour.toString().padLeft(2, '0')}'
+        '${now.minute.toString().padLeft(2, '0')}'
+        '${now.second.toString().padLeft(2, '0')}';
+    final file = File('${dir.path}${Platform.pathSeparator}backup_$stamp.json');
+
+    final goodCount = trucks.fold<int>(0, (sum, t) => sum + t.goods.length);
+    final payload = {
+      'createdAt': now.toIso8601String(),
+      'reason': reason,
+      'truckCount': trucks.length,
+      'goodCount': goodCount,
+      'trucks': trucks.map(truckToBackupJson).toList(),
+    };
+
+    await file.writeAsString(const JsonEncoder.withIndent('  ').convert(payload));
+    await _pruneOldBackups();
+
+    return BackupSnapshotMeta(
+      filePath: file.path,
+      createdAt: now,
+      truckCount: trucks.length,
+      goodCount: goodCount,
+      reason: reason,
+    );
+  }
+
+  Future<List<BackupSnapshotMeta>> listBackups() async {
+    final dir = _backupsDir;
+    if (!await dir.exists()) return const [];
+
+    final files = await dir
+        .list()
+        .where((e) => e is File && e.path.endsWith('.json'))
+        .cast<File>()
+        .toList();
+
+    final metas = <BackupSnapshotMeta>[];
+    for (final file in files) {
+      try {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is! Map<String, dynamic>) continue;
+        final createdAt = DateTime.tryParse(decoded['createdAt']?.toString() ?? '') ??
+            (await file.stat()).modified;
+        metas.add(
+          BackupSnapshotMeta(
+            filePath: file.path,
+            createdAt: createdAt,
+            truckCount: parseNullableInt(decoded['truckCount']) ?? 0,
+            goodCount: parseNullableInt(decoded['goodCount']) ?? 0,
+            reason: decoded['reason']?.toString() ?? 'Kopia zapasowa',
+          ),
+        );
+      } catch (_) {
+        // Ignore malformed files in backup folder.
+      }
+    }
+
+    metas.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return metas;
+  }
+
+  Future<List<Truck>> loadBackup(String filePath) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw StateError('Plik kopii zapasowej nie istnieje.');
+    }
+    final decoded = jsonDecode(await file.readAsString());
+    if (decoded is! Map<String, dynamic> || decoded['trucks'] is! List) {
+      throw const FormatException('Nieprawidłowy format pliku kopii zapasowej.');
+    }
+    final list = decoded['trucks'] as List;
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map(truckFromBackupJson)
+        .toList();
+  }
+
+  Future<void> _pruneOldBackups() async {
+    final metas = await listBackups();
+    if (metas.length <= _maxBackupsToKeep) return;
+    for (final old in metas.skip(_maxBackupsToKeep)) {
+      try {
+        await File(old.filePath).delete();
+      } catch (_) {}
+    }
+  }
+
+  static Map<String, dynamic> truckToBackupJson(Truck t) => {
+        'id': t.id,
+        'data_zaladunku': AppFormatters.toSqlDate(t.dataZaladunku),
+        'data_rozladunku': AppFormatters.toSqlDate(t.dataRozladunku),
+        'dok': t.dok,
+        'sad': t.sad,
+        'zc_299_291': t.zc299291,
+        'czy_kg': t.czyKg,
+        'czy_wnt': t.czyWnt,
+        'dostawca': t.dostawca,
+        'stawka_za_fracht_euro': t.stawkaZaFrachtEuro,
+        'koszt_agencji': t.kosztAgencji,
+        'nr_rej_auta': t.nrRejAuta,
+        'uwagi': t.uwagi,
+        'firma_transportowa': t.firmaTransportowa,
+        'fv_za_transport': t.fvZaTransport,
+        'agencja_celna': t.agencjaCelna,
+        'fv_od_agencji': t.fvOdAgencji,
+        'ilosc_kg_auto': t.iloscKgAuto,
+        'kurs_eur': t.kursEur,
+        'goods': t.goods
+            .map(
+              (g) => {
+                'id': g.id,
+                'towar': g.towar,
+                'cena': g.cena,
+                'ilosc_palet': g.iloscPalet,
+                'ilosc_kg_w_op': g.iloscKgWOp,
+                'ilosc_opakowan': g.iloscOpakowan,
+                'ilosc_kg': g.iloscKg,
+                'cena_opakowanie': g.cenaOpakowanie,
+                'cena_pl': g.cenaPl,
+              },
+            )
+            .toList(),
+      };
+
+  static Truck truckFromBackupJson(Map<String, dynamic> map) {
+    final id = map['id']?.toString() ?? '';
+    final rawGoods = map['goods'] is List ? (map['goods'] as List) : const [];
+    final goods = rawGoods.whereType<Map<String, dynamic>>().map((g) {
+      return GoodItem(
+        id: parseNullableInt(g['id']),
+        truckId: id,
+        towar: g['towar']?.toString() ?? '',
+        cena: g['cena']?.toString() ?? '',
+        iloscPalet: g['ilosc_palet']?.toString() ?? '',
+        iloscKgWOp: g['ilosc_kg_w_op']?.toString() ?? '',
+        iloscOpakowan: g['ilosc_opakowan']?.toString() ?? '',
+        iloscKg: g['ilosc_kg']?.toString() ?? '',
+        cenaOpakowanie: g['cena_opakowanie']?.toString() ?? '',
+        cenaPl: g['cena_pl']?.toString() ?? '',
+      );
+    }).toList();
+
+    return Truck.fromRow(map, goods);
+  }
+}

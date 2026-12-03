@@ -1,187 +1,245 @@
-import 'package:aps_rozliczenia/dialogs/edit_goods_add_or_edit.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
-import 'package:mysql1/mysql1.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../models/truck.dart';
+import '../services/database_service.dart';
+import '../state/truck_repository.dart';
+import '../widgets/expressive.dart';
+import 'edit_goods_add_or_edit.dart';
+
+/// Dialog for adding, editing, and removing cargo items on a truck.
+/// Edits are staged locally until "Zapisz" is clicked.
 class EditGoodsDialog extends StatefulWidget {
-  final Map<String, Map<String, dynamic>> trucksData;
-  final List<String> goodsColumns;
-  final String rowId;
+  const EditGoodsDialog({required this.truck, super.key});
 
-  const EditGoodsDialog({
-    required this.trucksData,
-    required this.goodsColumns,
-    required this.rowId,
-    super.key,
-  });
+  final Truck truck;
 
   @override
-  _EditGoodsDialogState createState() => _EditGoodsDialogState();
+  State<EditGoodsDialog> createState() => _EditGoodsDialogState();
 }
 
 class _EditGoodsDialogState extends State<EditGoodsDialog> {
-  Map<String, List<String>> goodsData = {};
-  List<String> editableColumns = ['towar', 'cena', 'ilosc_palet'];
+  late List<GoodItem> _items;
+  bool _isSaving = false;
 
   @override
   void initState() {
     super.initState();
+    _items = List<GoodItem>.from(widget.truck.goods);
+  }
 
-    for (String columnName in widget.goodsColumns) {
-      goodsData[columnName] = widget.trucksData[widget.rowId]?[columnName] ?? [];
+  Future<void> _editItem(int index) async {
+    final current = _items[index];
+    final edited = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (_) => AddOrEditGoodDialog(
+        name: current.towar,
+        price: current.cena,
+        paletteCount: current.iloscPalet,
+      ),
+    );
+
+    if (edited != null) {
+      setState(() {
+        _items[index] = current.copyWith(
+          towar: edited['towar'],
+          cena: edited['cena'],
+          iloscPalet: edited['ilosc_palet'],
+        );
+      });
+    }
+  }
+
+  Future<void> _addItem() async {
+    final created = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (_) => const AddOrEditGoodDialog(),
+    );
+
+    if (created != null && (created['towar']?.isNotEmpty ?? false)) {
+      setState(() {
+        _items.add(
+          GoodItem(
+            truckId: widget.truck.id,
+            towar: created['towar']!,
+            cena: created['cena'] ?? '',
+            iloscPalet: created['ilosc_palet'] ?? '',
+          ),
+        );
+      });
+    }
+  }
+
+  Future<void> _deleteItem(int index) async {
+    final item = _items[index];
+    final scheme = Theme.of(context).colorScheme;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: ExpressiveDialogHeader(
+          icon: Icons.delete_outline,
+          title: 'Usunąć towar?',
+          subtitle: 'Zmiana zapisze się po kliknięciu „Zapisz”',
+          badgeColor: scheme.errorContainer,
+          badgeIconColor: scheme.onErrorContainer,
+        ),
+        content: Text('Czy na pewno usunąć pozycję „${item.towar}”?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: scheme.error,
+              foregroundColor: scheme.onError,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Usuń'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm == true) {
+      setState(() => _items.removeAt(index));
+    }
+  }
+
+  Future<void> _save() async {
+    setState(() => _isSaving = true);
+    try {
+      await DatabaseService.instance.syncTruckGoods(
+        truckId: widget.truck.id,
+        originalGoods: widget.truck.goods,
+        updatedGoods: _items,
+      );
+      await TruckRepository.instance.refresh();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Zaktualizowano towary auta ${widget.truck.id}')),
+        );
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Błąd zapisu towarów: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
     return AlertDialog(
-      title: const Text('Edytuj towary'),
-      content: SingleChildScrollView(
-        child: Column(
-          children: [
-            for (int i = 0; i < goodsData['towar']!.length; i++)
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                        "${goodsData['towar']![i]} -- ${goodsData['ilosc_palet']![i]} pal -- ${goodsData['cena']![i]} eur"),
+      title: ExpressiveDialogHeader(
+        icon: Icons.inventory_2_outlined,
+        title: 'Towary — ${widget.truck.id}',
+        subtitle: 'Dodaj, popraw lub usuń pozycje, a następnie zapisz',
+      ),
+      content: SizedBox(
+        width: 520,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_items.isEmpty)
+                Container(
+                  padding: const EdgeInsets.all(20),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: scheme.outlineVariant),
                   ),
-                  const SizedBox(width: 20),
-                  IconButton(
-                    icon: const Icon(Icons.edit),
-                    onPressed: () async {
-                      Map<String, String>? editedGood = await showDialog<Map<String, String>>(
-                        context: context,
-                        builder: (BuildContext context) {
-                          return AddOrEditGoodDialog(
-                            name: goodsData['towar']![i],
-                            price: goodsData['cena']![i],
-                            paletteCount: goodsData['ilosc_palet']![i],
-                          );
-                        },
-                      );
-
-                      if (editedGood != null) {
-                        setState(() {
-                          goodsData.addAll({
-                            'oryginalny_towar': [goodsData['towar']![i]],
-                          });
-                          goodsData['towar']![i] = goodsData['towar']![i];
-                          for (String columnName in editableColumns) {
-                            goodsData[columnName]![i] = editedGood[columnName]!;
-                          }
-                        });
-                      }
-                    },
+                  child: Text(
+                    'Brak towarów na tym aucie. Kliknij „Dodaj towar”, aby dodać pierwszą pozycję.',
+                    style: TextStyle(color: scheme.onSurfaceVariant),
+                    textAlign: TextAlign.center,
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.delete, color: Colors.red),
-                    onPressed: () async {
-                      bool? confirmDelete = await showDialog<bool>(
-                        context: context,
-                        builder: (BuildContext context) {
-                          return AlertDialog(
-                            title: const Text('Potwierdź usuwanie'),
-                            content:
-                                Text('Czy usunąć ${goodsData['towar']![i]}?'),
-                            actions: <Widget>[
-                              TextButton(
-                                onPressed: () => Navigator.pop(context, false),
-                                child: const Text('Anuluj'),
-                              ),
-                              TextButton(
-                                onPressed: () => Navigator.pop(context, true),
-                                child: const Text('Usuń', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold),),
-                              ),
-                            ],
-                          );
-                        },
-                      );
-
-                      if (confirmDelete == true) {
-                        setState(() {
-                          for (String columnName in widget.goodsColumns) {
-                            goodsData[columnName]!.removeAt(i);
-                          }
-                        });
-                      }
-                    },
-                  ),
-                ],
+                )
+              else
+                ..._items.asMap().entries.map((entry) {
+                  final i = entry.key;
+                  final item = entry.value;
+                  final radius = segmentedItemRadius(i, _items.length);
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: Material(
+                      color: scheme.surfaceContainerLow,
+                      shape: RoundedRectangleBorder(borderRadius: radius),
+                      clipBehavior: Clip.antiAlias,
+                      child: ListTile(
+                        leading: CircleAvatar(
+                          radius: 16,
+                          backgroundColor: scheme.secondaryContainer,
+                          foregroundColor: scheme.onSecondaryContainer,
+                          child: Text(
+                            '${i + 1}',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        title: Text(
+                          item.towar,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          '${item.iloscPalet.isEmpty ? '0' : item.iloscPalet} pal.'
+                          '${item.cena.isNotEmpty ? ' • ${item.cena} €' : ''}',
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: 'Edytuj pozycję',
+                              icon: const Icon(Icons.edit_outlined),
+                              onPressed: _isSaving ? null : () => _editItem(i),
+                            ),
+                            IconButton(
+                              tooltip: 'Usuń pozycję',
+                              icon: Icon(Icons.delete_outline, color: scheme.error),
+                              onPressed: _isSaving ? null : () => _deleteItem(i),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              const SizedBox(height: 14),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.tonalIcon(
+                  icon: const Icon(Icons.add),
+                  label: const Text('Dodaj towar'),
+                  onPressed: _isSaving ? null : _addItem,
+                ),
               ),
-            const SizedBox(height: 20),
-            ElevatedButton.icon(
-              icon: const Icon(Icons.add),
-              label: const Text('Dodaj towar'),
-              onPressed: () async {
-                Map<String, String>? newGood = await showDialog<Map<String, String>>(
-                  context: context,
-                  builder: (BuildContext context) {
-                    return AddOrEditGoodDialog();
-                  },
-                );
-
-                if (newGood != null && newGood['name']!.isNotEmpty) {
-                  setState(() {
-                    for (String columnName in widget.goodsColumns) {
-                      goodsData[columnName]!.add('');
-                    }
-                    for (String columnName in editableColumns) {
-                      goodsData[columnName]!.last = newGood[columnName]!;
-                    }
-                  });
-                }
-              },
-            ),
-          ],
+            ],
+          ),
         ),
       ),
-      actions: <Widget>[
+      actions: [
         TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Zamknij'),
+          onPressed: _isSaving ? null : () => Navigator.pop(context, false),
+          child: const Text('Anuluj'),
         ),
-        TextButton(
-          onPressed: () async {
-            // Update the database with the new goods data
-            for (String towar in goodsData['towar']!) {
-              int index = goodsData['towar']!.indexOf(towar);
-
-              List<String> newValues = [];
-              for (String columnName in editableColumns) {
-                newValues.add(goodsData[columnName]![index]);
-              }
-
-              await updateDatabase(newValues, goodsData['oryginalny_towar']?[0]);
-            }
-            if (context.mounted) {
-              Navigator.pop(context);
-            }
-          },
-          child: const Text('Zapisz'),
+        FilledButton.icon(
+          onPressed: _isSaving ? null : _save,
+          icon: _isSaving
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.save_outlined),
+          label: const Text('Zapisz'),
         ),
       ],
     );
-  }
-
-  Future<void> updateDatabase(List<String> newValues, String? originalGood) async {
-    final connectionSettings = ConnectionSettings(
-      host: dotenv.env['DB_HOST']!,
-      port: int.parse(dotenv.env['DB_PORT']!),
-      user: dotenv.env['DB_USER']!,
-      password: dotenv.env['DB_PASSWORD']!,
-      db: dotenv.env['DB_NAME']!,
-      characterSet: CharacterSet.UTF8MB4,
-    );
-
-    final conn = await MySqlConnection.connect(connectionSettings);
-
-    String setClause = editableColumns.map((column) => '$column = ?').join(', ');
-    await conn.query(
-      'UPDATE goods SET $setClause WHERE truck_id = ? AND towar = ?',
-      [...newValues, widget.rowId, originalGood ?? newValues[0]],
-    );
-
-    await conn.close();
   }
 }

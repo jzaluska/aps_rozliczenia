@@ -1,50 +1,65 @@
-import 'package:aps_rozliczenia/pages/calendar_panel.dart';
-import 'package:aps_rozliczenia/pages/panel.dart';
-import 'package:aps_rozliczenia/pages/prices.dart';
-import 'package:aps_rozliczenia/pages/trucks.dart';
-import 'package:flutter/material.dart';
-import 'package:calendar_view/calendar_view.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
 
-Future main() async {
-  await dotenv.load(fileName: ".env");
+import 'pages/active_prices_page.dart';
+import 'pages/calendar_panel.dart';
+import 'pages/panel.dart';
+import 'pages/prices.dart';
+import 'pages/settings_page.dart';
+import 'pages/sync_page.dart';
+import 'pages/trucks.dart';
+import 'state/app_settings.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await dotenv.load(fileName: '.env');
+  } catch (_) {
+    // Allow app startup even if .env is absent; DatabaseService surfaces a clear error state.
+  }
+  await AppSettingsController.instance.load();
   runApp(const MyApp());
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  const MyApp({super.key, this.settingsController});
 
-  // This widget is the root of your application.
+  final AppSettingsController? settingsController;
+
   @override
   Widget build(BuildContext context) {
-    return CalendarControllerProvider(
-        controller: EventController(),
-        child: MaterialApp(
-          localizationsDelegates: const [
-            GlobalMaterialLocalizations.delegate,
-            GlobalWidgetsLocalizations.delegate,
-            GlobalCupertinoLocalizations.delegate,
-          ],
+    final settings = settingsController ?? AppSettingsController.instance;
+
+    return ListenableBuilder(
+      listenable: settings,
+      builder: (context, _) {
+        return MaterialApp(
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
           supportedLocales: const [
-            Locale('pl', 'PL'), // Polish locale
+            Locale('pl', 'PL'),
           ],
-          locale: const Locale('pl', 'PL'), // Set the locale to Polish
-          title: 'Flutter Demo',
-          theme: ThemeData(
-            colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF263180)),
-            brightness: Brightness.light,
-          ),
+          locale: const Locale('pl', 'PL'),
+          title: 'APS Rozliczenia',
+          themeMode: settings.themeMode,
+          theme: settings.lightTheme,
+          darkTheme: settings.darkTheme,
+          // Avoid multi-frame ThemeData.lerp rebuilds across heavy tables & calendars.
+          themeAnimationDuration: Duration.zero,
           debugShowCheckedModeBanner: false,
-          home: const MyHomePage(title: 'APS'),
-        ));
+          home: MyHomePage(settingsController: settings),
+        );
+      },
+    );
   }
 }
 
 class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
+  const MyHomePage({
+    super.key,
+    this.settingsController,
+  });
 
-  final String title;
+  final AppSettingsController? settingsController;
 
   @override
   State<MyHomePage> createState() => _MyHomePageState();
@@ -52,66 +67,125 @@ class MyHomePage extends StatefulWidget {
 
 class _MyHomePageState extends State<MyHomePage> {
   int _selectedIndex = 0;
+  bool _showingSettings = false;
 
-  final List<Widget> _destinationWidgets = [
-    const PanelWidget(),
-    const Trucks(),
-    const TruckPrices(),
-    const CalendarPanel(),
-  ];
+  void _openSettings() {
+    if (_showingSettings) return;
+    setState(() => _showingSettings = true);
+  }
+
+  Widget _buildActivePage() {
+    if (_showingSettings) {
+      return SettingsPage(settingsController: widget.settingsController);
+    }
+    return switch (_selectedIndex) {
+      0 => const PanelWidget(),
+      1 => const TrucksPage(),
+      2 => const TruckPricesPage(),
+      3 => const ActivePricesPage(),
+      4 => const CalendarPanel(),
+      5 => SyncPage(onOpenSettings: _openSettings),
+      _ => const PanelWidget(),
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
     return Scaffold(
       body: Row(
         children: [
           NavigationRail(
-            minWidth: 26.0,
-            leading: const SizedBox(height: 10.0),
+            minWidth: 76,
+            backgroundColor: scheme.surfaceContainerLow,
+            indicatorShape: const StadiumBorder(),
+            leading: Padding(
+              padding: const EdgeInsets.only(top: 12, bottom: 12),
+              child: Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  'APS',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                    color: scheme.onPrimaryContainer,
+                  ),
+                ),
+              ),
+            ),
+            trailing: Expanded(
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: _showingSettings
+                      ? IconButton.filled(
+                          tooltip: 'Ustawienia',
+                          onPressed: _openSettings,
+                          icon: const Icon(Icons.settings),
+                        )
+                      : IconButton.filledTonal(
+                          tooltip: 'Ustawienia',
+                          onPressed: _openSettings,
+                          icon: const Icon(Icons.settings_outlined),
+                        ),
+                ),
+              ),
+            ),
             labelType: NavigationRailLabelType.all,
-            selectedIndex: _selectedIndex,
-            onDestinationSelected: (int index) {
+            selectedIndex: _showingSettings ? null : _selectedIndex,
+            onDestinationSelected: (index) {
               setState(() {
+                _showingSettings = false;
                 _selectedIndex = index;
               });
             },
-            destinations: <NavigationRailDestination>[
-              CustomNavigationRailDestination(
-                icon: Icons.dashboard,
-                label: 'Panel',
+            destinations: const [
+              NavigationRailDestination(
+                icon: Icon(Icons.dashboard_outlined),
+                selectedIcon: Icon(Icons.dashboard),
+                label: Text('Panel'),
               ),
-              CustomNavigationRailDestination(
-                icon: Icons.fire_truck,
-                label: 'Auta',
+              NavigationRailDestination(
+                icon: Icon(Icons.local_shipping_outlined),
+                selectedIcon: Icon(Icons.local_shipping),
+                label: Text('Auta'),
               ),
-              CustomNavigationRailDestination(
-                icon: Icons.monetization_on,
-                label: 'Zakup',
+              NavigationRailDestination(
+                icon: Icon(Icons.monetization_on_outlined),
+                selectedIcon: Icon(Icons.monetization_on),
+                label: Text('Zakup'),
               ),
-              CustomNavigationRailDestination(
-                icon: Icons.calendar_month_rounded,
-                label: 'Kalend.',
+              NavigationRailDestination(
+                icon: Icon(Icons.sell_outlined),
+                selectedIcon: Icon(Icons.sell),
+                label: Text('Cennik'),
+              ),
+              NavigationRailDestination(
+                icon: Icon(Icons.calendar_month_outlined),
+                selectedIcon: Icon(Icons.calendar_month),
+                label: Text('Kalend.'),
+              ),
+              NavigationRailDestination(
+                icon: Icon(Icons.sync_outlined),
+                selectedIcon: Icon(Icons.sync),
+                label: Text('Arkusz'),
               ),
             ],
           ),
           const VerticalDivider(thickness: 1, width: 1),
           Expanded(
-            // Display the widget corresponding to the selected index
-            child: _destinationWidgets[_selectedIndex],
+            child: _buildActivePage(),
           ),
         ],
       ),
     );
   }
-}
-
-class CustomNavigationRailDestination extends NavigationRailDestination {
-  CustomNavigationRailDestination({
-    required IconData icon,
-    required String label,
-  }) : super(
-    padding: const EdgeInsets.symmetric(horizontal: 6.0),
-    icon: Icon(icon, size: 20,),
-    label: Text(label, style: const TextStyle(fontSize: 12.0)),
-  );
 }

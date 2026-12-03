@@ -1,75 +1,143 @@
-import 'package:aps_rozliczenia/dialogs/show_truck.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
-import 'package:mysql1/mysql1.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../helpers/calendar_data.dart';
-import '../helpers/calendar_widget.dart';
+import '../dialogs/add_truck.dart';
+import '../dialogs/show_truck.dart';
+import '../models/truck.dart';
+import '../state/truck_repository.dart';
+import '../utils/formatters.dart';
+import '../widgets/calendar_widget.dart';
+import '../widgets/expressive.dart';
+import '../widgets/produce_icon.dart';
 
-// Elevation
-const double cardElevation = 5.0;
-
-// BorderRadius
-const BorderRadius cardBorderRadius = BorderRadius.all(Radius.circular(24.0));
-const BorderRadius buttonBorderRadius = BorderRadius.all(Radius.circular(16.0));
-
-// Font size
-const double cardFontSizeTitle = 24.0;
-const double cardFontSizeSubtitle = 16.0;
-
+/// Clickable summary card on the dashboard that displays a count and optionally
+/// filters the shipment list on the left.
 class InfoCard extends StatelessWidget {
-  final String title;
-  final String count;
-  final Color color;
-
   const InfoCard({
     required this.title,
     required this.count,
-    required this.color,
+    required this.containerColor,
+    required this.onContainerColor,
+    required this.icon,
+    this.isSelected = false,
+    this.inlineLayout = false,
+    this.onTap,
     super.key,
   });
 
+  final String title;
+  final int count;
+  final Color containerColor;
+  final Color onContainerColor;
+  final IconData icon;
+  final bool isSelected;
+  final bool inlineLayout;
+  final VoidCallback? onTap;
+
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final radius = BorderRadius.circular(isSelected ? 12 : 18);
+
+    final countWidget = AnimatedSwitcher(
+      duration: const Duration(milliseconds: 180),
+      child: Text(
+        '$count',
+        key: ValueKey(count),
+        style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+              color: onContainerColor,
+              fontWeight: FontWeight.w800,
+              height: 1.1,
+            ),
+      ),
+    );
+
     return Expanded(
-      child: Card(
-        clipBehavior: Clip.antiAliasWithSaveLayer,
-        color: color,
-        elevation: 5.0,
-        margin: const EdgeInsets.all(0),
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(24.0)),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutBack,
+        decoration: BoxDecoration(
+          color: containerColor,
+          borderRadius: radius,
+          border: Border.all(
+            color: isSelected ? scheme.primary : Colors.transparent,
+            width: 2.5,
+          ),
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.max,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 5.0),
-              child: Text(
-                title,
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      fontSize: 18.0,
-                      fontWeight: FontWeight.w500,
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: radius,
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: Padding(
+              padding: inlineLayout
+                  ? const EdgeInsets.symmetric(horizontal: 18, vertical: 15)
+                  : const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+              child: inlineLayout
+                  ? Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(icon, size: 20, color: onContainerColor),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                                  color: onContainerColor,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        countWidget,
+                      ],
+                    )
+                  : Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(icon, size: 17, color: onContainerColor),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                                      color: onContainerColor,
+                                      fontWeight: FontWeight.w600,
+                                      height: 1.2,
+                                    ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        countWidget,
+                      ],
                     ),
-                textAlign: TextAlign.center,
-              ),
             ),
-            const SizedBox(height: 10),
-            Text(
-              count,
-              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                    fontSize: 30.0,
-                    fontWeight: FontWeight.bold,
-                  ),
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
+enum _DashboardFilter {
+  all,
+  inTransit,
+  missingDocs,
+  missingTransportInvoice,
+  readyInTransit,
+}
+
+/// Main desktop dashboard showing active shipments, status KPI cards, and calendar.
 class PanelWidget extends StatefulWidget {
   const PanelWidget({super.key});
 
@@ -78,217 +146,229 @@ class PanelWidget extends StatefulWidget {
 }
 
 class _PanelWidgetState extends State<PanelWidget> {
-  List<Map<String, dynamic>> _trucks = [];
-  final List<CarCalendarEvent> _calendarEvents = [];
-
-  int _autaWDrodze = 0;
-  int _brakDokumentow = 0;
-  int _brakFvZaTransport = 0;
-  int _gotoweWDrodze = 0;
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
+  _DashboardFilter _filter = _DashboardFilter.all;
 
   @override
   void initState() {
     super.initState();
-    fetchTrucksData();
+    TruckRepository.instance.loadTrucks();
   }
 
-  Future<void> fetchTrucksData() async {
-    final settings = ConnectionSettings(
-      host: dotenv.env['DB_HOST']!,
-      port: int.parse(dotenv.env['DB_PORT']!),
-      user: dotenv.env['DB_USER']!,
-      password: dotenv.env['DB_PASSWORD']!,
-      db: dotenv.env['DB_NAME']!,
-      characterSet: CharacterSet.UTF8MB4,
-    );
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
 
-    final conn = await MySqlConnection.connect(settings);
-    final truckResults = await conn.query('''
-    SELECT id, dostawca, data_rozladunku, fv_za_transport, dok, sad, zc_299_291 
-    FROM trucks
-  ''');
-    final List<Map<String, dynamic>> trucks = [];
+  void _toggleFilter(_DashboardFilter target) {
+    setState(() {
+      _filter = _filter == target ? _DashboardFilter.all : target;
+    });
+  }
 
-    int autaWDrodze = 0;
-    int brakDokumentow = 0;
-    int brakFvZaTransport = 0;
-    int gotoweWDrodze = 0;
+  List<Truck> _applyFilters(List<Truck> trucks) {
+    final q = _searchQuery.trim().toLowerCase();
+    return trucks.where((t) {
+      final matchesStatus = switch (_filter) {
+        _DashboardFilter.all => true,
+        _DashboardFilter.inTransit => t.isInTransit,
+        _DashboardFilter.missingDocs => t.status == TruckStatus.missingDocs,
+        _DashboardFilter.missingTransportInvoice =>
+          t.status == TruckStatus.missingTransportInvoice,
+        _DashboardFilter.readyInTransit => t.status == TruckStatus.readyInTransit,
+      };
+      if (!matchesStatus) return false;
+      if (q.isEmpty) return true;
 
-    for (var truckRow in truckResults) {
-      final truckId = truckRow['id'];
-      final goodsResults =
-          await conn.query('SELECT towar FROM goods WHERE truck_id = ?', [truckId]);
-      final List<String> towary = goodsResults.map((row) => row['towar'].toString()).toList();
-
-      final dok = int.tryParse(truckRow['dok'].toString()) ?? 0;
-      final sad = int.tryParse(truckRow['sad'].toString()) ?? 0;
-      final zc299291 = int.tryParse(truckRow['zc_299_291'].toString()) ?? 0;
-
-      trucks.add({
-        'id': truckRow['id'],
-        'dostawca': truckRow['dostawca'],
-        'towary': towary.join(', '),
-        'data_rozladunku': truckRow['data_rozladunku'],
-        'fv_za_transport': truckRow['fv_za_transport'],
-        'dok': dok,
-        'sad': sad,
-        'zc_299_291': zc299291,
-      });
-
-      // Update counts for InfoCards
-      if (sad == 0 || zc299291 == 0) {
-        autaWDrodze++;
-        if (dok == 0) {
-          brakDokumentow++;
-        }
-        if (truckRow['fv_za_transport'] == null || truckRow['fv_za_transport'].isEmpty) {
-          brakFvZaTransport++;
-        }
-        if (dok != 0 &&
-            truckRow['fv_za_transport'] != null &&
-            !truckRow['fv_za_transport'].isEmpty) {
-          gotoweWDrodze++;
-        }
-      }
-
-      // Create and add calendar event -------------------------------------------------------------
-      if (truckRow['data_rozladunku'] != null && mounted) {
-        _calendarEvents.add(CarCalendarEvent(
-          eventName: 'Rozładunek: ${truckRow['id']}',
-          unloadingDate: truckRow['data_rozladunku'],
-          background: Colors.green,
-        ));
-      }
-    }
-
-    await conn.close();
-    if (mounted) {
-      setState(() {
-        _trucks = trucks;
-        _trucks.sort((a, b) {
-          final numA = int.tryParse(a['id'].split(' ').first.split('-').last) ?? 0;
-          final numB = int.tryParse(b['id'].split(' ').first.split('-').last) ?? 0;
-          return numB.compareTo(numA); // Sort descending
-        });
-
-        _autaWDrodze = autaWDrodze;
-        _brakDokumentow = brakDokumentow;
-        _brakFvZaTransport = brakFvZaTransport;
-        _gotoweWDrodze = gotoweWDrodze;
-      });
-    }
+      return t.id.toLowerCase().contains(q) ||
+          t.nrRejAuta.toLowerCase().contains(q) ||
+          t.dostawca.toLowerCase().contains(q) ||
+          t.goodsSummary.toLowerCase().contains(q);
+    }).toList();
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      body: SafeArea(
-        top: true,
-        child: Padding(
+    final scheme = Theme.of(context).colorScheme;
+    final repo = TruckRepository.instance;
+
+    return ListenableBuilder(
+      listenable: repo,
+      builder: (context, _) {
+        final trucks = repo.trucks;
+        int autaWDrodze = 0;
+        int brakDokumentow = 0;
+        int brakFvZaTransport = 0;
+        int gotoweWDrodze = 0;
+
+        for (final t in trucks) {
+          switch (t.status) {
+            case TruckStatus.missingDocs:
+              autaWDrodze++;
+              brakDokumentow++;
+            case TruckStatus.missingTransportInvoice:
+              autaWDrodze++;
+              brakFvZaTransport++;
+            case TruckStatus.readyInTransit:
+              autaWDrodze++;
+              gotoweWDrodze++;
+            case TruckStatus.completed:
+              break;
+          }
+        }
+
+        final visibleTrucks = _applyFilters(trucks);
+
+        return Padding(
           padding: const EdgeInsets.all(20),
           child: Row(
-            mainAxisSize: MainAxisSize.max,
             children: [
+              // Left column: searchable shipment list
               Expanded(
-                child: Align(
-                  alignment: Alignment.bottomCenter,
-                  child: ListView.builder(
-                    clipBehavior: Clip.none,
-                    scrollDirection: Axis.vertical,
-                    itemCount: _trucks.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      final itemData = _trucks[index];
-                      final truckId = itemData['id']?.toString() ?? '';
-                      final dostawca = itemData['dostawca'] ?? '';
-                      final towary = itemData['towary'] ?? '';
-
-                      return Column(
-                        children: [
-                          GestureDetector(
-                            onTap: () {
-                              showDialog(
-                                context: context,
-                                builder: (context) => ShowTruckDialog(truckId: truckId),
-                              );
-                            },
-                            child: ListTile(
-                              contentPadding:
-                                  const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
-                              tileColor: Theme.of(context).colorScheme.primaryContainer,
-                              leading: Icon(Icons.fire_truck,
-                                  color: Theme.of(context).colorScheme.primary),
-                              trailing: const Icon(Icons.arrow_forward_ios, color: Colors.blue),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(24),
-                              ),
-                              title: Text('$truckId - $dostawca'),
-                              subtitle: Text(towary),
+                flex: 5,
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _searchController,
+                            decoration: InputDecoration(
+                              isDense: true,
+                              hintText: 'Szukaj auta, nr rej., dostawcy lub towaru...',
+                              prefixIcon: const Icon(Icons.search, size: 20),
+                              suffixIcon: _searchQuery.isNotEmpty
+                                  ? IconButton(
+                                      tooltip: 'Wyczyść',
+                                      icon: const Icon(Icons.close, size: 18),
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        setState(() => _searchQuery = '');
+                                      },
+                                    )
+                                  : null,
                             ),
+                            onChanged: (v) => setState(() => _searchQuery = v),
                           ),
-                          const SizedBox(height: 10),
-                        ],
-                      );
-                    },
-                  ),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton.filledTonal(
+                          tooltip: 'Odśwież',
+                          onPressed: repo.isLoading ? null : () => repo.refresh(),
+                          icon: repo.isLoading
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.refresh),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.icon(
+                          onPressed: () {
+                            showDialog(
+                              context: context,
+                              builder: (_) => const AddTruckDialog(),
+                            );
+                          },
+                          icon: const Icon(Icons.add),
+                          label: const Text('Dodaj'),
+                        ),
+                      ],
+                    ),
+                    if (_filter != _DashboardFilter.all) ...[
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: InputChip(
+                          label: Text('Filtr aktywny (${visibleTrucks.length})'),
+                          onDeleted: () => setState(() => _filter = _DashboardFilter.all),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    Expanded(
+                      child: _buildTruckList(context, scheme, repo, visibleTrucks),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(width: 20),
+              // Right column: KPI cards + unloading calendar
               Expanded(
+                flex: 6,
                 child: Column(
-                  mainAxisSize: MainAxisSize.max,
                   children: [
-                    Expanded(
-                      child: Row(
-                        children: [
-                          InfoCard(
-                            title: 'Auta w drodze',
-                            count: '$_autaWDrodze',
-                            color: Colors.blue,
-                          ),
-                        ],
-                      ),
+                    Row(
+                      children: [
+                        InfoCard(
+                          title: 'Auta w drodze',
+                          count: autaWDrodze,
+                          icon: Icons.local_shipping_outlined,
+                          containerColor: scheme.primaryContainer,
+                          onContainerColor: scheme.onPrimaryContainer,
+                          isSelected: _filter == _DashboardFilter.inTransit,
+                          inlineLayout: true,
+                          onTap: () => _toggleFilter(_DashboardFilter.inTransit),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 20),
-                    Expanded(
+                    const SizedBox(height: 10),
+                    IntrinsicHeight(
                       child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           InfoCard(
-                            title: 'Brak fv za transport',
-                            count: '$_brakFvZaTransport',
-                            color: Colors.yellow,
+                            title: 'Brak FV za transport',
+                            count: brakFvZaTransport,
+                            icon: TruckStatus.missingTransportInvoice.icon,
+                            containerColor:
+                                TruckStatus.missingTransportInvoice.containerColor(scheme),
+                            onContainerColor:
+                                TruckStatus.missingTransportInvoice.onContainerColor(scheme),
+                            isSelected:
+                                _filter == _DashboardFilter.missingTransportInvoice,
+                            onTap: () =>
+                                _toggleFilter(_DashboardFilter.missingTransportInvoice),
                           ),
-                          const SizedBox(width: 20),
+                          const SizedBox(width: 10),
                           InfoCard(
                             title: 'Niewysłane dokumenty',
-                            count: '$_brakDokumentow',
-                            color: Colors.red,
+                            count: brakDokumentow,
+                            icon: TruckStatus.missingDocs.icon,
+                            containerColor: TruckStatus.missingDocs.containerColor(scheme),
+                            onContainerColor:
+                                TruckStatus.missingDocs.onContainerColor(scheme),
+                            isSelected: _filter == _DashboardFilter.missingDocs,
+                            onTap: () => _toggleFilter(_DashboardFilter.missingDocs),
                           ),
-                          const SizedBox(width: 20),
+                          const SizedBox(width: 10),
                           InfoCard(
                             title: 'Gotowe, w drodze',
-                            count: '$_gotoweWDrodze',
-                            color: Colors.green,
+                            count: gotoweWDrodze,
+                            icon: TruckStatus.readyInTransit.icon,
+                            containerColor:
+                                TruckStatus.readyInTransit.containerColor(scheme),
+                            onContainerColor:
+                                TruckStatus.readyInTransit.onContainerColor(scheme),
+                            isSelected: _filter == _DashboardFilter.readyInTransit,
+                            onTap: () => _toggleFilter(_DashboardFilter.readyInTransit),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 12),
                     const Expanded(
-                      flex: 5,
                       child: Card(
-                        clipBehavior: Clip.antiAliasWithSaveLayer,
-                        elevation: 5.0,
+                        clipBehavior: Clip.antiAlias,
+                        elevation: 2,
+                        margin: EdgeInsets.zero,
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.all(Radius.circular(24.0)),
+                          borderRadius: BorderRadius.all(Radius.circular(20)),
                         ),
-                        child: Column(
-                          children: [
-                            Expanded(
-                              child: CalendarWidget(appointmentDisplayCount: 3),
-                            ),
-                          ],
-                        ),
+                        child: CalendarWidget(appointmentDisplayCount: 3),
                       ),
                     ),
                   ],
@@ -296,8 +376,277 @@ class _PanelWidgetState extends State<PanelWidget> {
               ),
             ],
           ),
+        );
+      },
+    );
+  }
+
+  Widget _buildTruckList(
+    BuildContext context,
+    ColorScheme scheme,
+    TruckRepository repo,
+    List<Truck> visibleTrucks,
+  ) {
+    if (repo.isLoading && !repo.hasLoadedOnce) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (repo.error != null && repo.trucks.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.cloud_off_outlined, size: 44, color: scheme.error),
+              const SizedBox(height: 10),
+              Text(
+                'Błąd połączenia z bazą danych',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 6),
+              SelectableText(
+                repo.error!,
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: () => repo.refresh(),
+                icon: const Icon(Icons.refresh),
+                label: const Text('Spróbuj ponownie'),
+              ),
+            ],
+          ),
         ),
-      ),
+      );
+    }
+
+    if (visibleTrucks.isEmpty) {
+      final hasFilter = _searchQuery.isNotEmpty || _filter != _DashboardFilter.all;
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.inbox_outlined, size: 42, color: scheme.onSurfaceVariant),
+            const SizedBox(height: 8),
+            Text(
+              'Brak aut do wyświetlenia',
+              style: TextStyle(color: scheme.onSurfaceVariant),
+            ),
+            if (hasFilter) ...[
+              const SizedBox(height: 10),
+              FilledButton.tonalIcon(
+                onPressed: () {
+                  _searchController.clear();
+                  setState(() {
+                    _searchQuery = '';
+                    _filter = _DashboardFilter.all;
+                  });
+                },
+                icon: const Icon(Icons.filter_alt_off_outlined),
+                label: const Text('Pokaż wszystkie'),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    return ListView.separated(
+      itemCount: visibleTrucks.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 4),
+      itemBuilder: (context, index) {
+        final truck = visibleTrucks[index];
+        final status = truck.status;
+        final radius = segmentedItemRadius(index, visibleTrucks.length);
+        final plate = truck.nrRejAuta.trim();
+
+        return Material(
+          color: scheme.surfaceContainerLow,
+          shape: RoundedRectangleBorder(borderRadius: radius),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () {
+              showDialog(
+                context: context,
+                builder: (_) => ShowTruckDialog(truckId: truck.id),
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              child: Row(
+                children: [
+                  Tooltip(
+                    message: status.label,
+                    child: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: status.containerColor(scheme),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        status.icon,
+                        size: 20,
+                        color: status.onContainerColor(scheme),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text.rich(
+                                TextSpan(
+                                  children: [
+                                    TextSpan(
+                                      text: truck.id,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium
+                                          ?.copyWith(fontWeight: FontWeight.w700),
+                                    ),
+                                    if (truck.dostawca.isNotEmpty)
+                                      TextSpan(
+                                        text: '  •  ${truck.dostawca}',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .titleSmall
+                                            ?.copyWith(color: scheme.onSurfaceVariant),
+                                      ),
+                                  ],
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (truck.dataRozladunku != null) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.surfaceContainerHighest,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  AppFormatters.formatDate(truck.dataRozladunku),
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final maxIconsWidth =
+                                (constraints.maxWidth * 0.45).clamp(40.0, 185.0);
+                            return Row(
+                              children: [
+                                Expanded(
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: plate.isNotEmpty
+                                        ? Tooltip(
+                                            message: plate,
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 3,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: scheme.surfaceContainerHighest,
+                                                borderRadius: BorderRadius.circular(8),
+                                                border: Border.all(
+                                                  color: scheme.outlineVariant
+                                                      .withValues(alpha: 0.9),
+                                                ),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    Icons.directions_car_outlined,
+                                                    size: 14,
+                                                    color: scheme.primary,
+                                                  ),
+                                                  const SizedBox(width: 5),
+                                                  Flexible(
+                                                    child: Text(
+                                                      plate,
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 12.5,
+                                                        fontWeight: FontWeight.w700,
+                                                        letterSpacing: 0.25,
+                                                        color: scheme.onSurface,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          )
+                                        : Text(
+                                            'Brak nr rejestracyjnego',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodySmall
+                                                ?.copyWith(
+                                                  color: scheme.onSurfaceVariant
+                                                      .withValues(alpha: 0.7),
+                                                  fontStyle: FontStyle.italic,
+                                                ),
+                                          ),
+                                  ),
+                                ),
+                                if (truck.goods.isNotEmpty) ...[
+                                  const SizedBox(width: 8),
+                                  ConstrainedBox(
+                                    constraints:
+                                        BoxConstraints(maxWidth: maxIconsWidth),
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerRight,
+                                      child: TruckProduceIconsRow(
+                                        goods: truck.goods,
+                                        iconSize: 22,
+                                        spacing: 4,
+                                        maxIcons: 4,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(Icons.chevron_right, color: scheme.onSurfaceVariant),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

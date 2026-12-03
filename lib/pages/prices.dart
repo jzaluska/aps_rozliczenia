@@ -1,35 +1,36 @@
-import 'package:flutter/material.dart';
-import '../helpers/custom_data_table.dart';
-import '../helpers/truck_operations.dart';
+import 'package:material_ui/material_ui.dart';
 
-class TruckPrices extends StatefulWidget {
-  const TruckPrices({super.key});
+import '../widgets/custom_data_table.dart';
 
-  @override
-  _TruckPricesState createState() => _TruckPricesState();
-}
+/// Purchase & landed-cost settlement table (`Zakup` tab).
+class TruckPricesPage extends StatelessWidget {
+  const TruckPricesPage({super.key});
 
-class _TruckPricesState extends State<TruckPrices> with TruckOperations<TruckPrices> {
-  final Map<String, String> columnNames = {
+  static const Map<String, String> _columnNames = {
     'id': 'ID',
     'data_zaladunku': 'Data załadunku',
     'dostawca': 'Dostawca',
     'stawka_za_fracht_euro': 'Transport [€]',
+    'koszt_agencji': 'Agencja [zł]',
+    'czy_wnt': 'WNT',
     'nr_rej_auta': 'Nr rej auta',
     'uwagi': 'Uwagi',
     'towar': 'Towary',
-    'ilosc_palet': 'Ilość palet',
-    'cena': 'Cena',
-    'ilosc_kg_w_op': 'KG w opak.',
-    'ilosc_opakowan': 'il. opak.',
-    'czy_kg': 'Na KG?',
-    'ilosc_kg_auto': 'KG w aucie',
+    'ilosc_palet': 'Palety',
+    'cena': 'Cena [€]',
     'kurs_eur': 'Kurs EUR',
-    'cena_pl': 'Cena PL',
+    'cena_pl': 'Cena PL / kg',
+    'cena_opakowanie': 'Cena PL / op.',
+    'rozlicz': 'Rozlicz',
   };
 
   @override
   Widget build(BuildContext context) {
-    return CustomDataTable(columnNames: columnNames);
+    return const CustomDataTable(
+      title: 'Zakup i kalkulacja cen',
+      columnNames: _columnNames,
+      showStatusFilters: false,
+      useProduceIconsForGoods: true,
+    );
   }
 }
