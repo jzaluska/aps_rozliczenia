@@ -5,9 +5,11 @@ import 'pages/active_prices_page.dart';
 import 'pages/calendar_panel.dart';
 import 'pages/panel.dart';
 import 'pages/prices.dart';
+import 'pages/profit_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/sync_page.dart';
 import 'pages/trucks.dart';
+import 'services/profit_store.dart';
 import 'state/app_settings.dart';
 
 Future<void> main() async {
@@ -17,7 +19,10 @@ Future<void> main() async {
   } catch (_) {
     // Allow app startup even if .env is absent; DatabaseService surfaces a clear error state.
   }
-  await AppSettingsController.instance.load();
+  await Future.wait([
+    AppSettingsController.instance.load(),
+    ProfitStore.instance.load(),
+  ]);
   runApp(const MyApp());
 }
 
@@ -83,8 +88,9 @@ class _MyHomePageState extends State<MyHomePage> {
       1 => const TrucksPage(),
       2 => const TruckPricesPage(),
       3 => const ActivePricesPage(),
-      4 => const CalendarPanel(),
-      5 => SyncPage(onOpenSettings: _openSettings),
+      4 => const ProfitPage(),
+      5 => const CalendarPanel(),
+      6 => SyncPage(onOpenSettings: _openSettings),
       _ => const PanelWidget(),
     };
   }
@@ -167,6 +173,11 @@ class _MyHomePageState extends State<MyHomePage> {
                 icon: Icon(Icons.sell_outlined),
                 selectedIcon: Icon(Icons.sell),
                 label: Text('Cennik'),
+              ),
+              NavigationRailDestination(
+                icon: Icon(Icons.trending_up_outlined),
+                selectedIcon: Icon(Icons.trending_up),
+                label: Text('Zysk'),
               ),
               NavigationRailDestination(
                 icon: Icon(Icons.calendar_month_outlined),

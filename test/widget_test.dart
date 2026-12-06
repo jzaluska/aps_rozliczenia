@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -8,10 +9,13 @@ import 'package:aps_rozliczenia/dialogs/calculate_price.dart';
 import 'package:aps_rozliczenia/main.dart';
 import 'package:aps_rozliczenia/models/truck.dart';
 import 'package:aps_rozliczenia/pages/active_prices_page.dart';
+import 'package:aps_rozliczenia/pages/profit_page.dart';
 import 'package:aps_rozliczenia/services/image_clipboard_service.dart';
+import 'package:aps_rozliczenia/services/profit_store.dart';
 import 'package:aps_rozliczenia/state/app_settings.dart';
 import 'package:aps_rozliczenia/utils/formatters.dart';
 import 'package:aps_rozliczenia/utils/price_calculator.dart';
+import 'package:aps_rozliczenia/utils/profit_calculator.dart';
 import 'package:aps_rozliczenia/widgets/custom_cell.dart';
 import 'package:aps_rozliczenia/widgets/produce_icon.dart';
 
@@ -262,6 +266,7 @@ void main() {
     expect(find.text('Auta'), findsOneWidget);
     expect(find.text('Zakup'), findsOneWidget);
     expect(find.text('Cennik'), findsOneWidget);
+    expect(find.text('Zysk'), findsOneWidget);
     expect(find.text('Kalend.'), findsOneWidget);
     expect(find.text('Arkusz'), findsOneWidget);
 
@@ -269,6 +274,11 @@ void main() {
     await tester.pump();
 
     expect(find.text('Cennik bieżący'), findsOneWidget);
+
+    await tester.tap(find.text('Zysk'));
+    await tester.pump();
+
+    expect(find.text('Kalkulator zysku'), findsOneWidget);
 
     await tester.tap(find.text('Kalend.'));
     await tester.pump();
@@ -793,5 +803,213 @@ void main() {
     // Second DIB row is source y=0 (red, green) in BGRA order.
     expect(dib.sublist(48, 52), [0, 0, 255, 255]); // red -> B=0,G=0,R=255,A=255
     expect(dib.sublist(52, 56), [0, 255, 0, 255]); // green
+  });
+
+  group('Profit calculator & ProfitStore', () {
+    const sampleTruck = Truck(
+      id: 'A-25',
+      dostawca: 'Bicofresh',
+      nrRejAuta: 'WZ 12345',
+      kursEur: '4.30',
+      stawkaZaFrachtEuro: '5800',
+      goods: [
+        GoodItem(
+          id: 101,
+          truckId: 'A-25',
+          towar: 'papryka',
+          iloscPalet: '14',
+          iloscKg: '7000',
+          iloscOpakowan: '1400',
+          cenaPl: '10.00',
+          cenaOpakowanie: '50.00',
+        ),
+        GoodItem(
+          id: 102,
+          truckId: 'A-25',
+          towar: 'ogórek',
+          iloscPalet: '12',
+          iloscKg: '8000',
+          iloscOpakowan: '1600',
+          cenaPl: '6.00',
+          cenaOpakowanie: '30.00',
+        ),
+      ],
+    );
+
+    test('calculates gross profit per kg, per package, loss, and truck totals',
+        () {
+      final result = calculateTruckProfit(
+        truck: sampleTruck,
+        inputs: const [
+          // Per kg: (12.50 - 10.00) * 7000 = +17 500 zł
+          GoodSellingInput(rawPrice: '12,50', unit: SellingPriceUnit.perKg),
+          // Per op.: (28.00 - 30.00) * 1600 = -3 200 zł (loss)
+          GoodSellingInput(rawPrice: '28', unit: SellingPriceUnit.perOp),
+        ],
+      );
+
+      expect(result.hasAnyCalculated, isTrue);
+      expect(result.isComplete, isTrue);
+      expect(result.calculatedCount, 2);
+
+      final papryka = result.goods[0];
+      expect(papryka.isCalculated, isTrue);
+      expect(papryka.isProfitable, isTrue);
+      expect(papryka.revenuePln, closeTo(87500.0, 0.01));
+      expect(papryka.costPln, closeTo(70000.0, 0.01));
+      expect(papryka.profitPln, closeTo(17500.0, 0.01));
+      expect(papryka.profitPerKg, closeTo(2.50, 0.001));
+      expect(papryka.profitPerOp, closeTo(12.50, 0.001));
+      expect(papryka.marginPercent, closeTo(20.0, 0.01));
+
+      final ogorek = result.goods[1];
+      expect(ogorek.isCalculated, isTrue);
+      expect(ogorek.isProfitable, isFalse);
+      expect(ogorek.revenuePln, closeTo(44800.0, 0.01));
+      expect(ogorek.costPln, closeTo(48000.0, 0.01));
+      expect(ogorek.profitPln, closeTo(-3200.0, 0.01));
+      expect(ogorek.profitPerOp, closeTo(-2.00, 0.001));
+      expect(ogorek.profitPerKg, closeTo(-0.40, 0.001));
+
+      // Whole truck: 17 500 - 3 200 = +14 300 zł across 15 000 kg
+      expect(result.totalRevenuePln, closeTo(132300.0, 0.01));
+      expect(result.totalCostPln, closeTo(118000.0, 0.01));
+      expect(result.totalProfitPln, closeTo(14300.0, 0.01));
+      expect(result.avgProfitPerKg, closeTo(14300.0 / 15000.0, 0.001));
+    });
+
+    test('ProfitStore persists selling prices & units locally and clears truck',
+        () async {
+      final tempDir =
+          await Directory.systemTemp.createTemp('aps_profit_store_test_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      final store = ProfitStore(baseDirectory: tempDir);
+      final k0 = profitGoodStorageKey(sampleTruck, sampleTruck.goods[0], 0);
+      final k1 = profitGoodStorageKey(sampleTruck, sampleTruck.goods[1], 1);
+
+      await store.setEntry(
+        k0,
+        const ProfitEntry(price: '12,50', unit: SellingPriceUnit.perKg),
+      );
+      await store.setEntry(
+        k1,
+        const ProfitEntry(price: '36', unit: SellingPriceUnit.perOp),
+      );
+
+      final reloaded = ProfitStore(baseDirectory: tempDir);
+      await reloaded.load();
+      expect(reloaded.entryFor(k0).price, '12,50');
+      expect(reloaded.entryFor(k0).unit, SellingPriceUnit.perKg);
+      expect(reloaded.entryFor(k1).price, '36');
+      expect(reloaded.entryFor(k1).unit, SellingPriceUnit.perOp);
+      expect(reloaded.hasAnyPriceForTruck(sampleTruck), isTrue);
+
+      await reloaded.clearTruckEntries(sampleTruck);
+      expect(reloaded.hasAnyPriceForTruck(sampleTruck), isFalse);
+    });
+  });
+
+  testWidgets(
+      'ProfitPage calculates live gross profit, switches unit, and generates clean screenshot',
+      (tester) async {
+    tester.view.physicalSize = const Size(1400, 950);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final today = DateTime(2026, 12, 5);
+    final store = ProfitStore(persistToDisk: false);
+    final truck = Truck(
+      id: 'A-30',
+      dostawca: 'Konfrut',
+      nrRejAuta: '31 GZ 216 / 31 GZ 217',
+      dataRozladunku: DateTime(2026, 12, 6),
+      kursEur: '4.35',
+      stawkaZaFrachtEuro: '6000',
+      goods: const [
+        GoodItem(
+          id: 201,
+          truckId: 'A-30',
+          towar: 'cytryna',
+          iloscPalet: '26',
+          iloscKg: '10000',
+          iloscOpakowan: '1000',
+          cenaPl: '5.00',
+          cenaOpakowanie: '50.00',
+        ),
+      ],
+    );
+
+    Widget? capturedScreenshot;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProfitPage(
+            trucksOverride: [truck],
+            todayOverride: today,
+            profitStoreOverride: store,
+            onCopyScreenshotOverride: (_, widget) async {
+              capturedScreenshot = widget;
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Kalkulator zysku'), findsOneWidget);
+    expect(find.text('A-30'), findsOneWidget);
+    expect(find.text('Cytryna'), findsOneWidget);
+    expect(find.text('Wpisz śr. cenę'), findsOneWidget);
+
+    // Enter average gross selling price per kg: 6,20 -> (6.20 - 5.00) * 10 000 = +12 000,00 zł
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Śr. cena brutto'),
+      '6,20',
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('ZYSK NA AUCIE'), findsOneWidget);
+    expect(find.text('+12 000,00 zł'), findsNWidgets(2)); // truck summary + product tile
+
+    // Switch unit to zł/op. and enter 65 -> (65 - 50) * 1 000 = +15 000,00 zł
+    await tester.tap(find.text('zł/op.'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Śr. cena brutto'),
+      '65',
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('+15 000,00 zł'), findsNWidgets(2));
+
+    // Trigger screenshot copy and render the 500px mobile screenshot cleanly.
+    await tester.tap(find.text('Kopiuj screen'));
+    await tester.pumpAndSettle();
+    expect(capturedScreenshot, isNotNull);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: SizedBox(
+              width: 500,
+              child: capturedScreenshot!,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('A-30'), findsOneWidget);
+    expect(find.text('Konfrut'), findsOneWidget);
+    expect(find.text('ZYSK NA AUCIE'), findsOneWidget);
+    expect(find.text('+15 000,00 zł'), findsNWidgets(2));
+    expect(find.text('65,00 zł/op.'), findsOneWidget);
   });
 }
