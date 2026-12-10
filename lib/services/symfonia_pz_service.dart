@@ -1,0 +1,823 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:dart_odbc/dart_odbc.dart';
+import 'package:flutter/foundation.dart';
+
+import '../utils/pz_calculator.dart';
+import 'app_data_paths.dart';
+import 'windows_dpapi_crypto.dart';
+
+/// Connection settings for read-only ODBC access to the Symfonia database.
+class SymfoniaOdbcConfig {
+  const SymfoniaOdbcConfig({
+    this.dsn = defaultDsn,
+    this.username = defaultUsername,
+    this.password = defaultPassword,
+    this.pathToDriver = '',
+  });
+
+  static const String defaultDsn = 'Symfonia2';
+  static const String defaultUsername = '';
+  static const String defaultPassword = '';
+
+  final String dsn;
+  final String username;
+  final String password;
+  final String pathToDriver;
+
+  bool get isValid => dsn.trim().isNotEmpty;
+
+  SymfoniaOdbcConfig copyWith({
+    String? dsn,
+    String? username,
+    String? password,
+    String? pathToDriver,
+  }) {
+    return SymfoniaOdbcConfig(
+      dsn: dsn ?? this.dsn,
+      username: username ?? this.username,
+      password: password ?? this.password,
+      pathToDriver: pathToDriver ?? this.pathToDriver,
+    );
+  }
+
+  Map<String, dynamic> toProtectedJson() => {
+        'dsn': dsn.trim(),
+        'username': username.trim(),
+        'password': WindowsDpapiCrypto.protect(password),
+        'pathToDriver': pathToDriver.trim(),
+      };
+
+  Map<String, dynamic> toJson() => toProtectedJson();
+
+  factory SymfoniaOdbcConfig.fromJson(Map<String, dynamic> json) {
+    final dsn = json['dsn']?.toString().trim() ?? '';
+    final username = json['username']?.toString().trim() ?? '';
+    final rawPassword = json['password']?.toString();
+    final password = rawPassword == null
+        ? defaultPassword
+        : WindowsDpapiCrypto.unprotect(rawPassword);
+    return SymfoniaOdbcConfig(
+      dsn: dsn.isNotEmpty ? dsn : defaultDsn,
+      username: username.isNotEmpty ? username : defaultUsername,
+      password: password,
+      pathToDriver: json['pathToDriver']?.toString().trim() ?? '',
+    );
+  }
+}
+
+/// Summary of a PZ document fetched read-only from Symfonia (`HM.MG` + `SSCommon.STContractors`).
+class SymfoniaPzItem {
+  const SymfoniaPzItem({
+    required this.kod,
+    this.dostawca = '',
+    this.opis = '',
+  });
+
+  final String kod;
+  final String dostawca;
+  final String opis;
+}
+
+/// Lists of recent PZ documents (with supplier names & descriptions) for autocomplete and stepping.
+class SymfoniaAutocompleteData {
+  const SymfoniaAutocompleteData({
+    required this.pzItems,
+  });
+
+  final List<SymfoniaPzItem> pzItems;
+}
+
+/// Header supplier, description, and distinct product codes discovered for a single PZ document.
+class SymfoniaPzDetails {
+  const SymfoniaPzDetails({
+    required this.pz,
+    required this.dostawca,
+    this.opis = '',
+    required this.goods,
+  });
+
+  final String pz;
+  final String dostawca;
+  final String opis;
+  final List<String> goods;
+}
+
+/// Combined headers (supplier + description per PZ) and union of distinct product
+/// codes across one or more PZ documents.
+class SymfoniaMultiPzDetails {
+  const SymfoniaMultiPzDetails({
+    required this.pzCodes,
+    required this.headers,
+    required this.goods,
+  });
+
+  final List<String> pzCodes;
+  final List<SymfoniaPzItem> headers;
+  final List<String> goods;
+}
+
+/// Raw read-only sales dataset fetched from Symfonia for one or more combined PZs and a single Towar.
+class SymfoniaPzFetchResult {
+  const SymfoniaPzFetchResult({
+    required this.pz,
+    required this.towar,
+    required this.rows,
+    required this.totalPzQuantity,
+  });
+
+  final String pz;
+  final String towar;
+  final List<PzSaleRow> rows;
+  final double totalPzQuantity;
+}
+
+/// Read-only client interface for Symfonia PZ lookups (mockable in tests).
+abstract class SymfoniaPzClient {
+  Future<SymfoniaOdbcConfig> loadConfig();
+  Future<void> saveConfig(SymfoniaOdbcConfig config);
+  Future<SymfoniaAutocompleteData> fetchAutocompleteLists({
+    SymfoniaOdbcConfig? config,
+  });
+  Future<SymfoniaPzDetails> fetchPzDetails(
+    String pz, {
+    SymfoniaOdbcConfig? config,
+  });
+  Future<SymfoniaMultiPzDetails> fetchMultiPzDetails(
+    List<String> pzCodes, {
+    SymfoniaOdbcConfig? config,
+  });
+  Future<SymfoniaPzItem?> findPzBySequenceNumber(
+    int sequenceNumber, {
+    String? preferredYearSuffix,
+    SymfoniaOdbcConfig? config,
+  });
+  Future<SymfoniaPzFetchResult> fetchPzSalesData({
+    required String pz,
+    required String towar,
+    SymfoniaOdbcConfig? config,
+  });
+  Future<SymfoniaPzFetchResult> fetchMultiPzSalesData({
+    required List<String> pzCodes,
+    required String towar,
+    SymfoniaOdbcConfig? config,
+  });
+}
+
+/// Strictly read-only ODBC adapter for Symfonia accounting database.
+///
+/// Every SQL statement passes [assertReadOnlySql] before execution, making it
+/// impossible for this service to modify data in the accounting database.
+class SymfoniaPzService implements SymfoniaPzClient {
+  SymfoniaPzService({Directory? baseDirectory})
+      : _overrideBaseDir = baseDirectory;
+
+  static final SymfoniaPzService instance = SymfoniaPzService();
+
+  final Directory? _overrideBaseDir;
+
+  static final RegExp _forbiddenSqlKeywords = RegExp(
+    r'\b('
+    r'INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|MERGE|'
+    r'EXEC|EXECUTE|INTO|GRANT|REVOKE|DENY|COMMIT|ROLLBACK|'
+    r'BEGIN|SET|CALL|REPLACE|BULK|OPENROWSET|OPENDATASOURCE|'
+    r'SHUTDOWN|KILL|BACKUP|RESTORE|DBCC'
+    r')\b',
+    caseSensitive: false,
+  );
+
+  /// Hard safety barrier guaranteeing that ONLY single-statement `SELECT` or
+  /// `WITH ... SELECT` queries can ever be sent to the Symfonia ODBC driver.
+  @visibleForTesting
+  static void assertReadOnlySql(String sql) {
+    final sanitized = _stripSqlCommentsAndLiterals(sql).trim();
+    if (sanitized.isEmpty) {
+      throw StateError('Odrzucono puste zapytanie SQL do bazy Symfonia.');
+    }
+
+    final withoutTrailingSemicolon = sanitized.endsWith(';')
+        ? sanitized.substring(0, sanitized.length - 1).trimRight()
+        : sanitized;
+
+    if (withoutTrailingSemicolon.contains(';')) {
+      throw StateError(
+        'Odrzucono wielokrotne zapytanie SQL (dozwolony jest wyłącznie pojedynczy SELECT).',
+      );
+    }
+
+    final upperStart = withoutTrailingSemicolon.toUpperCase();
+    final startsReadOnly =
+        RegExp(r'^(SELECT|WITH)\b').hasMatch(upperStart);
+    if (!startsReadOnly) {
+      throw StateError(
+        'Odrzucono zapytanie niezgodne z trybem tylko do odczytu (wymagany SELECT/WITH).',
+      );
+    }
+
+    final forbidden = _forbiddenSqlKeywords.firstMatch(withoutTrailingSemicolon);
+    if (forbidden != null) {
+      throw StateError(
+        'Zablokowano niedozwolone słowo kluczowe SQL (${forbidden.group(0)}) w trybie tylko do odczytu.',
+      );
+    }
+  }
+
+  /// Strips comments and quoted string literals so product/PZ text values
+  /// cannot trigger false positives while still inspecting every SQL keyword.
+  static String _stripSqlCommentsAndLiterals(String sql) {
+    final out = StringBuffer();
+    var i = 0;
+    while (i < sql.length) {
+      final ch = sql[i];
+      final next = i + 1 < sql.length ? sql[i + 1] : '';
+
+      // Single-line comment `-- ...`
+      if (ch == '-' && next == '-') {
+        i += 2;
+        while (i < sql.length && sql[i] != '\n') {
+          i++;
+        }
+        out.write(' ');
+        continue;
+      }
+
+      // Block comment `/* ... */`
+      if (ch == '/' && next == '*') {
+        i += 2;
+        while (i + 1 < sql.length && !(sql[i] == '*' && sql[i + 1] == '/')) {
+          i++;
+        }
+        i = (i + 2 <= sql.length) ? i + 2 : sql.length;
+        out.write(' ');
+        continue;
+      }
+
+      // Single-quoted SQL string literal `'...'` (with escaped `''`).
+      if (ch == "'") {
+        i++;
+        while (i < sql.length) {
+          if (sql[i] == "'") {
+            if (i + 1 < sql.length && sql[i + 1] == "'") {
+              i += 2;
+              continue;
+            }
+            i++;
+            break;
+          }
+          i++;
+        }
+        out.write("''");
+        continue;
+      }
+
+      out.write(ch);
+      i++;
+    }
+    return out.toString();
+  }
+
+  /// Escapes single quotes inside a SQL Server string literal.
+  @visibleForTesting
+  static String escapeSqlLiteral(String value) {
+    return value.replaceAll("'", "''");
+  }
+
+  Directory _resolveBaseDir() =>
+      AppDataPaths.resolveBaseDir(overrideBaseDir: _overrideBaseDir);
+
+  File get _configFile => AppDataPaths.configFile(
+        'symfonia_config.json',
+        overrideBaseDir: _overrideBaseDir,
+      );
+
+  SymfoniaOdbcConfig _envFallbackConfig() {
+    final env = Platform.environment;
+    final envDsn = (env['SYMFONIA_DSN'] ?? '').trim();
+    final envUser = (env['SYMFONIA_USER'] ?? '').trim();
+    final envPass = env['SYMFONIA_PASSWORD'];
+    final envDriver = (env['SYMFONIA_ODBC_DRIVER_PATH'] ?? '').trim();
+
+    return SymfoniaOdbcConfig(
+      dsn: envDsn.isNotEmpty ? envDsn : SymfoniaOdbcConfig.defaultDsn,
+      username: envUser.isNotEmpty ? envUser : SymfoniaOdbcConfig.defaultUsername,
+      password: envPass ?? SymfoniaOdbcConfig.defaultPassword,
+      pathToDriver: envDriver,
+    );
+  }
+
+  @override
+  Future<SymfoniaOdbcConfig> loadConfig() async {
+    final fallback = _envFallbackConfig();
+    try {
+      final file = _configFile;
+      if (!file.existsSync()) return fallback;
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map<String, dynamic>) return fallback;
+      return SymfoniaOdbcConfig.fromJson(decoded);
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  @override
+  Future<void> saveConfig(SymfoniaOdbcConfig config) async {
+    final dir = _resolveBaseDir();
+    if (!dir.existsSync()) {
+      dir.createSync(recursive: true);
+    }
+    _configFile.writeAsStringSync(
+      const JsonEncoder.withIndent('  ').convert(config.toProtectedJson()),
+    );
+  }
+
+  /// Tests read-only ODBC connectivity to Symfonia using a `SELECT 1` probe.
+  Future<void> testConnection(SymfoniaOdbcConfig config) async {
+    final resolved = await _resolveConfig(config);
+    await _runReadOnlyBatchInIsolate(resolved, const ['SELECT 1 AS ok']);
+  }
+
+  Future<SymfoniaOdbcConfig> _resolveConfig(
+    SymfoniaOdbcConfig? overrideConfig,
+  ) async {
+    if (kIsWeb) {
+      throw UnsupportedError(
+        'Połączenie ODBC z bazą Symfonia działa wyłącznie w wersji Windows Desktop.',
+      );
+    }
+
+    final config = overrideConfig ?? await loadConfig();
+    if (!config.isValid) {
+      throw StateError('Podaj nazwę źródła ODBC (DSN) dla bazy Symfonia.');
+    }
+    return config;
+  }
+
+  /// Ensures all values returned from a worker isolate are plain sendable primitives.
+  static Object? _sanitizeOdbcValue(dynamic value) {
+    if (value == null || value is bool || value is num || value is String) {
+      return value;
+    }
+    if (value is DateTime) return value.toIso8601String();
+    return value.toString();
+  }
+
+  static List<Map<String, dynamic>> _sanitizeOdbcRows(
+    List<Map<String, dynamic>> rows,
+  ) {
+    return [
+      for (final row in rows)
+        {
+          for (final entry in row.entries)
+            entry.key: _sanitizeOdbcValue(entry.value),
+        },
+    ];
+  }
+
+  /// Opens a short-lived ODBC connection inside a worker isolate.
+  ///
+  /// `dart_odbc` calls synchronous blocking FFI functions (`SQLConnectW`,
+  /// `SQLExecDirectW`, `SQLDisconnect`), so executing them via [Isolate.run]
+  /// keeps the Flutter UI isolate responsive and animations at 60 FPS.
+  static Future<T> _withWorkerOdbcConnection<T>(
+    SymfoniaOdbcConfig config,
+    Future<T> Function(DartOdbc odbc) action,
+  ) async {
+    final driverPath = config.pathToDriver.trim();
+    final odbc = DartOdbc(
+      dsn: config.dsn.trim(),
+      pathToDriver: driverPath.isEmpty ? null : driverPath,
+    );
+
+    var connected = false;
+    try {
+      await odbc.connect(
+        username: config.username.trim(),
+        password: config.password,
+      );
+      connected = true;
+      return await action(odbc);
+    } on ODBCException catch (e) {
+      throw StateError(
+        'Błąd połączenia ODBC (${config.dsn}): ${e.message}',
+      );
+    } finally {
+      if (connected) {
+        try {
+          await odbc.disconnect();
+        } catch (_) {
+          // Never mask query errors during cleanup.
+        }
+      }
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> _executeReadOnlyWorker(
+    DartOdbc odbc,
+    String sql,
+  ) async {
+    assertReadOnlySql(sql);
+    final rows = await odbc.execute(sql);
+    return _sanitizeOdbcRows(rows);
+  }
+
+  static Future<List<List<Map<String, dynamic>>>> _runReadOnlyBatchInIsolate(
+    SymfoniaOdbcConfig config,
+    List<String> queries,
+  ) {
+    for (final sql in queries) {
+      assertReadOnlySql(sql);
+    }
+    return Isolate.run(() {
+      return _withWorkerOdbcConnection(config, (odbc) async {
+        final results = <List<Map<String, dynamic>>>[];
+        for (final sql in queries) {
+          results.add(await _executeReadOnlyWorker(odbc, sql));
+        }
+        return results;
+      });
+    });
+  }
+
+  @override
+  Future<SymfoniaAutocompleteData> fetchAutocompleteLists({
+    SymfoniaOdbcConfig? config,
+  }) async {
+    final resolvedConfig = await _resolveConfig(config);
+    final batch = await _runReadOnlyBatchInIsolate(resolvedConfig, const [
+      '''
+      SELECT TOP 130
+        CAST(m.kod AS NVARCHAR(100)) AS kod,
+        COALESCE(
+          NULLIF(LTRIM(RTRIM(CAST(c.Name AS NVARCHAR(200)))), ''),
+          CAST(c.Shortcut AS NVARCHAR(100)),
+          ''
+        ) AS dostawca,
+        COALESCE(LTRIM(RTRIM(CAST(m.opis AS NVARCHAR(255)))), '') AS opis
+      FROM HM.MG m
+      LEFT JOIN SSCommon.STContractors c ON c.Id = m.khid
+      WHERE m.seria = 'PZ'
+      ORDER BY m.data DESC, m.serianr DESC, m.id DESC
+      ''',
+    ]);
+
+    final pzItems = <SymfoniaPzItem>[];
+    for (final row in batch.first) {
+      final kod = _readStringField(row, const ['kod', 'KOD']);
+      if (kod.isEmpty) continue;
+      final dostawca =
+          _readStringField(row, const ['dostawca', 'DOSTAWCA']);
+      final opis = _readStringField(row, const ['opis', 'OPIS']);
+      pzItems.add(SymfoniaPzItem(kod: kod, dostawca: dostawca, opis: opis));
+    }
+
+    return SymfoniaAutocompleteData(pzItems: pzItems);
+  }
+
+  static List<String> _dedupePzCodes(Iterable<String> pzCodes) {
+    final seen = <String>{};
+    final result = <String>[];
+    for (final raw in pzCodes) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      if (seen.add(trimmed.toLowerCase())) {
+        result.add(trimmed);
+      }
+    }
+    return result;
+  }
+
+  static String _buildSqlInList(List<String> values) {
+    return values.map((v) => "'${escapeSqlLiteral(v)}'").join(', ');
+  }
+
+  @override
+  Future<SymfoniaPzDetails> fetchPzDetails(
+    String pz, {
+    SymfoniaOdbcConfig? config,
+  }) async {
+    final trimmedPz = pz.trim();
+    if (trimmedPz.isEmpty) {
+      return const SymfoniaPzDetails(pz: '', dostawca: '', opis: '', goods: []);
+    }
+    final multi = await fetchMultiPzDetails([trimmedPz], config: config);
+    final header = multi.headers.isNotEmpty ? multi.headers.first : null;
+    return SymfoniaPzDetails(
+      pz: trimmedPz,
+      dostawca: header?.dostawca ?? '',
+      opis: header?.opis ?? '',
+      goods: multi.goods,
+    );
+  }
+
+  @override
+  Future<SymfoniaMultiPzDetails> fetchMultiPzDetails(
+    List<String> pzCodes, {
+    SymfoniaOdbcConfig? config,
+  }) async {
+    final uniquePzs = _dedupePzCodes(pzCodes);
+    if (uniquePzs.isEmpty) {
+      return const SymfoniaMultiPzDetails(
+        pzCodes: [],
+        headers: [],
+        goods: [],
+      );
+    }
+
+    final resolvedConfig = await _resolveConfig(config);
+    final pzInList = _buildSqlInList(uniquePzs);
+
+    final batch = await _runReadOnlyBatchInIsolate(resolvedConfig, [
+      '''
+      SELECT
+        CAST(m.kod AS NVARCHAR(100)) AS kod,
+        COALESCE(
+          NULLIF(LTRIM(RTRIM(CAST(c.Name AS NVARCHAR(200)))), ''),
+          CAST(c.Shortcut AS NVARCHAR(100)),
+          ''
+        ) AS dostawca,
+        COALESCE(LTRIM(RTRIM(CAST(m.opis AS NVARCHAR(255)))), '') AS opis
+      FROM HM.MG m
+      LEFT JOIN SSCommon.STContractors c ON c.Id = m.khid
+      WHERE m.kod IN ($pzInList)
+      ''',
+      '''
+      SELECT DISTINCT CAST(t.kod AS NVARCHAR(100)) AS kod
+      FROM HM.MZ m
+      JOIN HM.TW t ON t.id = m.idtw
+      WHERE m.superkoryg IN (SELECT id FROM HM.MG WHERE kod IN ($pzInList))
+      ORDER BY kod
+      ''',
+    ]);
+
+    final headerResults = batch[0];
+    final goodsResults = batch[1];
+
+    final headerByKey = <String, SymfoniaPzItem>{};
+    for (final row in headerResults) {
+      final kod = _readStringField(row, const ['kod', 'KOD']);
+      if (kod.isEmpty) continue;
+      headerByKey.putIfAbsent(
+        kod.toLowerCase(),
+        () => SymfoniaPzItem(
+          kod: kod,
+          dostawca: _readStringField(row, const ['dostawca', 'DOSTAWCA']),
+          opis: _readStringField(row, const ['opis', 'OPIS']),
+        ),
+      );
+    }
+
+    final headers = [
+      for (final code in uniquePzs)
+        headerByKey[code.toLowerCase()] ?? SymfoniaPzItem(kod: code),
+    ];
+
+    final goods = goodsResults
+        .map((row) => _readStringField(row, const ['kod', 'KOD']))
+        .where((s) => s.isNotEmpty)
+        .toList();
+
+    return SymfoniaMultiPzDetails(
+      pzCodes: uniquePzs,
+      headers: headers,
+      goods: goods,
+    );
+  }
+
+  @override
+  Future<SymfoniaPzItem?> findPzBySequenceNumber(
+    int sequenceNumber, {
+    String? preferredYearSuffix,
+    SymfoniaOdbcConfig? config,
+  }) async {
+    if (sequenceNumber < 1) return null;
+
+    final resolvedConfig = await _resolveConfig(config);
+    final batch = await _runReadOnlyBatchInIsolate(resolvedConfig, [
+      '''
+      SELECT TOP 10
+        CAST(m.kod AS NVARCHAR(100)) AS kod,
+        COALESCE(
+          NULLIF(LTRIM(RTRIM(CAST(c.Name AS NVARCHAR(200)))), ''),
+          CAST(c.Shortcut AS NVARCHAR(100)),
+          ''
+        ) AS dostawca,
+        COALESCE(LTRIM(RTRIM(CAST(m.opis AS NVARCHAR(255)))), '') AS opis
+      FROM HM.MG m
+      LEFT JOIN SSCommon.STContractors c ON c.Id = m.khid
+      WHERE m.seria = 'PZ' AND m.serianr = $sequenceNumber
+      ORDER BY m.data DESC, m.id DESC
+      ''',
+    ]);
+
+    final candidates = <SymfoniaPzItem>[];
+    for (final row in batch.first) {
+      final kod = _readStringField(row, const ['kod', 'KOD']);
+      if (kod.isEmpty) continue;
+      final dostawca =
+          _readStringField(row, const ['dostawca', 'DOSTAWCA']);
+      final opis = _readStringField(row, const ['opis', 'OPIS']);
+      candidates.add(SymfoniaPzItem(kod: kod, dostawca: dostawca, opis: opis));
+    }
+
+    if (candidates.isEmpty) return null;
+
+    if (preferredYearSuffix != null && preferredYearSuffix.isNotEmpty) {
+      for (final item in candidates) {
+        if (parsePzYearSuffix(item.kod) == preferredYearSuffix) {
+          return item;
+        }
+      }
+    }
+    return candidates.first;
+  }
+
+  @override
+  Future<SymfoniaPzFetchResult> fetchPzSalesData({
+    required String pz,
+    required String towar,
+    SymfoniaOdbcConfig? config,
+  }) {
+    return fetchMultiPzSalesData(
+      pzCodes: [pz],
+      towar: towar,
+      config: config,
+    );
+  }
+
+  @override
+  Future<SymfoniaPzFetchResult> fetchMultiPzSalesData({
+    required List<String> pzCodes,
+    required String towar,
+    SymfoniaOdbcConfig? config,
+  }) async {
+    final uniquePzs = _dedupePzCodes(pzCodes);
+    final trimmedTowar = towar.trim();
+
+    if (uniquePzs.isEmpty || trimmedTowar.isEmpty) {
+      throw ArgumentError('Wypełnij pola PZ oraz Towar.');
+    }
+
+    final resolvedConfig = await _resolveConfig(config);
+    final combinedLabel = formatCombinedPzCodes(uniquePzs);
+    final pzInList = _buildSqlInList(uniquePzs);
+    final safeGoods = escapeSqlLiteral(trimmedTowar);
+
+    return _fetchMultiPzSalesInIsolate(
+      config: resolvedConfig,
+      uniquePzs: uniquePzs,
+      combinedLabel: combinedLabel,
+      pzInList: pzInList,
+      trimmedTowar: trimmedTowar,
+      safeGoods: safeGoods,
+    );
+  }
+
+  static Future<SymfoniaPzFetchResult> _fetchMultiPzSalesInIsolate({
+    required SymfoniaOdbcConfig config,
+    required List<String> uniquePzs,
+    required String combinedLabel,
+    required String pzInList,
+    required String trimmedTowar,
+    required String safeGoods,
+  }) {
+    final idsSql = 'SELECT id FROM HM.DW WHERE kod IN ($pzInList)';
+    final iloscSql = '''
+      SELECT CAST(ilosc AS NVARCHAR(100)) AS ilosc
+      FROM HM.MZ
+      WHERE idtw = (SELECT id FROM Symfonia4.HM.TW WHERE kod = '$safeGoods')
+      AND superkoryg IN (SELECT id FROM HM.MG WHERE kod IN ($pzInList))
+    ''';
+    assertReadOnlySql(idsSql);
+    assertReadOnlySql(iloscSql);
+
+    return Isolate.run(() {
+      return _withWorkerOdbcConnection(config, (odbc) async {
+        // 1. Resolve internal delivery IDs (`HM.DW.id`) for all requested PZ codes.
+        final pzIdsResults = await _executeReadOnlyWorker(odbc, idsSql);
+
+        final validIds = pzIdsResults
+            .map((row) => _readStringField(row, const ['id', 'ID']))
+            .map((raw) => int.tryParse(raw))
+            .whereType<int>()
+            .toSet()
+            .toList();
+
+        if (validIds.isEmpty) {
+          final label = uniquePzs.length == 1
+              ? 'dokumentu PZ „$combinedLabel”'
+              : 'dokumentów PZ „$combinedLabel”';
+          throw StateError('Nie znaleziono $label w bazie Symfonia.');
+        }
+
+        final pzIdsClause = '(${validIds.join(',')})';
+
+        // 2. Fetch combined WZ / invoice breakdown for all requested PZs and product.
+        // Grouping `pw` by (idtw, iddkmg) merges quantities when a single WZ draws
+        // stock across multiple combined PZs, avoiding false duplicate WZ rows.
+        final salesResults = await _executeReadOnlyWorker(
+          odbc,
+          '''
+          WITH pw AS (
+            SELECT
+              idtw,
+              iddkmg,
+              SUM(ilosc) AS ilosc
+            FROM HM.PW
+            WHERE iddw IN $pzIdsClause
+            GROUP BY idtw, iddkmg
+          ),
+          id_tw AS (
+            SELECT id
+            FROM Symfonia4.HM.TW
+            WHERE kod = '$safeGoods'
+          )
+          SELECT DISTINCT
+            CAST(m.kod AS NVARCHAR(100)) AS wz,
+            CAST(f.kod AS NVARCHAR(100)) AS towar,
+            CAST(CAST(inv.data AS DATE) AS NVARCHAR(100)) AS data,
+            CAST(inv.ilosc AS NVARCHAR(100)) AS ilosc_fv,
+            CAST(pw.ilosc AS NVARCHAR(100)) AS ilosc_pz,
+            CAST(inv.cena AS NVARCHAR(100)) AS cena
+          FROM HM.MZ f
+          JOIN HM.RLKS r ON r.idmz = f.id
+          LEFT JOIN HM.DP inv ON inv.id = r.iddp
+          LEFT JOIN HM.MG m ON m.id = f.super
+          LEFT JOIN pw ON m.id = pw.iddkmg
+          WHERE f.idtw IN (SELECT id FROM id_tw)
+          AND pw.idtw IN (SELECT id FROM id_tw)
+          AND pw.ilosc IS NOT NULL
+          ORDER BY wz DESC
+          ''',
+        );
+
+        // 3. Fetch summed total delivered PZ quantity across all combined PZs for RW.
+        final iloscResults = await _executeReadOnlyWorker(odbc, iloscSql);
+
+        if (iloscResults.isEmpty) {
+          final label = uniquePzs.length == 1
+              ? 'dokumentu „$combinedLabel”'
+              : 'dokumentów „$combinedLabel”';
+          throw StateError(
+            'Brak ilości PZ dla $label i towaru „$trimmedTowar”.',
+          );
+        }
+
+        final rawIloscPz = iloscResults.fold<double>(
+          0.0,
+          (sum, row) => sum + parsePzNumber(row['ilosc'] ?? row['ILOSC']),
+        );
+        final totalPzQuantity = -rawIloscPz;
+
+        if (salesResults.isEmpty) {
+          final label = uniquePzs.length == 1
+              ? 'dokumentu „$combinedLabel”'
+              : 'dokumentów „$combinedLabel”';
+          throw StateError(
+            'Brak danych sprzedaży (WZ/FV) dla $label i towaru „$trimmedTowar”.',
+          );
+        }
+
+        final parsedRows = <PzSaleRow>[];
+        for (var i = 0; i < salesResults.length; i++) {
+          final row = salesResults[i];
+          parsedRows.add(
+            PzSaleRow(
+              index: i,
+              wz: _readStringField(row, const ['wz', 'WZ']),
+              towar: _readStringField(row, const ['towar', 'Towar', 'TOWAR']),
+              data: _readStringField(row, const ['data', 'Data', 'DATA']),
+              iloscFv: parsePzNumber(
+                row['ilosc_fv'] ?? row['Ilość FV'] ?? row['ILOSC_FV'],
+              ),
+              iloscPz: parsePzNumber(
+                row['ilosc_pz'] ?? row['Ilość PZ'] ?? row['ILOSC_PZ'],
+              ),
+              cena: parsePzNumber(row['cena'] ?? row['Cena'] ?? row['CENA']),
+            ),
+          );
+        }
+
+        return SymfoniaPzFetchResult(
+          pz: combinedLabel,
+          towar: trimmedTowar,
+          rows: parsedRows,
+          totalPzQuantity: totalPzQuantity,
+        );
+      });
+    });
+  }
+
+  static String _readStringField(
+    Map<String, dynamic> row,
+    List<String> candidates,
+  ) {
+    for (final key in candidates) {
+      if (row.containsKey(key) && row[key] != null) {
+        return row[key].toString().trim();
+      }
+    }
+    return '';
+  }
+}

@@ -1,0 +1,124 @@
+name: Release Windows Build
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.0.0 — without leading v)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Windows x64 Installer & Packages
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $ver = "${{ inputs.version }}".Trim().TrimStart('v')
+            $tag = "v$ver"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $ver = $tag.TrimStart('v')
+          }
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Version must follow semantic versioning X.Y.Z (got '$ver')."
+          }
+          $buildNum = "${{ github.run_number }}"
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "build_number=$buildNum" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Building version $ver (build $buildNum, tag $tag)"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze & Test
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Build Windows Release
+        run: |
+          flutter build windows --release --build-name=${{ steps.meta.outputs.version }} --build-number=${{ steps.meta.outputs.build_number }}
+
+      - name: Build Inno Setup Installer (.exe)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) {
+            $candidates = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            )
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DAppVersion=${{ steps.meta.outputs.version }}" "installer\aps_rozliczenia.iss"
+
+      - name: Create Portable ZIP Archive
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $zipPath = "dist\aps_rozliczenia-$ver-windows-x64-portable.zip"
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath $zipPath -Force
+
+      - name: Compute SHA-256 checksums & generate Winget / Chocolatey packages
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $setupFile = "dist\aps_rozliczenia-$ver-windows-x64-setup.exe"
+          $zipFile = "dist\aps_rozliczenia-$ver-windows-x64-portable.zip"
+
+          $setupHash = (Get-FileHash -Algorithm SHA256 -Path $setupFile).Hash.ToUpper()
+          $zipHash = (Get-FileHash -Algorithm SHA256 -Path $zipFile).Hash.ToUpper()
+
+          @(
+            "$setupHash  $(Split-Path -Leaf $setupFile)"
+            "$zipHash  $(Split-Path -Leaf $zipFile)"
+          ) | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding UTF8
+
+          # Stamp version + SHA256 into Winget and Chocolatey packaging manifests
+          & .\scripts\update_packaging.ps1 -Version $ver -InstallerSha256 $setupHash -Repo "${{ github.repository }}"
+
+          # Pack Chocolatey .nupkg
+          choco pack "packaging\chocolatey\aps-rozliczenia.nuspec" --version $ver --outputdirectory dist
+
+          # Archive ready-to-submit Winget manifests
+          Compress-Archive -Path "packaging\winget\*" -DestinationPath "dist\winget-manifests-$ver.zip" -Force
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: APS Rozliczenia ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/aps_rozliczenia-*-windows-x64-setup.exe
+            dist/aps_rozliczenia-*-windows-x64-portable.zip
+            dist/aps-rozliczenia.*.nupkg
+            dist/winget-manifests-*.zip
+            dist/SHA256SUMS.txt

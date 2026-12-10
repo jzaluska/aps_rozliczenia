@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.locale.1.6.0.schema.json
+
+PackageIdentifier: APS.APSRozliczenia
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: APS sp. z o.o.
+PublisherUrl: https://github.com/jzaluska/aps_rozliczenia
+PublisherSupportUrl: https://github.com/jzaluska/aps_rozliczenia/issues
+PackageName: APS Rozliczenia
+PackageUrl: https://github.com/jzaluska/aps_rozliczenia
+License: Proprietary
+ShortDescription: Windows desktop app for truck settlements, pricing, PZ lookup, and profit tracking.
+ReleaseNotesUrl: https://github.com/jzaluska/aps_rozliczenia/releases/tag/v1.0.0
+ManifestType: locale
+ManifestVersion: 1.6.0
