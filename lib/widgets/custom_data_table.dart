@@ -5,10 +5,12 @@ import '../dialogs/add_truck.dart';
 import '../dialogs/calculate_price.dart';
 import '../dialogs/edit_goods.dart';
 import '../models/truck.dart';
+import '../state/app_navigation.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
 import 'custom_cell.dart';
 import 'expressive.dart';
+import 'state_views.dart';
 
 /// Shared desktop data table used by both `Auta` and `Zakup` views.
 /// Reads cached shipments from [TruckRepository] and supports live search,
@@ -20,12 +22,14 @@ class CustomDataTable extends StatefulWidget {
     this.title = 'Auta',
     this.showStatusFilters = true,
     this.useProduceIconsForGoods = false,
+    this.tabIndex,
   });
 
   final Map<String, String> columnNames;
   final String title;
   final bool showStatusFilters;
   final bool useProduceIconsForGoods;
+  final int? tabIndex;
 
   @override
   State<CustomDataTable> createState() => _CustomDataTableState();
@@ -52,26 +56,90 @@ class _CustomDataTableState extends State<CustomDataTable> {
   static const Set<String> _actionColumns = {'usun', 'edytuj_towary', 'rozlicz'};
 
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
   double _minWidth = 1500;
   String _searchQuery = '';
   TruckStatus? _statusFilter;
   bool _onlyInTransit = false;
 
+  List<Truck>? _cachedTrucks;
+  String? _cachedQuery;
+  TruckStatus? _cachedStatusFilter;
+  bool? _cachedOnlyInTransit;
+  List<Truck> _cachedFilteredRows = const [];
+
+  Map<String, String>? _cachedColumnNames;
+  List<DataColumn2> _cachedColumns = const [];
+
   @override
   void initState() {
     super.initState();
     TruckRepository.instance.loadTrucks();
+    final tabIndex = widget.tabIndex;
+    if (tabIndex != null) {
+      AppNavigationController.instance.registerTabActions(
+        tabIndex,
+        onFocusSearch: () {
+          if (!mounted) return;
+          _searchFocusNode.requestFocus();
+          _searchController.selection = TextSelection(
+            baseOffset: 0,
+            extentOffset: _searchController.text.length,
+          );
+        },
+        onRefresh: () {
+          if (mounted) TruckRepository.instance.refresh();
+        },
+      );
+    }
   }
 
   @override
   void dispose() {
+    final tabIndex = widget.tabIndex;
+    if (tabIndex != null) {
+      AppNavigationController.instance.unregisterTabActions(tabIndex);
+    }
+    _searchFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
   }
 
+  List<DataColumn2> _columnsFor(Map<String, String> columnNames) {
+    if (identical(_cachedColumnNames, columnNames)) {
+      return _cachedColumns;
+    }
+    _cachedColumnNames = columnNames;
+    _cachedColumns = columnNames.entries.map((entry) {
+      final isAction = _actionColumns.contains(entry.key);
+      final size = entry.key == 'uwagi'
+          ? ColumnSize.L
+          : (AppFormatters.boolColumns.contains(entry.key) ||
+                  _smallColumns.contains(entry.key)
+              ? ColumnSize.S
+              : ColumnSize.M);
+
+      return DataColumn2(
+        label: Text(entry.value, textAlign: TextAlign.center),
+        size: size,
+        fixedWidth: isAction ? 68 : null,
+        isResizable: !isAction,
+        headingRowAlignment: MainAxisAlignment.center,
+      );
+    }).toList(growable: false);
+    return _cachedColumns;
+  }
+
   List<Truck> _filterTrucks(List<Truck> trucks) {
+    if (identical(_cachedTrucks, trucks) &&
+        _cachedQuery == _searchQuery &&
+        _cachedStatusFilter == _statusFilter &&
+        _cachedOnlyInTransit == _onlyInTransit) {
+      return _cachedFilteredRows;
+    }
+
     final q = _searchQuery.trim().toLowerCase();
-    return trucks.where((truck) {
+    final filtered = trucks.where((truck) {
       if (_onlyInTransit && !truck.isInTransit) return false;
       if (_statusFilter != null && truck.status != _statusFilter) return false;
       if (q.isEmpty) return true;
@@ -83,6 +151,13 @@ class _CustomDataTableState extends State<CustomDataTable> {
           truck.uwagi.toLowerCase().contains(q) ||
           truck.goodsSummary.toLowerCase().contains(q);
     }).toList();
+
+    _cachedTrucks = trucks;
+    _cachedQuery = _searchQuery;
+    _cachedStatusFilter = _statusFilter;
+    _cachedOnlyInTransit = _onlyInTransit;
+    _cachedFilteredRows = filtered;
+    return filtered;
   }
 
   Future<void> _editTruckCell(Truck truck, String columnName) async {
@@ -333,6 +408,7 @@ class _CustomDataTableState extends State<CustomDataTable> {
             width: 280,
             child: TextField(
               controller: _searchController,
+              focusNode: _searchFocusNode,
               decoration: InputDecoration(
                 isDense: true,
                 hintText: 'Szukaj ID, dostawcy, towaru, uwag...',
@@ -373,7 +449,7 @@ class _CustomDataTableState extends State<CustomDataTable> {
             ),
           ],
           IconButton(
-            tooltip: 'Odśwież dane z bazy',
+            tooltip: 'Odśwież dane z bazy (F5)',
             onPressed: repo.isLoading ? null : () => repo.refresh(),
             icon: repo.isLoading
                 ? const SizedBox(
@@ -409,54 +485,23 @@ class _CustomDataTableState extends State<CustomDataTable> {
     }
 
     if (repo.error != null && repo.trucks.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.cloud_off_outlined, size: 48, color: scheme.error),
-              const SizedBox(height: 12),
-              Text(
-                'Nie udało się połączyć z bazą danych',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 6),
-              Text(
-                repo.error!,
-                style: TextStyle(color: scheme.onSurfaceVariant),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: () => repo.refresh(),
-                icon: const Icon(Icons.refresh),
-                label: const Text('Spróbuj ponownie'),
-              ),
-            ],
-          ),
-        ),
+      return DatabaseErrorView(
+        title: 'Nie udało się połączyć z bazą danych',
+        message: repo.error!,
+        onRetry: () => repo.refresh(),
       );
     }
 
     if (rows.isEmpty) {
       final hasFilters =
           _searchQuery.isNotEmpty || _onlyInTransit || _statusFilter != null;
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.inbox_outlined, size: 48, color: scheme.onSurfaceVariant),
-            const SizedBox(height: 12),
-            Text(
-              repo.trucks.isEmpty
-                  ? 'Brak aut w bazie danych'
-                  : 'Brak wyników pasujących do filtrów',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            if (hasFilters) ...[
-              const SizedBox(height: 12),
-              FilledButton.tonalIcon(
+      return EmptyStateView(
+        icon: Icons.inbox_outlined,
+        title: repo.trucks.isEmpty
+            ? 'Brak aut w bazie danych'
+            : 'Brak wyników pasujących do filtrów',
+        action: hasFilters
+            ? FilledButton.tonalIcon(
                 onPressed: () {
                   _searchController.clear();
                   setState(() {
@@ -467,154 +512,139 @@ class _CustomDataTableState extends State<CustomDataTable> {
                 },
                 icon: const Icon(Icons.filter_alt_off_outlined),
                 label: const Text('Wyczyść filtry'),
-              ),
-            ],
-          ],
-        ),
+              )
+            : null,
       );
     }
 
-    return DataTable2(
-      minWidth: _minWidth,
-      isHorizontalScrollBarVisible: true,
-      isVerticalScrollBarVisible: true,
-      fixedTopRows: 1,
-      horizontalMargin: 8,
-      headingRowHeight: 48,
-      dataRowHeight: 84,
-      columnSpacing: 4,
-      dividerThickness: 0.6,
-      dataTextStyle: TextStyle(fontSize: 14, color: scheme.onSurface),
-      headingTextStyle: TextStyle(
-        fontSize: 13,
-        color: scheme.onPrimaryContainer,
-        fontWeight: FontWeight.w600,
-      ),
-      headingRowColor: WidgetStatePropertyAll(
-        scheme.primaryContainer.withValues(alpha: 0.7),
-      ),
-      columns: widget.columnNames.entries.map((entry) {
-        final isAction = _actionColumns.contains(entry.key);
-        final size = entry.key == 'uwagi'
-            ? ColumnSize.L
-            : (AppFormatters.boolColumns.contains(entry.key) ||
-                    _smallColumns.contains(entry.key)
-                ? ColumnSize.S
-                : ColumnSize.M);
+    final hoverTint = scheme.primary.withValues(alpha: 0.07);
+    final oddHoverTint = Color.alphaBlend(hoverTint, scheme.surfaceContainerLow);
+    final evenRowColor = WidgetStateProperty.resolveWith<Color?>(
+      (states) => states.contains(WidgetState.hovered) ? hoverTint : null,
+    );
+    final oddRowColor = WidgetStateProperty.resolveWith<Color?>(
+      (states) => states.contains(WidgetState.hovered)
+          ? oddHoverTint
+          : scheme.surfaceContainerLow,
+    );
+    final columnKeys = widget.columnNames.keys.toList(growable: false);
 
-        return DataColumn2(
-          label: Text(entry.value, textAlign: TextAlign.center),
-          size: size,
-          fixedWidth: isAction ? 68 : null,
-          isResizable: !isAction,
-          headingRowAlignment: MainAxisAlignment.center,
-        );
-      }).toList(),
-      rows: rows.asMap().entries.map((entry) {
-        final index = entry.key;
-        final truck = entry.value;
-
-        return DataRow2(
-          color: WidgetStateProperty.resolveWith<Color?>((states) {
-            if (states.contains(WidgetState.hovered)) {
-              final hoverTint = scheme.primary.withValues(alpha: 0.07);
-              return index.isOdd
-                  ? Color.alphaBlend(hoverTint, scheme.surfaceContainerLow)
-                  : hoverTint;
-            }
-            if (index.isOdd) {
-              return scheme.surfaceContainerLow;
-            }
-            return null;
-          }),
-          cells: widget.columnNames.keys.map((columnName) {
-            if (columnName == 'usun') {
-              return DataCell(
-                Material(
-                  type: MaterialType.transparency,
-                  child: Center(
-                    child: IconButton(
-                      tooltip: 'Usuń auto ${truck.id}',
-                      icon: Icon(Icons.delete_outline, color: scheme.error),
-                      onPressed: () => _confirmAndDeleteTruck(truck),
-                    ),
-                  ),
-                ),
-              );
-            }
-
-            if (columnName == 'edytuj_towary') {
-              return DataCell(
-                Material(
-                  type: MaterialType.transparency,
-                  child: Center(
-                    child: IconButton(
-                      tooltip: 'Edytuj towary (${truck.id})',
-                      icon: const Icon(Icons.edit_note),
-                      onPressed: () => _openEditGoods(truck),
-                    ),
-                  ),
-                ),
-              );
-            }
-
-            if (columnName == 'rozlicz') {
-              return DataCell(
-                Material(
-                  type: MaterialType.transparency,
-                  child: Center(
-                    child: IconButton.filledTonal(
-                      tooltip: 'Rozlicz ceny auta ${truck.id}',
-                      icon: const Icon(Icons.calculate_outlined, size: 20),
-                      onPressed: () => _openCalculatePrice(truck),
-                    ),
-                  ),
-                ),
-              );
-            }
-
-            if (AppFormatters.goodsColumns.contains(columnName)) {
-              return DataCell(
-                truck.goods.isEmpty
-                    ? const SizedBox.shrink()
-                    : Column(
-                        children: truck.goods.asMap().entries.map((goodEntry) {
-                          final goodIndex = goodEntry.key;
-                          final good = goodEntry.value;
-                          final value = good.valueForColumn(columnName);
-                          final isCalculatedPrice =
-                              columnName == 'cena_pl' || columnName == 'cena_opakowanie';
-
-                          return Expanded(
-                            child: CustomCellWidget(
-                              data: value,
-                              columnName: columnName,
-                              rowId: truck.id,
-                              useProduceIcons: widget.useProduceIconsForGoods,
-                              onEdit: isCalculatedPrice
-                                  ? () => _openCalculatePrice(
-                                        truck,
-                                        highlightedGoodIndex: goodIndex,
-                                      )
-                                  : () => _editGoodCell(truck, good, columnName),
-                            ),
-                          );
-                        }).toList(),
+    return RepaintBoundary(
+      child: DataTable2(
+        minWidth: _minWidth,
+        isHorizontalScrollBarVisible: true,
+        isVerticalScrollBarVisible: true,
+        fixedTopRows: 1,
+        horizontalMargin: 8,
+        headingRowHeight: 48,
+        dataRowHeight: 84,
+        columnSpacing: 4,
+        dividerThickness: 0.6,
+        dataTextStyle: TextStyle(fontSize: 14, color: scheme.onSurface),
+        headingTextStyle: TextStyle(
+          fontSize: 13,
+          color: scheme.onPrimaryContainer,
+          fontWeight: FontWeight.w600,
+        ),
+        headingRowColor: WidgetStatePropertyAll(
+          scheme.primaryContainer.withValues(alpha: 0.7),
+        ),
+        columns: _columnsFor(widget.columnNames),
+        rows: List<DataRow2>.generate(
+          rows.length,
+          (index) {
+            final truck = rows[index];
+            return DataRow2(
+              color: index.isOdd ? oddRowColor : evenRowColor,
+              cells: [
+                for (final columnName in columnKeys)
+                  if (columnName == 'usun')
+                    DataCell(
+                      Material(
+                        type: MaterialType.transparency,
+                        child: Center(
+                          child: IconButton(
+                            tooltip: 'Usuń auto ${truck.id}',
+                            icon: Icon(Icons.delete_outline, color: scheme.error),
+                            onPressed: () => _confirmAndDeleteTruck(truck),
+                          ),
+                        ),
                       ),
-              );
-            }
-
-            return DataCell(
-              CustomCellWidget(
-                data: truck.valueForColumn(columnName),
-                columnName: columnName,
-                rowId: truck.id,
-                onEdit: () => _editTruckCell(truck, columnName),
-              ),
+                    )
+                  else if (columnName == 'edytuj_towary')
+                    DataCell(
+                      Material(
+                        type: MaterialType.transparency,
+                        child: Center(
+                          child: IconButton(
+                            tooltip: 'Edytuj towary (${truck.id})',
+                            icon: const Icon(Icons.edit_note),
+                            onPressed: () => _openEditGoods(truck),
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (columnName == 'rozlicz')
+                    DataCell(
+                      Material(
+                        type: MaterialType.transparency,
+                        child: Center(
+                          child: IconButton.filledTonal(
+                            tooltip: 'Rozlicz ceny auta ${truck.id}',
+                            icon: const Icon(Icons.calculate_outlined, size: 20),
+                            onPressed: () => _openCalculatePrice(truck),
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (AppFormatters.goodsColumns.contains(columnName))
+                    DataCell(
+                      truck.goods.isEmpty
+                          ? const SizedBox.shrink()
+                          : Column(
+                              children: [
+                                for (var goodIndex = 0;
+                                    goodIndex < truck.goods.length;
+                                    goodIndex++)
+                                  Expanded(
+                                    child: CustomCellWidget(
+                                      data: truck.goods[goodIndex]
+                                          .valueForColumn(columnName),
+                                      columnName: columnName,
+                                      rowId: truck.id,
+                                      useProduceIcons:
+                                          widget.useProduceIconsForGoods,
+                                      onEdit: (columnName == 'cena_pl' ||
+                                              columnName == 'cena_opakowanie')
+                                          ? () => _openCalculatePrice(
+                                                truck,
+                                                highlightedGoodIndex: goodIndex,
+                                              )
+                                          : () => _editGoodCell(
+                                                truck,
+                                                truck.goods[goodIndex],
+                                                columnName,
+                                              ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                    )
+                  else
+                    DataCell(
+                      CustomCellWidget(
+                        data: truck.valueForColumn(columnName),
+                        columnName: columnName,
+                        rowId: truck.id,
+                        onEdit: () => _editTruckCell(truck, columnName),
+                      ),
+                    ),
+              ],
             );
-          }).toList(),
-        );
-      }).toList(),
+          },
+          growable: false,
+        ),
+      ),
     );
   }
 

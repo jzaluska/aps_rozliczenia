@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../state/app_navigation.dart';
 import '../widgets/custom_data_table.dart';
 
 /// Purchase & landed-cost settlement table (`Zakup` tab).
@@ -31,6 +32,7 @@ class TruckPricesPage extends StatelessWidget {
       columnNames: _columnNames,
       showStatusFilters: false,
       useProduceIconsForGoods: true,
+      tabIndex: AppTabIndex.prices,
     );
   }
 }

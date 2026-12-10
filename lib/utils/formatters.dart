@@ -1,13 +1,23 @@
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
-/// Shared date and numeric formatting helpers used across tables and dialogs.
+import '../models/truck.dart';
+import 'price_calculator.dart';
+
+/// Shared date, currency, quantity, pluralization, and error formatting helpers
+/// used across tables, pages, and dialogs.
 class AppFormatters {
   static final DateFormat displayDate = DateFormat('dd-MM-yyyy');
   static final DateFormat sqlDate = DateFormat('yyyy-MM-dd');
 
   static const Set<String> dateColumns = {'data_zaladunku', 'data_rozladunku'};
-  static const Set<String> boolColumns = {'dok', 'sad', 'zc_299_291', 'czy_kg', 'czy_wnt'};
+  static const Set<String> boolColumns = {
+    'dok',
+    'sad',
+    'zc_299_291',
+    'czy_kg',
+    'czy_wnt',
+  };
   static const Set<String> goodsColumns = {
     'towar',
     'cena',
@@ -35,9 +45,171 @@ class AppFormatters {
     return displayDate.format(date.toLocal());
   }
 
+  static String formatDotDate(DateTime date) {
+    final local = date.toLocal();
+    final d = local.day.toString().padLeft(2, '0');
+    final m = local.month.toString().padLeft(2, '0');
+    return '$d.$m.${local.year}';
+  }
+
+  static String formatTimeHms(DateTime date) {
+    final local = date.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    final ss = local.second.toString().padLeft(2, '0');
+    return '$hh:$mm:$ss';
+  }
+
   static String? toSqlDate(DateTime? date) {
     if (date == null) return null;
     return sqlDate.format(date);
+  }
+
+  /// Formats an integer with Polish space thousands separators (e.g. `12 345`).
+  static String formatGroupedInt(int number) {
+    final sign = number < 0 ? '-' : '';
+    final digits = number.abs().toString();
+    final buffer = StringBuffer(sign);
+    for (var i = 0; i < digits.length; i++) {
+      if (i > 0 && (digits.length - i) % 3 == 0) {
+        buffer.write(' ');
+      }
+      buffer.write(digits[i]);
+    }
+    return buffer.toString();
+  }
+
+  /// Formats a decimal with Polish comma separator and space thousands grouping.
+  static String formatDecimal(double value, {int decimals = 2}) {
+    final absParts = value.abs().toStringAsFixed(decimals).split('.');
+    final whole = int.parse(absParts[0]);
+    final sign = value < 0 ? '-' : '';
+    return '$sign${formatGroupedInt(whole)},${absParts[1]}';
+  }
+
+  static String formatPln(double value) => '${formatDecimal(value)} zł';
+
+  static String formatSignedPln(double value) {
+    final prefix = value > 0 ? '+' : '';
+    return '$prefix${formatDecimal(value)} zł';
+  }
+
+  static String formatSignedPerUnit(double value, String unit) {
+    final prefix = value > 0 ? '+' : '';
+    return '$prefix${formatDecimal(value)} $unit';
+  }
+
+  static String formatSignedPercent(double value) {
+    final prefix = value > 0 ? '+' : '';
+    return '$prefix${formatDecimal(value, decimals: 1)}%';
+  }
+
+  static String formatKg(double kg) {
+    if (kg == kg.roundToDouble()) {
+      return '${formatGroupedInt(kg.round())} kg';
+    }
+    return '${formatDecimal(kg, decimals: 1)} kg';
+  }
+
+  static String formatQuantity(double value) {
+    if (value == value.roundToDouble()) {
+      return formatGroupedInt(value.round());
+    }
+    return formatDecimal(value, decimals: 1);
+  }
+
+  static String formatEurPrice(String raw) {
+    final cleaned = raw.trim();
+    if (cleaned.isEmpty) return '—';
+    final normalized = cleaned.replaceAll(',', '.');
+    final parsed = double.tryParse(normalized);
+    if (parsed == null) return '$cleaned €';
+    if (parsed <= 0) return '—';
+    return '${formatDecimal(parsed, decimals: 2)} €';
+  }
+
+  static String? formatTransportEur(String raw) {
+    final cleaned = raw.trim();
+    if (cleaned.isEmpty) return null;
+    final value = parseDecimalInput(cleaned);
+    if (value <= 0) return null;
+    if (value == value.roundToDouble()) {
+      return '${formatGroupedInt(value.round())} €';
+    }
+    return '${formatDecimal(value, decimals: 2)} €';
+  }
+
+  static String formatEurRate(String raw) {
+    final cleaned = raw.trim();
+    if (cleaned.isEmpty) return '—';
+    final parsed = parseDecimalInput(cleaned);
+    if (parsed <= 0) return '—';
+    final fixed4 = parsed.toStringAsFixed(4);
+    var trimmed = fixed4.replaceFirst(RegExp(r'0+$'), '');
+    if (trimmed.endsWith('.')) {
+      trimmed = '${trimmed}00';
+    } else if (trimmed.split('.').last.length < 2) {
+      trimmed = parsed.toStringAsFixed(2);
+    }
+    return '${trimmed.replaceAll('.', ',')} zł';
+  }
+
+  static String formatPalettes(String raw) {
+    final cleaned = raw.trim();
+    if (cleaned.isEmpty) return '—';
+    final parsed = parseDecimalInput(cleaned);
+    if (parsed <= 0) return cleaned;
+    if (parsed == parsed.roundToDouble()) {
+      return '${parsed.round()} pal.';
+    }
+    return '${parsed.toStringAsFixed(1).replaceAll('.', ',')} pal.';
+  }
+
+  static String formatGoodKg(GoodItem good) {
+    var value = parseDecimalInput(good.iloscKg);
+    // Fall back to legacy kg-per-package * package count if total kg wasn't saved yet.
+    if (value <= 0) {
+      final legacyKgPerOp = parseDecimalInput(good.iloscKgWOp);
+      final legacyOps = parseDecimalInput(good.iloscOpakowan);
+      if (legacyKgPerOp > 0 && legacyOps > 0) {
+        value = legacyKgPerOp * legacyOps;
+      }
+    }
+    if (value <= 0) return '—';
+    return formatKg(value);
+  }
+
+  /// Returns the Polish plural form for [count] (e.g. `1 auto`, `2 auta`, `5 aut`).
+  static String pluralizePl(
+    int count, {
+    required String one,
+    required String few,
+    required String many,
+  }) {
+    final absCount = count.abs();
+    if (absCount == 1) return one;
+    final mod100 = absCount % 100;
+    final mod10 = absCount % 10;
+    if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) {
+      return few;
+    }
+    return many;
+  }
+
+  /// Strips standard Dart exception class prefixes for clean Polish UI banners.
+  static String cleanErrorMessage(Object error) {
+    return error
+        .toString()
+        .replaceFirst('Bad state: ', '')
+        .replaceFirst('Invalid argument(s): ', '')
+        .replaceFirst('Unsupported operation: ', '');
+  }
+
+  /// Returns true when [truck] has goods and at least one good is missing a
+  /// saved selling price (`cenaSprzedazy`).
+  static bool isTruckUnsettled(Truck truck) {
+    if (truck.goods.isEmpty) return false;
+    return truck.goods.any((g) => g.cenaSprzedazy.trim().isEmpty);
   }
 }
 
@@ -53,7 +225,8 @@ class NumberInputFormatter extends TextInputFormatter {
     TextEditingValue newValue,
   ) {
     final normalized = newValue.text.replaceAll(',', '.');
-    final pattern = allowDecimal ? RegExp(r'^[0-9]*\.?[0-9]*$') : RegExp(r'^[0-9]*$');
+    final pattern =
+        allowDecimal ? RegExp(r'^[0-9]*\.?[0-9]*$') : RegExp(r'^[0-9]*$');
     if (pattern.hasMatch(normalized)) {
       return newValue.copyWith(text: normalized);
     }
@@ -63,7 +236,8 @@ class NumberInputFormatter extends TextInputFormatter {
 
 extension StringCapitalizeExtension on String {
   String capitalizeFirst() {
-    if (isEmpty) return this;
-    return '${this[0].toUpperCase()}${substring(1)}';
+    final trimmed = trim();
+    if (trimmed.isEmpty) return '';
+    return '${trimmed[0].toUpperCase()}${trimmed.substring(1)}';
   }
 }

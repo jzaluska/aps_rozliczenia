@@ -4,9 +4,12 @@ import '../dialogs/calculate_price.dart';
 import '../dialogs/show_truck.dart';
 import '../models/truck.dart';
 import '../services/image_clipboard_service.dart';
+import '../state/app_navigation.dart';
 import '../state/truck_repository.dart';
+import '../utils/formatters.dart';
 import '../utils/price_calculator.dart';
 import '../widgets/produce_icon.dart';
+import '../widgets/state_views.dart';
 
 /// Returns true when [date] falls on the same local calendar day as [reference].
 bool isSameCalendarDay(DateTime? date, DateTime reference) {
@@ -75,9 +78,20 @@ class ActivePricesPage extends StatefulWidget {
 
 class _ActivePricesPageState extends State<ActivePricesPage> {
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
   String _searchQuery = '';
   _PriceBoardFilter _filter = _PriceBoardFilter.all;
   String? _copyingTruckId;
+
+  List<Truck>? _cachedCountsTrucks;
+  int? _cachedCountsDayKey;
+  ({int total, int todayCount, int inTransitCount})? _cachedCounts;
+
+  List<Truck>? _cachedListTrucks;
+  int? _cachedListDayKey;
+  _PriceBoardFilter? _cachedListFilter;
+  String? _cachedListQuery;
+  List<Truck> _cachedVisibleTrucks = const [];
 
   @override
   void initState() {
@@ -85,10 +99,29 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
     if (widget.trucksOverride == null) {
       TruckRepository.instance.loadTrucks();
     }
+    AppNavigationController.instance.registerTabActions(
+      AppTabIndex.activePrices,
+      onFocusSearch: () {
+        if (!mounted) return;
+        _searchFocusNode.requestFocus();
+        _searchController.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: _searchController.text.length,
+        );
+      },
+      onRefresh: () {
+        if (mounted && widget.trucksOverride == null) {
+          TruckRepository.instance.refresh();
+        }
+      },
+    );
   }
 
   @override
   void dispose() {
+    AppNavigationController.instance
+        .unregisterTabActions(AppTabIndex.activePrices);
+    _searchFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -143,7 +176,50 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
     }
   }
 
+  int _dayKey(DateTime d) => d.year * 10000 + d.month * 100 + d.day;
+
+  ({int total, int todayCount, int inTransitCount}) _computeCounts(
+    List<Truck> sourceTrucks,
+    DateTime today,
+  ) {
+    final dayKey = _dayKey(today);
+    if (_cachedCounts != null &&
+        identical(_cachedCountsTrucks, sourceTrucks) &&
+        _cachedCountsDayKey == dayKey) {
+      return _cachedCounts!;
+    }
+
+    var total = 0;
+    var todayCount = 0;
+    var inTransitCount = 0;
+    for (final t in sourceTrucks) {
+      final isToday = isTruckFromToday(t, now: today);
+      final isEnRoute = isTruckInTransitForPrices(t, now: today);
+      if (!isToday && !isEnRoute) continue;
+      total++;
+      if (isToday) todayCount++;
+      if (isEnRoute) inTransitCount++;
+    }
+
+    _cachedCountsTrucks = sourceTrucks;
+    _cachedCountsDayKey = dayKey;
+    _cachedCounts = (
+      total: total,
+      todayCount: todayCount,
+      inTransitCount: inTransitCount,
+    );
+    return _cachedCounts!;
+  }
+
   List<Truck> _selectAndSortTrucks(List<Truck> allTrucks, DateTime today) {
+    final dayKey = _dayKey(today);
+    if (identical(_cachedListTrucks, allTrucks) &&
+        _cachedListDayKey == dayKey &&
+        _cachedListFilter == _filter &&
+        _cachedListQuery == _searchQuery) {
+      return _cachedVisibleTrucks;
+    }
+
     final q = _searchQuery.trim().toLowerCase();
 
     final eligible = allTrucks.where((truck) {
@@ -188,6 +264,11 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
       return a.id.compareTo(b.id);
     });
 
+    _cachedListTrucks = allTrucks;
+    _cachedListDayKey = dayKey;
+    _cachedListFilter = _filter;
+    _cachedListQuery = _searchQuery;
+    _cachedVisibleTrucks = eligible;
     return eligible;
   }
 
@@ -201,15 +282,10 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
       listenable: repo,
       builder: (context, _) {
         final sourceTrucks = widget.trucksOverride ?? repo.trucks;
-        final activeOrToday = sourceTrucks
-            .where((t) => isTruckActiveOrToday(t, now: today))
-            .toList();
-        final todayCount = activeOrToday
-            .where((t) => isTruckFromToday(t, now: today))
-            .length;
-        final inTransitCount = activeOrToday
-            .where((t) => isTruckInTransitForPrices(t, now: today))
-            .length;
+        final counts = _computeCounts(sourceTrucks, today);
+        final totalCount = counts.total;
+        final todayCount = counts.todayCount;
+        final inTransitCount = counts.inTransitCount;
         final visibleTrucks = _selectAndSortTrucks(sourceTrucks, today);
 
         return Column(
@@ -248,7 +324,7 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
                                   ?.copyWith(fontWeight: FontWeight.w800),
                             ),
                             Text(
-                              'Auta w drodze oraz z rozładunkiem w dniu ${_formatDotDate(today)}',
+                              'Auta w drodze oraz z rozładunkiem w dniu ${AppFormatters.formatDotDate(today)}',
                               style: Theme.of(context)
                                   .textTheme
                                   .bodyMedium
@@ -261,6 +337,7 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
                         width: 300,
                         child: TextField(
                           controller: _searchController,
+                          focusNode: _searchFocusNode,
                           decoration: InputDecoration(
                             isDense: true,
                             hintText: 'Szukaj auta, nr rej., dostawcy, towaru...',
@@ -281,7 +358,7 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
                       ),
                       const SizedBox(width: 10),
                       IconButton.filledTonal(
-                        tooltip: 'Odśwież',
+                        tooltip: 'Odśwież (F5)',
                         onPressed: widget.trucksOverride != null || repo.isLoading
                             ? null
                             : () => repo.refresh(),
@@ -302,7 +379,7 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       ChoiceChip(
-                        label: Text('Wszystkie (${activeOrToday.length})'),
+                        label: Text('Wszystkie ($totalCount)'),
                         selected: _filter == _PriceBoardFilter.all,
                         onSelected: (_) =>
                             setState(() => _filter = _PriceBoardFilter.all),
@@ -349,60 +426,23 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
     if (widget.trucksOverride == null &&
         repo.error != null &&
         repo.trucks.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.cloud_off, size: 48, color: scheme.error),
-              const SizedBox(height: 12),
-              Text(
-                repo.error!,
-                textAlign: TextAlign.center,
-                style: TextStyle(color: scheme.error),
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: () => repo.refresh(),
-                icon: const Icon(Icons.refresh),
-                label: const Text('Spróbuj ponownie'),
-              ),
-            ],
-          ),
-        ),
+      return DatabaseErrorView(
+        message: repo.error!,
+        onRetry: () => repo.refresh(),
       );
     }
 
     if (visibleTrucks.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.local_shipping_outlined,
-                size: 56,
-                color: scheme.onSurfaceVariant.withValues(alpha: 0.45),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                _searchQuery.isNotEmpty
-                    ? 'Brak aut pasujących do wyszukiwania'
-                    : 'Brak aut w drodze ani z dzisiejszego dnia',
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
-                    ),
-              ),
-            ],
-          ),
-        ),
+      return EmptyStateView(
+        icon: Icons.local_shipping_outlined,
+        title: _searchQuery.isNotEmpty
+            ? 'Brak aut pasujących do wyszukiwania'
+            : 'Brak aut w drodze ani z dzisiejszego dnia',
       );
     }
 
     return ListView.separated(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(800),
       padding: const EdgeInsets.fromLTRB(24, 18, 24, 28),
       itemCount: visibleTrucks.length,
       separatorBuilder: (_, _) => const SizedBox(height: 18),
@@ -454,8 +494,9 @@ class _TruckPriceShowcaseCard extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final isTodayUnloading = isSameCalendarDay(truck.dataRozladunku, today);
-    final kursLabel = _formatEurRate(truck.kursEur);
-    final transportLabel = _formatTransportEur(truck.stawkaZaFrachtEuro);
+    final kursLabel = AppFormatters.formatEurRate(truck.kursEur);
+    final transportLabel =
+        AppFormatters.formatTransportEur(truck.stawkaZaFrachtEuro);
     final plate = truck.nrRejAuta.trim();
     final supplier =
         truck.dostawca.trim().isNotEmpty ? truck.dostawca.trim() : 'Brak dostawcy';
@@ -678,7 +719,7 @@ class _TruckPriceShowcaseCard extends StatelessWidget {
         ),
         if (truck.dataRozladunku != null) ...[
           const SizedBox(height: 12),
-          _UnloadingScheduleBanner(
+          UnloadingScheduleBanner(
             date: truck.dataRozladunku!,
             isToday: isTodayUnloading,
             expanded: true,
@@ -711,7 +752,7 @@ class _TruckPriceShowcaseCard extends StatelessWidget {
     required bool isTodayUnloading,
   }) {
     final scheduleBanner = truck.dataRozladunku != null
-        ? _UnloadingScheduleBanner(
+        ? UnloadingScheduleBanner(
             date: truck.dataRozladunku!,
             isToday: isTodayUnloading,
             expanded: false,
@@ -845,12 +886,11 @@ class _GoodPriceShowcaseRow extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final produceTypes = resolveProduceTypes(good.towar);
-    final title = _capitalizeFirst(
-      good.towar.trim().isNotEmpty ? good.towar.trim() : 'Towar',
-    );
-    final eurPrice = _formatEurPrice(good.cena);
-    final palettes = _formatPalettes(good.iloscPalet);
-    final kg = _formatGoodKg(good);
+    final title = (good.towar.trim().isNotEmpty ? good.towar.trim() : 'Towar')
+        .capitalizeFirst();
+    final eurPrice = AppFormatters.formatEurPrice(good.cena);
+    final palettes = AppFormatters.formatPalettes(good.iloscPalet);
+    final kg = AppFormatters.formatGoodKg(good);
     final pricePerKg = _formatPlnPrice(good.cenaPl);
     final pricePerOp = _formatPlnPrice(good.cenaOpakowanie);
 
@@ -1493,8 +1533,9 @@ class _MetricChip extends StatelessWidget {
 
 /// Unified unloading date + Polish weekday strip using harmonized shades of the
 /// same color family so both pieces visually belong together.
-class _UnloadingScheduleBanner extends StatelessWidget {
-  const _UnloadingScheduleBanner({
+class UnloadingScheduleBanner extends StatelessWidget {
+  const UnloadingScheduleBanner({
+    super.key,
     required this.date,
     required this.isToday,
     required this.expanded,
@@ -1528,7 +1569,7 @@ class _UnloadingScheduleBanner extends StatelessWidget {
       weekdayBg = scheme.primaryContainer.withValues(alpha: isToday ? 1.0 : 0.8);
     }
 
-    final dateText = _formatDotDate(date);
+    final dateText = AppFormatters.formatDotDate(date);
     final fontSize = expanded ? 16.0 : 13.5;
 
     final datePart = Row(
@@ -1630,105 +1671,5 @@ String? _formatPlnPrice(String raw) {
   if (cleaned.isEmpty) return null;
   final value = parseDecimalInput(cleaned);
   if (value <= 0) return null;
-  return '${_formatGroupedDecimal(value, decimals: 2)} zł';
-}
-
-String _formatEurPrice(String raw) {
-  final cleaned = raw.trim();
-  if (cleaned.isEmpty) return '—';
-  final normalized = cleaned.replaceAll(',', '.');
-  final parsed = double.tryParse(normalized);
-  if (parsed == null) {
-    return '$cleaned €';
-  }
-  if (parsed <= 0) return '—';
-  return '${_formatGroupedDecimal(parsed, decimals: 2)} €';
-}
-
-String? _formatTransportEur(String raw) {
-  final cleaned = raw.trim();
-  if (cleaned.isEmpty) return null;
-  final value = parseDecimalInput(cleaned);
-  if (value <= 0) return null;
-  if (value == value.roundToDouble()) {
-    return '${_formatGroupedInt(value.round())} €';
-  }
-  return '${_formatGroupedDecimal(value, decimals: 2)} €';
-}
-
-String _formatEurRate(String raw) {
-  final cleaned = raw.trim();
-  if (cleaned.isEmpty) return '—';
-  final parsed = parseDecimalInput(cleaned);
-  if (parsed <= 0) return '—';
-  final fixed4 = parsed.toStringAsFixed(4);
-  var trimmed = fixed4.replaceFirst(RegExp(r'0+$'), '');
-  if (trimmed.endsWith('.')) {
-    trimmed = '${trimmed}00';
-  } else {
-    final fracLen = trimmed.split('.').last.length;
-    if (fracLen < 2) {
-      trimmed = parsed.toStringAsFixed(2);
-    }
-  }
-  return '${trimmed.replaceAll('.', ',')} zł';
-}
-
-String _formatPalettes(String raw) {
-  final cleaned = raw.trim();
-  if (cleaned.isEmpty) return '—';
-  final parsed = parseDecimalInput(cleaned);
-  if (parsed <= 0) return cleaned;
-  if (parsed == parsed.roundToDouble()) {
-    return '${parsed.round()} pal.';
-  }
-  return '${parsed.toStringAsFixed(1).replaceAll('.', ',')} pal.';
-}
-
-String _formatGoodKg(GoodItem good) {
-  var value = parseDecimalInput(good.iloscKg);
-  // Fall back to legacy kg-per-package * package count if total kg wasn't saved yet.
-  if (value <= 0) {
-    final legacyKgPerOp = parseDecimalInput(good.iloscKgWOp);
-    final legacyOps = parseDecimalInput(good.iloscOpakowan);
-    if (legacyKgPerOp > 0 && legacyOps > 0) {
-      value = legacyKgPerOp * legacyOps;
-    }
-  }
-  if (value <= 0) return '—';
-  if (value == value.roundToDouble()) {
-    return '${_formatGroupedInt(value.round())} kg';
-  }
-  return '${_formatGroupedDecimal(value, decimals: 1)} kg';
-}
-
-String _formatGroupedInt(int number) {
-  final digits = number.toString();
-  final buffer = StringBuffer();
-  for (var i = 0; i < digits.length; i++) {
-    if (i > 0 && (digits.length - i) % 3 == 0) {
-      buffer.write(' ');
-    }
-    buffer.write(digits[i]);
-  }
-  return buffer.toString();
-}
-
-String _formatGroupedDecimal(double value, {required int decimals}) {
-  final parts = value.toStringAsFixed(decimals).split('.');
-  final whole = int.parse(parts[0]);
-  return '${_formatGroupedInt(whole)},${parts[1]}';
-}
-
-String _formatDotDate(DateTime date) {
-  final local = date.toLocal();
-  final d = local.day.toString().padLeft(2, '0');
-  final m = local.month.toString().padLeft(2, '0');
-  return '$d.$m.${local.year}';
-}
-
-String _capitalizeFirst(String input) {
-  final trimmed = input.trim();
-  if (trimmed.isEmpty) return '';
-  return trimmed[0].toUpperCase() + trimmed.substring(1);
+  return AppFormatters.formatPln(value);
 }

@@ -41,5 +41,12 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
-
+# Local secrets (credentials are stored in %APPDATA%\aps_rozliczenia via DPAPI)
 .env
+.env.*
+
+# Release & packaging build artifacts
+/dist/
+/installer/output/
+*.nupkg
+

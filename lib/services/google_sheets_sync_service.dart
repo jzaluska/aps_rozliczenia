@@ -673,6 +673,8 @@ class GoogleSheetsSyncService {
             iloscKg: prev.iloscKg,
             cenaOpakowanie: prev.cenaOpakowanie,
             cenaPl: prev.cenaPl,
+            cenaSprzedazy: prev.cenaSprzedazy,
+            cenaSprzedazyJednostka: prev.cenaSprzedazyJednostka,
           );
           break;
         }
@@ -700,6 +702,8 @@ class GoogleSheetsSyncService {
           iloscKg: prev.iloscKg,
           cenaOpakowanie: prev.cenaOpakowanie,
           cenaPl: prev.cenaPl,
+          cenaSprzedazy: prev.cenaSprzedazy,
+          cenaSprzedazyJednostka: prev.cenaSprzedazyJednostka,
         );
       }
     } else {
@@ -714,6 +718,7 @@ class GoogleSheetsSyncService {
       kosztAgencji: local.kosztAgencji,
       kursEur: local.kursEur,
       iloscKgAuto: local.iloscKgAuto,
+      nrPz: local.nrPz,
       goods: matchedGoods.whereType<GoodItem>().toList(),
     );
   }

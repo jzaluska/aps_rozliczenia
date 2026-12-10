@@ -29,6 +29,8 @@ class GoodItem {
     this.iloscKg = '',
     this.cenaOpakowanie = '',
     this.cenaPl = '',
+    this.cenaSprzedazy = '',
+    this.cenaSprzedazyJednostka = 'kg',
   });
 
   final int? id;
@@ -41,8 +43,11 @@ class GoodItem {
   final String iloscKg;
   final String cenaOpakowanie;
   final String cenaPl;
+  final String cenaSprzedazy;
+  final String cenaSprzedazyJednostka;
 
   factory GoodItem.fromRow(Map<String, dynamic> row, String truckId) {
+    final rawUnit = row['cena_sprzedazy_jednostka']?.toString().trim() ?? '';
     return GoodItem(
       id: parseNullableInt(row['good_id'] ?? row['id']),
       truckId: truckId,
@@ -54,6 +59,8 @@ class GoodItem {
       iloscKg: row['ilosc_kg']?.toString() ?? '',
       cenaOpakowanie: row['cena_opakowanie']?.toString() ?? '',
       cenaPl: row['cena_pl']?.toString() ?? '',
+      cenaSprzedazy: row['cena_sprzedazy']?.toString() ?? '',
+      cenaSprzedazyJednostka: rawUnit == 'op' ? 'op' : 'kg',
     );
   }
 
@@ -68,6 +75,8 @@ class GoodItem {
       'ilosc_kg' => iloscKg,
       'cena_opakowanie' => cenaOpakowanie,
       'cena_pl' => cenaPl,
+      'cena_sprzedazy' => cenaSprzedazy,
+      'cena_sprzedazy_jednostka' => cenaSprzedazyJednostka,
       _ => '',
     };
   }
@@ -83,6 +92,8 @@ class GoodItem {
     String? iloscKg,
     String? cenaOpakowanie,
     String? cenaPl,
+    String? cenaSprzedazy,
+    String? cenaSprzedazyJednostka,
   }) {
     return GoodItem(
       id: id ?? this.id,
@@ -95,7 +106,29 @@ class GoodItem {
       iloscKg: iloscKg ?? this.iloscKg,
       cenaOpakowanie: cenaOpakowanie ?? this.cenaOpakowanie,
       cenaPl: cenaPl ?? this.cenaPl,
+      cenaSprzedazy: cenaSprzedazy ?? this.cenaSprzedazy,
+      cenaSprzedazyJednostka:
+          cenaSprzedazyJednostka ?? this.cenaSprzedazyJednostka,
     );
+  }
+
+  /// Returns a copy with [columnName] updated to [value] for optimistic UI updates.
+  GoodItem withColumnValue(String columnName, dynamic value) {
+    final str = value == null ? '' : value.toString().trim();
+    return switch (columnName) {
+      'towar' => copyWith(towar: str),
+      'cena' => copyWith(cena: str),
+      'ilosc_palet' => copyWith(iloscPalet: str),
+      'ilosc_kg_w_op' => copyWith(iloscKgWOp: str),
+      'ilosc_opakowan' => copyWith(iloscOpakowan: str),
+      'ilosc_kg' => copyWith(iloscKg: str),
+      'cena_opakowanie' => copyWith(cenaOpakowanie: str),
+      'cena_pl' => copyWith(cenaPl: str),
+      'cena_sprzedazy' => copyWith(cenaSprzedazy: str),
+      'cena_sprzedazy_jednostka' =>
+        copyWith(cenaSprzedazyJednostka: str == 'op' ? 'op' : 'kg'),
+      _ => this,
+    };
   }
 }
 
@@ -121,6 +154,7 @@ class Truck {
     this.fvOdAgencji = '',
     this.iloscKgAuto = '',
     this.kursEur = '',
+    this.nrPz = '',
     this.goods = const [],
   });
 
@@ -143,6 +177,7 @@ class Truck {
   final String fvOdAgencji;
   final String iloscKgAuto;
   final String kursEur;
+  final String nrPz;
   final List<GoodItem> goods;
 
   bool get isInTransit => !sad || !zc299291;
@@ -185,6 +220,7 @@ class Truck {
       fvOdAgencji: row['fv_od_agencji']?.toString() ?? '',
       iloscKgAuto: row['ilosc_kg_auto']?.toString() ?? '',
       kursEur: row['kurs_eur']?.toString() ?? '',
+      nrPz: row['nr_pz']?.toString() ?? '',
       goods: goods,
     );
   }
@@ -213,6 +249,7 @@ class Truck {
       'fv_od_agencji' => fvOdAgencji,
       'ilosc_kg_auto' => iloscKgAuto,
       'kurs_eur' => kursEur,
+      'nr_pz' => nrPz,
       _ => '',
     };
   }
@@ -239,6 +276,7 @@ class Truck {
     String? fvOdAgencji,
     String? iloscKgAuto,
     String? kursEur,
+    String? nrPz,
     List<GoodItem>? goods,
   }) {
     return Truck(
@@ -261,9 +299,108 @@ class Truck {
       fvOdAgencji: fvOdAgencji ?? this.fvOdAgencji,
       iloscKgAuto: iloscKgAuto ?? this.iloscKgAuto,
       kursEur: kursEur ?? this.kursEur,
+      nrPz: nrPz ?? this.nrPz,
       goods: goods ?? this.goods,
     );
   }
+
+  /// Returns a copy with [columnName] updated to [value] for optimistic UI updates.
+  Truck withColumnValue(String columnName, dynamic value) {
+    final str = value == null ? '' : value.toString().trim();
+    return switch (columnName) {
+      'data_zaladunku' => () {
+          final parsed = parseNullableDate(value);
+          return parsed == null
+              ? copyWith(clearDataZaladunku: true)
+              : copyWith(dataZaladunku: parsed);
+        }(),
+      'data_rozladunku' => () {
+          final parsed = parseNullableDate(value);
+          return parsed == null
+              ? copyWith(clearDataRozladunku: true)
+              : copyWith(dataRozladunku: parsed);
+        }(),
+      'dok' => copyWith(dok: parseBool(value)),
+      'sad' => copyWith(sad: parseBool(value)),
+      'zc_299_291' => copyWith(zc299291: parseBool(value)),
+      'czy_kg' => copyWith(czyKg: parseBool(value)),
+      'czy_wnt' => copyWith(czyWnt: parseBool(value)),
+      'dostawca' => copyWith(dostawca: str),
+      'stawka_za_fracht_euro' => copyWith(stawkaZaFrachtEuro: str),
+      'koszt_agencji' => copyWith(kosztAgencji: str),
+      'nr_rej_auta' => copyWith(nrRejAuta: str),
+      'uwagi' => copyWith(uwagi: str),
+      'firma_transportowa' => copyWith(firmaTransportowa: str),
+      'fv_za_transport' => copyWith(fvZaTransport: str),
+      'agencja_celna' => copyWith(agencjaCelna: str),
+      'fv_od_agencji' => copyWith(fvOdAgencji: str),
+      'ilosc_kg_auto' => copyWith(iloscKgAuto: str),
+      'kurs_eur' => copyWith(kursEur: str),
+      'nr_pz' => copyWith(nrPz: str),
+      _ => this,
+    };
+  }
+}
+
+/// Deep content comparison for two [GoodItem] records.
+bool goodItemDataEquals(GoodItem a, GoodItem b) {
+  if (identical(a, b)) return true;
+  return a.id == b.id &&
+      a.truckId == b.truckId &&
+      a.towar == b.towar &&
+      a.cena == b.cena &&
+      a.iloscPalet == b.iloscPalet &&
+      a.iloscKgWOp == b.iloscKgWOp &&
+      a.iloscOpakowan == b.iloscOpakowan &&
+      a.iloscKg == b.iloscKg &&
+      a.cenaOpakowanie == b.cenaOpakowanie &&
+      a.cenaPl == b.cenaPl &&
+      a.cenaSprzedazy == b.cenaSprzedazy &&
+      a.cenaSprzedazyJednostka == b.cenaSprzedazyJednostka;
+}
+
+/// Deep content comparison for two [Truck] records including their ordered goods.
+bool truckDataEquals(Truck a, Truck b) {
+  if (identical(a, b)) return true;
+  if (a.id != b.id ||
+      a.dataZaladunku != b.dataZaladunku ||
+      a.dataRozladunku != b.dataRozladunku ||
+      a.dok != b.dok ||
+      a.sad != b.sad ||
+      a.zc299291 != b.zc299291 ||
+      a.czyKg != b.czyKg ||
+      a.czyWnt != b.czyWnt ||
+      a.dostawca != b.dostawca ||
+      a.stawkaZaFrachtEuro != b.stawkaZaFrachtEuro ||
+      a.kosztAgencji != b.kosztAgencji ||
+      a.nrRejAuta != b.nrRejAuta ||
+      a.uwagi != b.uwagi ||
+      a.firmaTransportowa != b.firmaTransportowa ||
+      a.fvZaTransport != b.fvZaTransport ||
+      a.agencjaCelna != b.agencjaCelna ||
+      a.fvOdAgencji != b.fvOdAgencji ||
+      a.iloscKgAuto != b.iloscKgAuto ||
+      a.kursEur != b.kursEur ||
+      a.nrPz != b.nrPz ||
+      a.goods.length != b.goods.length) {
+    return false;
+  }
+  for (var i = 0; i < a.goods.length; i++) {
+    if (!goodItemDataEquals(a.goods[i], b.goods[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Deep content comparison for two ordered [Truck] lists.
+bool trucksDataEquals(List<Truck> a, List<Truck> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (!truckDataEquals(a[i], b[i])) return false;
+  }
+  return true;
 }
 
 /// Converts MySQL boolean representations (`1`, `true`, `'1'`) safely.

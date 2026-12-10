@@ -262,6 +262,8 @@ void main() {
               iloscKg: '11775',
               cenaOpakowanie: '70.65',
               cenaPl: '4.71',
+              cenaSprzedazy: '6.20',
+              cenaSprzedazyJednostka: 'kg',
             ),
             GoodItem(
               id: 11,
@@ -274,6 +276,8 @@ void main() {
               iloscKg: '8442',
               cenaOpakowanie: '74.62',
               cenaPl: '5.33',
+              cenaSprzedazy: '88.50',
+              cenaSprzedazyJednostka: 'op',
             ),
           ],
         ),
@@ -336,10 +340,14 @@ void main() {
       expect(resolved.goods[0].iloscKg, '11775');
       expect(resolved.goods[0].cenaOpakowanie, '70.65');
       expect(resolved.goods[0].iloscOpakowan, '785');
+      expect(resolved.goods[0].cenaSprzedazy, '6.20');
+      expect(resolved.goods[0].cenaSprzedazyJednostka, 'kg');
       expect(resolved.goods[1].id, 11);
       expect(resolved.goods[1].cenaPl, '5.33');
       expect(resolved.goods[1].iloscKg, '8442');
       expect(resolved.goods[1].cenaOpakowanie, '74.62');
+      expect(resolved.goods[1].cenaSprzedazy, '88.50');
+      expect(resolved.goods[1].cenaSprzedazyJednostka, 'op');
     });
 
     test('export plan marks identical numeric values as unchanged', () {
@@ -409,6 +417,8 @@ void main() {
               towar: 'Grejpfrut',
               cena: '0.75',
               cenaPl: '4.71',
+              cenaSprzedazy: '88.50',
+              cenaSprzedazyJednostka: 'op',
             ),
           ],
         ),
@@ -425,6 +435,8 @@ void main() {
       expect(restored.first.id, 'A-57');
       expect(restored.first.kursEur, '4.35');
       expect(restored.first.goods.single.cenaPl, '4.71');
+      expect(restored.first.goods.single.cenaSprzedazy, '88.50');
+      expect(restored.first.goods.single.cenaSprzedazyJednostka, 'op');
     });
   });
 

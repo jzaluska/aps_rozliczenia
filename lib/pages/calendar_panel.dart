@@ -38,7 +38,7 @@ class CalendarPanel extends StatelessWidget {
               ListenableBuilder(
                 listenable: repo,
                 builder: (context, _) => IconButton.filledTonal(
-                  tooltip: 'Odśwież',
+                  tooltip: 'Odśwież (F5)',
                   onPressed: repo.isLoading ? null : () => repo.refresh(),
                   icon: repo.isLoading
                       ? const SizedBox(

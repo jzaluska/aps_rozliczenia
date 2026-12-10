@@ -3,11 +3,13 @@ import 'package:material_ui/material_ui.dart';
 import '../dialogs/add_truck.dart';
 import '../dialogs/show_truck.dart';
 import '../models/truck.dart';
+import '../state/app_navigation.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
 import '../widgets/calendar_widget.dart';
 import '../widgets/expressive.dart';
 import '../widgets/produce_icon.dart';
+import '../widgets/state_views.dart';
 
 /// Clickable summary card on the dashboard that displays a count and optionally
 /// filters the shipment list on the left.
@@ -147,17 +149,43 @@ class PanelWidget extends StatefulWidget {
 
 class _PanelWidgetState extends State<PanelWidget> {
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
   String _searchQuery = '';
   _DashboardFilter _filter = _DashboardFilter.all;
+
+  List<Truck>? _cachedKpiTrucks;
+  ({int autaWDrodze, int brakDokumentow, int brakFvZaTransport, int gotoweWDrodze})?
+      _cachedKpis;
+
+  List<Truck>? _cachedFilterTrucks;
+  _DashboardFilter? _cachedFilter;
+  String? _cachedQuery;
+  List<Truck> _cachedVisibleTrucks = const [];
 
   @override
   void initState() {
     super.initState();
     TruckRepository.instance.loadTrucks();
+    AppNavigationController.instance.registerTabActions(
+      AppTabIndex.panel,
+      onFocusSearch: () {
+        if (!mounted) return;
+        _searchFocusNode.requestFocus();
+        _searchController.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: _searchController.text.length,
+        );
+      },
+      onRefresh: () {
+        if (mounted) TruckRepository.instance.refresh();
+      },
+    );
   }
 
   @override
   void dispose() {
+    AppNavigationController.instance.unregisterTabActions(AppTabIndex.panel);
+    _searchFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -168,9 +196,51 @@ class _PanelWidgetState extends State<PanelWidget> {
     });
   }
 
+  ({int autaWDrodze, int brakDokumentow, int brakFvZaTransport, int gotoweWDrodze})
+      _computeKpis(List<Truck> trucks) {
+    if (_cachedKpis != null && identical(_cachedKpiTrucks, trucks)) {
+      return _cachedKpis!;
+    }
+    int autaWDrodze = 0;
+    int brakDokumentow = 0;
+    int brakFvZaTransport = 0;
+    int gotoweWDrodze = 0;
+
+    for (final t in trucks) {
+      switch (t.status) {
+        case TruckStatus.missingDocs:
+          autaWDrodze++;
+          brakDokumentow++;
+        case TruckStatus.missingTransportInvoice:
+          autaWDrodze++;
+          brakFvZaTransport++;
+        case TruckStatus.readyInTransit:
+          autaWDrodze++;
+          gotoweWDrodze++;
+        case TruckStatus.completed:
+          break;
+      }
+    }
+
+    _cachedKpiTrucks = trucks;
+    _cachedKpis = (
+      autaWDrodze: autaWDrodze,
+      brakDokumentow: brakDokumentow,
+      brakFvZaTransport: brakFvZaTransport,
+      gotoweWDrodze: gotoweWDrodze,
+    );
+    return _cachedKpis!;
+  }
+
   List<Truck> _applyFilters(List<Truck> trucks) {
+    if (identical(_cachedFilterTrucks, trucks) &&
+        _cachedFilter == _filter &&
+        _cachedQuery == _searchQuery) {
+      return _cachedVisibleTrucks;
+    }
+
     final q = _searchQuery.trim().toLowerCase();
-    return trucks.where((t) {
+    final filtered = trucks.where((t) {
       final matchesStatus = switch (_filter) {
         _DashboardFilter.all => true,
         _DashboardFilter.inTransit => t.isInTransit,
@@ -187,6 +257,12 @@ class _PanelWidgetState extends State<PanelWidget> {
           t.dostawca.toLowerCase().contains(q) ||
           t.goodsSummary.toLowerCase().contains(q);
     }).toList();
+
+    _cachedFilterTrucks = trucks;
+    _cachedFilter = _filter;
+    _cachedQuery = _searchQuery;
+    _cachedVisibleTrucks = filtered;
+    return filtered;
   }
 
   @override
@@ -198,26 +274,11 @@ class _PanelWidgetState extends State<PanelWidget> {
       listenable: repo,
       builder: (context, _) {
         final trucks = repo.trucks;
-        int autaWDrodze = 0;
-        int brakDokumentow = 0;
-        int brakFvZaTransport = 0;
-        int gotoweWDrodze = 0;
-
-        for (final t in trucks) {
-          switch (t.status) {
-            case TruckStatus.missingDocs:
-              autaWDrodze++;
-              brakDokumentow++;
-            case TruckStatus.missingTransportInvoice:
-              autaWDrodze++;
-              brakFvZaTransport++;
-            case TruckStatus.readyInTransit:
-              autaWDrodze++;
-              gotoweWDrodze++;
-            case TruckStatus.completed:
-              break;
-          }
-        }
+        final kpis = _computeKpis(trucks);
+        final autaWDrodze = kpis.autaWDrodze;
+        final brakDokumentow = kpis.brakDokumentow;
+        final brakFvZaTransport = kpis.brakFvZaTransport;
+        final gotoweWDrodze = kpis.gotoweWDrodze;
 
         final visibleTrucks = _applyFilters(trucks);
 
@@ -235,6 +296,7 @@ class _PanelWidgetState extends State<PanelWidget> {
                         Expanded(
                           child: TextField(
                             controller: _searchController,
+                            focusNode: _searchFocusNode,
                             decoration: InputDecoration(
                               isDense: true,
                               hintText: 'Szukaj auta, nr rej., dostawcy lub towaru...',
@@ -255,7 +317,7 @@ class _PanelWidgetState extends State<PanelWidget> {
                         ),
                         const SizedBox(width: 8),
                         IconButton.filledTonal(
-                          tooltip: 'Odśwież',
+                          tooltip: 'Odśwież (F5)',
                           onPressed: repo.isLoading ? null : () => repo.refresh(),
                           icon: repo.isLoading
                               ? const SizedBox(
@@ -392,51 +454,20 @@ class _PanelWidgetState extends State<PanelWidget> {
     }
 
     if (repo.error != null && repo.trucks.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.cloud_off_outlined, size: 44, color: scheme.error),
-              const SizedBox(height: 10),
-              Text(
-                'Błąd połączenia z bazą danych',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 6),
-              SelectableText(
-                repo.error!,
-                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: () => repo.refresh(),
-                icon: const Icon(Icons.refresh),
-                label: const Text('Spróbuj ponownie'),
-              ),
-            ],
-          ),
-        ),
+      return DatabaseErrorView(
+        message: repo.error!,
+        selectableMessage: true,
+        onRetry: () => repo.refresh(),
       );
     }
 
     if (visibleTrucks.isEmpty) {
       final hasFilter = _searchQuery.isNotEmpty || _filter != _DashboardFilter.all;
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.inbox_outlined, size: 42, color: scheme.onSurfaceVariant),
-            const SizedBox(height: 8),
-            Text(
-              'Brak aut do wyświetlenia',
-              style: TextStyle(color: scheme.onSurfaceVariant),
-            ),
-            if (hasFilter) ...[
-              const SizedBox(height: 10),
-              FilledButton.tonalIcon(
+      return EmptyStateView(
+        icon: Icons.inbox_outlined,
+        title: 'Brak aut do wyświetlenia',
+        action: hasFilter
+            ? FilledButton.tonalIcon(
                 onPressed: () {
                   _searchController.clear();
                   setState(() {
@@ -446,14 +477,13 @@ class _PanelWidgetState extends State<PanelWidget> {
                 },
                 icon: const Icon(Icons.filter_alt_off_outlined),
                 label: const Text('Pokaż wszystkie'),
-              ),
-            ],
-          ],
-        ),
+              )
+            : null,
       );
     }
 
     return ListView.separated(
+      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
       itemCount: visibleTrucks.length,
       separatorBuilder: (_, _) => const SizedBox(height: 4),
       itemBuilder: (context, index) {

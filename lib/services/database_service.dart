@@ -1,9 +1,9 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:mysql1/mysql1.dart';
 
 import '../models/truck.dart';
 import '../utils/formatters.dart';
+import 'database_config_store.dart';
 
 /// Per-good payload saved atomically during whole-truck price settlement.
 class GoodPriceUpdate {
@@ -54,6 +54,7 @@ class DatabaseService {
     'czy_wnt',
     'ilosc_kg_auto',
     'kurs_eur',
+    'nr_pz',
   };
 
   static const Set<String> _allowedGoodColumns = {
@@ -65,6 +66,8 @@ class DatabaseService {
     'ilosc_kg',
     'cena_opakowanie',
     'cena_pl',
+    'cena_sprzedazy',
+    'cena_sprzedazy_jednostka',
   };
 
   static const Set<String> _numericColumns = {
@@ -79,9 +82,15 @@ class DatabaseService {
     'ilosc_kg',
     'cena_opakowanie',
     'cena_pl',
+    'cena_sprzedazy',
   };
 
-  ConnectionSettings _buildSettings() {
+  /// Resets the per-session schema check flag after switching database servers.
+  void resetSchemaCheck() {
+    _pricingSchemaEnsured = false;
+  }
+
+  ConnectionSettings _buildSettings({DatabaseConfig? overrideConfig}) {
     if (kIsWeb) {
       throw UnsupportedError(
         'Wersja przeglądarkowa (Web) nie obsługuje bezpośredniego połączenia TCP z MySQL. '
@@ -89,35 +98,41 @@ class DatabaseService {
       );
     }
 
-    if (!dotenv.isInitialized) {
+    final config = overrideConfig ?? DatabaseConfigStore.instance.current;
+    if (!config.isConfigured) {
       throw StateError(
-        'Plik .env nie został załadowany (sprawdź czy .env istnieje w katalogu projektu).',
+        'Brak konfiguracji połączenia z bazą MySQL. '
+        'Otwórz Ustawienia, aby wprowadzić dane serwera bazy danych.',
       );
     }
 
-    final host = dotenv.env['DB_HOST'];
-    final port = int.tryParse(dotenv.env['DB_PORT'] ?? '');
-    final user = dotenv.env['DB_USER'];
-    final password = dotenv.env['DB_PASSWORD'];
-    final db = dotenv.env['DB_NAME'];
-
-    if (host == null || port == null || user == null || password == null || db == null) {
-      throw StateError('Brak pełnej konfiguracji bazy danych w pliku .env.');
-    }
-
     return ConnectionSettings(
-      host: host,
-      port: port,
-      user: user,
-      password: password,
-      db: db,
+      host: config.host.trim(),
+      port: config.port,
+      user: config.user.trim(),
+      password: config.password.isEmpty ? null : config.password,
+      db: config.database.trim(),
       characterSet: CharacterSet.UTF8MB4,
       timeout: const Duration(seconds: 10),
     );
   }
 
+  /// Tests connectivity against [config] with a lightweight `SELECT 1` probe.
+  Future<void> testConnection(DatabaseConfig config) async {
+    final settings = _buildSettings(overrideConfig: config);
+    final conn = await MySqlConnection.connect(settings);
+    try {
+      await conn.query('SELECT 1');
+    } finally {
+      await conn.close();
+    }
+  }
+
   /// Opens a connection for [action] and always closes it afterward, even on error.
   Future<T> _withConnection<T>(Future<T> Function(MySqlConnection conn) action) async {
+    if (!DatabaseConfigStore.instance.isLoaded) {
+      await DatabaseConfigStore.instance.load();
+    }
     final conn = await MySqlConnection.connect(_buildSettings());
     try {
       return await action(conn);
@@ -132,9 +147,16 @@ class DatabaseService {
     if (_pricingSchemaEnsured) return;
 
     final truckColsResult = await conn.query('SHOW COLUMNS FROM trucks');
-    final truckCols = truckColsResult
-        .map((r) => r.toColumnMap()['Field']?.toString().toLowerCase() ?? '')
-        .toSet();
+    final truckColTypes = <String, String>{};
+    for (final r in truckColsResult) {
+      final map = r.toColumnMap();
+      final field = map['Field']?.toString().toLowerCase() ?? '';
+      final type = map['Type']?.toString().toLowerCase() ?? '';
+      if (field.isNotEmpty) {
+        truckColTypes[field] = type;
+      }
+    }
+    final truckCols = truckColTypes.keys.toSet();
 
     if (!truckCols.contains('koszt_agencji')) {
       await conn.query(
@@ -145,6 +167,20 @@ class DatabaseService {
       await conn.query(
         'ALTER TABLE trucks ADD COLUMN czy_wnt TINYINT(1) NOT NULL DEFAULT 0',
       );
+    }
+    if (!truckCols.contains('nr_pz')) {
+      await conn.query(
+        'ALTER TABLE trucks ADD COLUMN nr_pz VARCHAR(255) NULL',
+      );
+    } else {
+      final nrPzType = truckColTypes['nr_pz'] ?? '';
+      final match = RegExp(r'^varchar\((\d+)\)$').firstMatch(nrPzType);
+      final currentLen = match != null ? int.tryParse(match.group(1)!) : null;
+      if (currentLen != null && currentLen < 255) {
+        await conn.query(
+          'ALTER TABLE trucks MODIFY COLUMN nr_pz VARCHAR(255) NULL',
+        );
+      }
     }
 
     final goodColsResult = await conn.query('SHOW COLUMNS FROM goods');
@@ -160,6 +196,16 @@ class DatabaseService {
     if (!goodCols.contains('cena_opakowanie')) {
       await conn.query(
         'ALTER TABLE goods ADD COLUMN cena_opakowanie DECIMAL(10,2) NULL',
+      );
+    }
+    if (!goodCols.contains('cena_sprzedazy')) {
+      await conn.query(
+        'ALTER TABLE goods ADD COLUMN cena_sprzedazy DECIMAL(10,2) NULL',
+      );
+    }
+    if (!goodCols.contains('cena_sprzedazy_jednostka')) {
+      await conn.query(
+        "ALTER TABLE goods ADD COLUMN cena_sprzedazy_jednostka VARCHAR(8) NULL DEFAULT 'kg'",
       );
     }
 
@@ -202,7 +248,9 @@ class DatabaseService {
                g.ilosc_opakowan,
                g.ilosc_kg,
                g.cena_opakowanie,
-               g.cena_pl
+               g.cena_pl,
+               g.cena_sprzedazy,
+               g.cena_sprzedazy_jednostka
         FROM trucks t
         LEFT JOIN goods g ON t.id = g.truck_id
         ORDER BY t.id, g.id
@@ -295,6 +343,60 @@ class DatabaseService {
         'UPDATE goods SET $columnName = ? WHERE id = ?',
         [_normalizeParam(columnName, value), goodId],
       );
+    });
+  }
+
+  /// Persists the average gross selling price and unit (`kg` or `op`) on a good.
+  Future<void> updateGoodSellingPrice({
+    required int goodId,
+    required String cenaSprzedazy,
+    required String jednostka,
+  }) async {
+    final normalizedUnit = jednostka == 'op' ? 'op' : 'kg';
+    await _withConnection((conn) async {
+      await _ensurePricingSchema(conn);
+      await conn.query(
+        'UPDATE goods SET cena_sprzedazy = ?, cena_sprzedazy_jednostka = ? WHERE id = ?',
+        [
+          _normalizeParam('cena_sprzedazy', cenaSprzedazy),
+          normalizedUnit,
+          goodId,
+        ],
+      );
+    });
+  }
+
+  /// Atomically saves a PZ-derived average gross selling price on [goodId] and
+  /// optionally links [nrPz] to [truckId] in `trucks.nr_pz`.
+  Future<void> savePzSellingPrice({
+    required String truckId,
+    required int goodId,
+    required String cenaSprzedazy,
+    required String jednostka,
+    String? nrPz,
+  }) async {
+    final normalizedUnit = jednostka == 'op' ? 'op' : 'kg';
+    await _withConnection((conn) async {
+      await _ensurePricingSchema(conn);
+      await conn.transaction((tx) async {
+        await tx.query(
+          'UPDATE goods SET cena_sprzedazy = ?, cena_sprzedazy_jednostka = ? '
+          'WHERE id = ? AND truck_id = ?',
+          [
+            _normalizeParam('cena_sprzedazy', cenaSprzedazy),
+            normalizedUnit,
+            goodId,
+            truckId,
+          ],
+        );
+        if (nrPz != null) {
+          final trimmedPz = nrPz.trim();
+          await tx.query(
+            'UPDATE trucks SET nr_pz = ? WHERE id = ?',
+            [trimmedPz.isEmpty ? null : trimmedPz, truckId],
+          );
+        }
+      });
     });
   }
 
@@ -464,7 +566,7 @@ class DatabaseService {
             'stawka_za_fracht_euro = ?, koszt_agencji = ?, nr_rej_auta = ?, '
             'fv_za_transport = ?, data_rozladunku = ?, agencja_celna = ?, dok = ?, '
             'fv_od_agencji = ?, sad = ?, zc_299_291 = ?, uwagi = ?, czy_kg = ?, '
-            'czy_wnt = ?, kurs_eur = ?, ilosc_kg_auto = ? '
+            'czy_wnt = ?, kurs_eur = ?, ilosc_kg_auto = ?, nr_pz = ? '
             'WHERE id = ?',
             [
               AppFormatters.toSqlDate(truck.dataZaladunku),
@@ -485,6 +587,7 @@ class DatabaseService {
               truck.czyWnt ? 1 : 0,
               _normalizeParam('kurs_eur', truck.kursEur),
               _normalizeParam('ilosc_kg_auto', truck.iloscKgAuto),
+              truck.nrPz.trim().isEmpty ? null : truck.nrPz.trim(),
               truck.id.trim(),
             ],
           );
@@ -507,12 +610,15 @@ class DatabaseService {
           }
 
           for (final good in truck.goods) {
+            final sellingUnit =
+                good.cenaSprzedazyJednostka == 'op' ? 'op' : 'kg';
             if (good.id != null && existingIds.contains(good.id)) {
               await tx.query(
                 'UPDATE goods SET '
                 'towar = ?, cena = ?, ilosc_palet = ?, '
                 'ilosc_opakowan = ?, ilosc_kg_w_op = ?, ilosc_kg = ?, '
-                'cena_opakowanie = ?, cena_pl = ? '
+                'cena_opakowanie = ?, cena_pl = ?, '
+                'cena_sprzedazy = ?, cena_sprzedazy_jednostka = ? '
                 'WHERE id = ? AND truck_id = ?',
                 [
                   good.towar.trim(),
@@ -523,6 +629,8 @@ class DatabaseService {
                   _normalizeParam('ilosc_kg', good.iloscKg),
                   _normalizeParam('cena_opakowanie', good.cenaOpakowanie),
                   _normalizeParam('cena_pl', good.cenaPl),
+                  _normalizeParam('cena_sprzedazy', good.cenaSprzedazy),
+                  sellingUnit,
                   good.id,
                   truck.id.trim(),
                 ],
@@ -530,8 +638,8 @@ class DatabaseService {
             } else {
               await tx.query(
                 'INSERT INTO goods '
-                '(truck_id, towar, cena, ilosc_palet, ilosc_opakowan, ilosc_kg_w_op, ilosc_kg, cena_opakowanie, cena_pl) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                '(truck_id, towar, cena, ilosc_palet, ilosc_opakowan, ilosc_kg_w_op, ilosc_kg, cena_opakowanie, cena_pl, cena_sprzedazy, cena_sprzedazy_jednostka) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                   truck.id.trim(),
                   good.towar.trim(),
@@ -542,6 +650,8 @@ class DatabaseService {
                   _normalizeParam('ilosc_kg', good.iloscKg),
                   _normalizeParam('cena_opakowanie', good.cenaOpakowanie),
                   _normalizeParam('cena_pl', good.cenaPl),
+                  _normalizeParam('cena_sprzedazy', good.cenaSprzedazy),
+                  sellingUnit,
                 ],
               );
             }
@@ -571,8 +681,8 @@ class DatabaseService {
       'INSERT INTO trucks ('
       'id, data_zaladunku, dostawca, firma_transportowa, stawka_za_fracht_euro, '
       'koszt_agencji, nr_rej_auta, fv_za_transport, data_rozladunku, agencja_celna, '
-      'dok, fv_od_agencji, sad, zc_299_291, uwagi, czy_kg, czy_wnt, kurs_eur, ilosc_kg_auto'
-      ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'dok, fv_od_agencji, sad, zc_299_291, uwagi, czy_kg, czy_wnt, kurs_eur, ilosc_kg_auto, nr_pz'
+      ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         truck.id.trim(),
         AppFormatters.toSqlDate(truck.dataZaladunku),
@@ -593,14 +703,16 @@ class DatabaseService {
         truck.czyWnt ? 1 : 0,
         _normalizeParam('kurs_eur', truck.kursEur),
         _normalizeParam('ilosc_kg_auto', truck.iloscKgAuto),
+        truck.nrPz.trim().isEmpty ? null : truck.nrPz.trim(),
       ],
     );
 
     for (final good in truck.goods) {
+      final sellingUnit = good.cenaSprzedazyJednostka == 'op' ? 'op' : 'kg';
       await tx.query(
         'INSERT INTO goods '
-        '(truck_id, towar, cena, ilosc_palet, ilosc_opakowan, ilosc_kg_w_op, ilosc_kg, cena_opakowanie, cena_pl) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        '(truck_id, towar, cena, ilosc_palet, ilosc_opakowan, ilosc_kg_w_op, ilosc_kg, cena_opakowanie, cena_pl, cena_sprzedazy, cena_sprzedazy_jednostka) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           truck.id.trim(),
           good.towar.trim(),
@@ -611,6 +723,8 @@ class DatabaseService {
           _normalizeParam('ilosc_kg', good.iloscKg),
           _normalizeParam('cena_opakowanie', good.cenaOpakowanie),
           _normalizeParam('cena_pl', good.cenaPl),
+          _normalizeParam('cena_sprzedazy', good.cenaSprzedazy),
+          sellingUnit,
         ],
       );
     }

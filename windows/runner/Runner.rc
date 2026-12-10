@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "pl.apszaluska.aps_rozliczenia" "\0"
-            VALUE "FileDescription", "aps_rozliczenia" "\0"
+            VALUE "CompanyName", "APS sp. z o.o." "\0"
+            VALUE "FileDescription", "APS Rozliczenia - Baza aut i rozliczenia" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "aps_rozliczenia" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2024 pl.apszaluska.aps_rozliczenia. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 APS sp. z o.o. All rights reserved." "\0"
             VALUE "OriginalFilename", "aps_rozliczenia.exe" "\0"
-            VALUE "ProductName", "aps_rozliczenia" "\0"
+            VALUE "ProductName", "APS Rozliczenia" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../services/app_data_paths.dart';
+
 /// Standard curated seed color presets available in Settings.
 class AppThemePreset {
   const AppThemePreset({
@@ -71,19 +73,11 @@ class AppSettingsController extends ChangeNotifier {
     _cachedDarkTheme = _buildTheme(_seedColor, Brightness.dark);
   }
 
-  Directory _resolveBaseDir() {
-    if (_overrideBaseDir != null) return _overrideBaseDir;
-    final appData = Platform.environment['APPDATA'];
-    if (appData != null && appData.isNotEmpty) {
-      return Directory('$appData${Platform.pathSeparator}aps_rozliczenia');
-    }
-    final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
-    return Directory('$home${Platform.pathSeparator}.aps_rozliczenia');
-  }
+  Directory _resolveBaseDir() =>
+      AppDataPaths.resolveBaseDir(overrideBaseDir: _overrideBaseDir);
 
-  File get _settingsFile => File(
-        '${_resolveBaseDir().path}${Platform.pathSeparator}app_settings.json',
-      );
+  File get _settingsFile =>
+      AppDataPaths.configFile('app_settings.json', overrideBaseDir: _overrideBaseDir);
 
   Future<void> load() async {
     if (!persistToDisk) return;

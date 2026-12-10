@@ -2,13 +2,19 @@ import 'package:material_ui/material_ui.dart';
 
 import '../dialogs/google_sheets_setup_wizard_dialog.dart';
 import '../dialogs/microsoft_excel_setup_wizard_dialog.dart';
+import '../services/database_config_store.dart';
+import '../services/database_service.dart';
 import '../services/google_sheets_sync_service.dart';
 import '../services/microsoft_excel_sync_service.dart';
+import '../services/symfonia_pz_service.dart';
 import '../services/sync_config_store.dart';
 import '../state/app_settings.dart';
+import '../state/pz_list_repository.dart';
+import '../state/truck_repository.dart';
+import '../utils/formatters.dart';
 
 /// Application settings screen: theme customization (light/dark + accent color),
-/// Google Sheets connection, and read-only Microsoft Excel / OneDrive connection.
+/// Google Sheets / Excel connections, MySQL database credentials, and Symfonia ODBC.
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
@@ -16,12 +22,25 @@ class SettingsPage extends StatefulWidget {
     this.configStore,
     this.syncService,
     this.microsoftService,
+    this.databaseConfigStore,
+    this.symfoniaService,
+    this.dbConnectionTester,
+    this.symfoniaConnectionTester,
+    this.onDatabaseSaved,
+    this.onSymfoniaSaved,
   });
 
   final AppSettingsController? settingsController;
   final SyncConfigStore? configStore;
   final GoogleSheetsSyncService? syncService;
   final MicrosoftExcelSyncService? microsoftService;
+  final DatabaseConfigStore? databaseConfigStore;
+  final SymfoniaPzService? symfoniaService;
+  final Future<void> Function(DatabaseConfig config)? dbConnectionTester;
+  final Future<void> Function(SymfoniaOdbcConfig config)?
+      symfoniaConnectionTester;
+  final Future<void> Function()? onDatabaseSaved;
+  final Future<void> Function(SymfoniaOdbcConfig config)? onSymfoniaSaved;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -35,6 +54,10 @@ class _SettingsPageState extends State<SettingsPage> {
       widget.syncService ?? GoogleSheetsSyncService.instance;
   MicrosoftExcelSyncService get _microsoft =>
       widget.microsoftService ?? MicrosoftExcelSyncService.instance;
+  DatabaseConfigStore get _dbStore =>
+      widget.databaseConfigStore ?? DatabaseConfigStore.instance;
+  SymfoniaPzService get _symfonia =>
+      widget.symfoniaService ?? SymfoniaPzService.instance;
 
   // Google Sheets form state
   final TextEditingController _urlController = TextEditingController();
@@ -50,8 +73,37 @@ class _SettingsPageState extends State<SettingsPage> {
   final TextEditingController _excelSheetNameController =
       TextEditingController();
 
+  // MySQL database form state
+  final TextEditingController _dbHostController = TextEditingController();
+  final TextEditingController _dbPortController = TextEditingController();
+  final TextEditingController _dbNameController = TextEditingController();
+  final TextEditingController _dbUserController = TextEditingController();
+  final TextEditingController _dbPasswordController = TextEditingController();
+
+  // Symfonia ODBC form state
+  final TextEditingController _symDsnController = TextEditingController();
+  final TextEditingController _symUserController = TextEditingController();
+  final TextEditingController _symPasswordController = TextEditingController();
+  final TextEditingController _symDriverController = TextEditingController();
+
   SyncConfig _config = const SyncConfig();
   bool _configLoaded = false;
+
+  DatabaseConfig _dbConfig = const DatabaseConfig();
+  bool _dbLoaded = false;
+  bool _isEditingDatabase = false;
+  bool _obscureDbPassword = true;
+  bool _isTestingDatabase = false;
+  bool _dbTestPassed = false;
+  String? _databaseError;
+
+  SymfoniaOdbcConfig _symfoniaConfig = const SymfoniaOdbcConfig();
+  bool _symfoniaLoaded = false;
+  bool _isEditingSymfonia = false;
+  bool _obscureSymPassword = true;
+  bool _isTestingSymfonia = false;
+  bool _symfoniaTestPassed = false;
+  String? _symfoniaError;
 
   bool _isEditingConnection = false;
   bool _obscureToken = true;
@@ -83,6 +135,15 @@ class _SettingsPageState extends State<SettingsPage> {
     _msTenantIdController.dispose();
     _msOneDriveUrlController.dispose();
     _excelSheetNameController.dispose();
+    _dbHostController.dispose();
+    _dbPortController.dispose();
+    _dbNameController.dispose();
+    _dbUserController.dispose();
+    _dbPasswordController.dispose();
+    _symDsnController.dispose();
+    _symUserController.dispose();
+    _symPasswordController.dispose();
+    _symDriverController.dispose();
     super.dispose();
   }
 
@@ -95,9 +156,31 @@ class _SettingsPageState extends State<SettingsPage> {
     _excelSheetNameController.text = ms.sheetName;
   }
 
+  void _syncDbControllersFromConfig(DatabaseConfig db) {
+    _dbHostController.text = db.host;
+    _dbPortController.text = db.port.toString();
+    _dbNameController.text = db.database;
+    _dbUserController.text = db.user;
+    _dbPasswordController.text = db.password;
+  }
+
+  void _syncSymfoniaControllersFromConfig(SymfoniaOdbcConfig sym) {
+    _symDsnController.text = sym.dsn;
+    _symUserController.text = sym.username;
+    _symPasswordController.text = sym.password;
+    _symDriverController.text = sym.pathToDriver;
+  }
+
   Future<void> _loadConfig() async {
-    final loaded = await _store.loadConfig();
+    final results = await Future.wait<Object>([
+      _store.loadConfig(),
+      _dbStore.load(),
+      _symfonia.loadConfig(),
+    ]);
     if (!mounted) return;
+    final loaded = results[0] as SyncConfig;
+    final dbLoaded = results[1] as DatabaseConfig;
+    final symLoaded = results[2] as SymfoniaOdbcConfig;
     setState(() {
       _config = loaded;
       _urlController.text = loaded.webAppUrl;
@@ -105,6 +188,14 @@ class _SettingsPageState extends State<SettingsPage> {
       _gidController.text = loaded.sheetGid.toString();
       _syncMicrosoftControllersFromConfig(loaded.microsoftExcel);
       _configLoaded = true;
+
+      _dbConfig = dbLoaded;
+      _syncDbControllersFromConfig(dbLoaded);
+      _dbLoaded = true;
+
+      _symfoniaConfig = symLoaded;
+      _syncSymfoniaControllersFromConfig(symLoaded);
+      _symfoniaLoaded = true;
     });
   }
 
@@ -344,6 +435,220 @@ class _SettingsPageState extends State<SettingsPage> {
     _showSnack('Wylogowano z Microsoft Excel / OneDrive.');
   }
 
+  void _startEditingDatabase() {
+    setState(() {
+      _syncDbControllersFromConfig(_dbConfig);
+      _databaseError = null;
+      _isEditingDatabase = true;
+    });
+  }
+
+  void _cancelEditingDatabase() {
+    setState(() {
+      _syncDbControllersFromConfig(_dbConfig);
+      _databaseError = null;
+      _isEditingDatabase = false;
+    });
+  }
+
+  DatabaseConfig _readDatabaseFromInputs() {
+    final parsedPort = int.tryParse(_dbPortController.text.trim()) ??
+        DatabaseConfig.defaultPort;
+    return DatabaseConfig(
+      host: _dbHostController.text.trim(),
+      port: parsedPort,
+      database: _dbNameController.text.trim(),
+      user: _dbUserController.text.trim(),
+      password: _dbPasswordController.text,
+    );
+  }
+
+  Future<void> _testDatabaseConnection(DatabaseConfig config) async {
+    final tester = widget.dbConnectionTester ?? DatabaseService.instance.testConnection;
+    await tester(config);
+  }
+
+  Future<void> _saveAndTestDatabase() async {
+    final draft = _readDatabaseFromInputs();
+    setState(() {
+      _isTestingDatabase = true;
+      _databaseError = null;
+      _dbTestPassed = false;
+    });
+
+    try {
+      if (draft.host.isEmpty) {
+        throw const FormatException('Podaj adres serwera MySQL (Host).');
+      }
+      if (draft.port <= 0 || draft.port > 65535) {
+        throw const FormatException('Podaj poprawny numer portu (1–65535).');
+      }
+      if (draft.database.isEmpty) {
+        throw const FormatException('Podaj nazwę bazy danych.');
+      }
+      if (draft.user.isEmpty) {
+        throw const FormatException('Podaj nazwę użytkownika bazy danych.');
+      }
+
+      await _testDatabaseConnection(draft);
+      await _dbStore.save(draft);
+      DatabaseService.instance.resetSchemaCheck();
+
+      if (widget.onDatabaseSaved != null) {
+        await widget.onDatabaseSaved!();
+      } else if (widget.databaseConfigStore == null) {
+        // Trigger background refresh so data tabs connect immediately.
+        TruckRepository.instance.loadTrucks(force: true);
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _dbConfig = draft;
+        _dbTestPassed = true;
+        _isEditingDatabase = false;
+      });
+      _showSnack(
+        'Połączono z bazą MySQL „${draft.database}” i zapisano bezpiecznie (Windows DPAPI).',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _databaseError = AppFormatters.cleanErrorMessage(e);
+      });
+    } finally {
+      if (mounted) setState(() => _isTestingDatabase = false);
+    }
+  }
+
+  Future<void> _testCurrentDatabase() async {
+    setState(() {
+      _isTestingDatabase = true;
+      _databaseError = null;
+      _dbTestPassed = false;
+    });
+
+    try {
+      await _testDatabaseConnection(_dbConfig);
+      if (!mounted) return;
+      setState(() => _dbTestPassed = true);
+      _showSnack('Połączenie z bazą MySQL „${_dbConfig.database}” działa poprawnie.');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _databaseError = AppFormatters.cleanErrorMessage(e);
+      });
+    } finally {
+      if (mounted) setState(() => _isTestingDatabase = false);
+    }
+  }
+
+  Future<void> _clearDatabaseConfig() async {
+    await _dbStore.clear();
+    DatabaseService.instance.resetSchemaCheck();
+    if (!mounted) return;
+    setState(() {
+      _dbConfig = const DatabaseConfig();
+      _syncDbControllersFromConfig(_dbConfig);
+      _dbTestPassed = false;
+      _databaseError = null;
+      _isEditingDatabase = false;
+    });
+    _showSnack('Usunięto zapisane dane połączenia z bazą MySQL.');
+  }
+
+  void _startEditingSymfonia() {
+    setState(() {
+      _syncSymfoniaControllersFromConfig(_symfoniaConfig);
+      _symfoniaError = null;
+      _isEditingSymfonia = true;
+    });
+  }
+
+  void _cancelEditingSymfonia() {
+    setState(() {
+      _syncSymfoniaControllersFromConfig(_symfoniaConfig);
+      _symfoniaError = null;
+      _isEditingSymfonia = false;
+    });
+  }
+
+  SymfoniaOdbcConfig _readSymfoniaFromInputs() {
+    return SymfoniaOdbcConfig(
+      dsn: _symDsnController.text.trim(),
+      username: _symUserController.text.trim(),
+      password: _symPasswordController.text,
+      pathToDriver: _symDriverController.text.trim(),
+    );
+  }
+
+  Future<void> _testSymfoniaConnection(SymfoniaOdbcConfig config) async {
+    final tester = widget.symfoniaConnectionTester ?? _symfonia.testConnection;
+    await tester(config);
+  }
+
+  Future<void> _saveAndTestSymfonia() async {
+    final draft = _readSymfoniaFromInputs();
+    setState(() {
+      _isTestingSymfonia = true;
+      _symfoniaError = null;
+      _symfoniaTestPassed = false;
+    });
+
+    try {
+      if (!draft.isValid) {
+        throw const FormatException('Podaj nazwę źródła ODBC (DSN).');
+      }
+
+      await _testSymfoniaConnection(draft);
+      await _symfonia.saveConfig(draft);
+
+      if (widget.onSymfoniaSaved != null) {
+        await widget.onSymfoniaSaved!(draft);
+      } else if (widget.symfoniaService == null) {
+        PzListRepository.instance.updateConfigAndRefresh(draft);
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _symfoniaConfig = draft;
+        _symfoniaTestPassed = true;
+        _isEditingSymfonia = false;
+      });
+      _showSnack(
+        'Połączono z Symfonia ODBC (${draft.dsn}) i zapisano hasło z szyfrowaniem DPAPI.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _symfoniaError = AppFormatters.cleanErrorMessage(e);
+      });
+    } finally {
+      if (mounted) setState(() => _isTestingSymfonia = false);
+    }
+  }
+
+  Future<void> _testCurrentSymfonia() async {
+    setState(() {
+      _isTestingSymfonia = true;
+      _symfoniaError = null;
+      _symfoniaTestPassed = false;
+    });
+
+    try {
+      await _testSymfoniaConnection(_symfoniaConfig);
+      if (!mounted) return;
+      setState(() => _symfoniaTestPassed = true);
+      _showSnack('Połączenie ODBC (${_symfoniaConfig.dsn}) działa poprawnie.');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _symfoniaError = AppFormatters.cleanErrorMessage(e);
+      });
+    } finally {
+      if (mounted) setState(() => _isTestingSymfonia = false);
+    }
+  }
+
   Future<void> _openSetupWizard() async {
     await showDialog<void>(
       context: context,
@@ -412,7 +717,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                 ),
                               ),
                               Text(
-                                'Wygląd aplikacji oraz połączenia z Google Sheets i Excel / OneDrive',
+                                'Wygląd aplikacji, połączenia z bazami danych (MySQL, Symfonia ODBC) oraz arkuszami',
                                 style: textTheme.bodyMedium?.copyWith(
                                   color: scheme.onSurfaceVariant,
                                 ),
@@ -434,6 +739,14 @@ class _SettingsPageState extends State<SettingsPage> {
 
                     // Section 3: Microsoft Excel / OneDrive (read-only)
                     _buildMicrosoftExcelSection(scheme, textTheme),
+                    const SizedBox(height: 18),
+
+                    // Section 4: Primary MySQL database (per-user DPAPI encrypted)
+                    _buildDatabaseSection(scheme, textTheme),
+                    const SizedBox(height: 18),
+
+                    // Section 5: Symfonia ODBC (read-only PZ documents)
+                    _buildSymfoniaSection(scheme, textTheme),
                   ],
                 ),
               ),
@@ -1336,6 +1649,668 @@ class _SettingsPageState extends State<SettingsPage> {
                               style: TextStyle(color: scheme.error),
                             ),
                           ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _buildDatabaseSection(ColorScheme scheme, TextTheme textTheme) {
+    final isDark = scheme.brightness == Brightness.dark;
+    final configured = _dbConfig.isConfigured;
+
+    final statusGreenBg =
+        isDark ? const Color(0xFF144722) : const Color(0xFF9DE2AC);
+    final statusGreenFg =
+        isDark ? const Color(0xFFB5F0C1) : const Color(0xFF063815);
+    final statusWarnBg =
+        isDark ? const Color(0xFF4D3B00) : const Color(0xFFFFF3C4);
+    final statusWarnFg =
+        isDark ? const Color(0xFFFFDF8E) : const Color(0xFF3E2D00);
+
+    final badgeBg = configured ? statusGreenBg : statusWarnBg;
+    final badgeFg = configured ? statusGreenFg : statusWarnFg;
+    final badgeText = _dbTestPassed
+        ? 'Połączono: ${_dbConfig.database}'
+        : (configured ? 'Skonfigurowano' : 'Brak konfiguracji');
+
+    return Card(
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(22),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: !_dbLoaded
+            ? const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(16),
+                  child: CircularProgressIndicator(),
+                ),
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.storage_rounded,
+                          color: scheme.primary, size: 22),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Baza danych MySQL',
+                          style: textTheme.titleMedium,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.secondaryContainer,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.lock_outline_rounded,
+                              size: 13,
+                              color: scheme.onSecondaryContainer,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Windows DPAPI',
+                              style: TextStyle(
+                                color: scheme.onSecondaryContainer,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: badgeBg,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          badgeText,
+                          style: TextStyle(
+                            color: badgeFg,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Główna baza aplikacji (auta, towary, ceny, zyski). Dane logowania są przechowywane w profilu użytkownika Windows (%APPDATA%\\aps_rozliczenia) z szyfrowaniem hasła Windows DPAPI — poza folderem programu.',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  if (!_isEditingDatabase) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: configured
+                            ? scheme.surface
+                            : scheme.surfaceContainerHighest
+                                .withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: scheme.outlineVariant.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            configured
+                                ? Icons.verified_user_outlined
+                                : Icons.dns_outlined,
+                            color: configured
+                                ? statusGreenFg
+                                : scheme.onSurfaceVariant,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  configured
+                                      ? '${_dbConfig.host}:${_dbConfig.port} / ${_dbConfig.database}'
+                                      : 'Połączenie z bazą MySQL nie jest jeszcze skonfigurowane',
+                                  style: textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  configured
+                                      ? 'Użytkownik: ${_dbConfig.user}  •  Hasło zaszyfrowane per użytkownik Windows'
+                                      : 'Kliknij „Konfiguruj bazę”, aby wprowadzić dane serwera MySQL.',
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (_databaseError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        _databaseError!,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (configured)
+                          FilledButton.tonalIcon(
+                            onPressed: _isTestingDatabase
+                                ? null
+                                : _startEditingDatabase,
+                            icon: const Icon(Icons.edit_outlined, size: 18),
+                            label: const Text('Zmień połączenie'),
+                          )
+                        else
+                          FilledButton.icon(
+                            onPressed: _isTestingDatabase
+                                ? null
+                                : _startEditingDatabase,
+                            icon: const Icon(Icons.storage_rounded, size: 18),
+                            label: const Text('Konfiguruj bazę'),
+                          ),
+                        if (configured)
+                          OutlinedButton.icon(
+                            onPressed: _isTestingDatabase
+                                ? null
+                                : _testCurrentDatabase,
+                            icon: _isTestingDatabase
+                                ? const SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.network_check_rounded,
+                                    size: 18),
+                            label: Text(
+                              _isTestingDatabase
+                                  ? 'Sprawdzanie...'
+                                  : 'Testuj połączenie',
+                            ),
+                          ),
+                        if (configured)
+                          TextButton.icon(
+                            onPressed: _isTestingDatabase
+                                ? null
+                                : _clearDatabaseConfig,
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                              color: scheme.error,
+                            ),
+                            label: Text(
+                              'Wyczyść',
+                              style: TextStyle(color: scheme.error),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ] else ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: _dbHostController,
+                            decoration: const InputDecoration(
+                              labelText: 'Serwer MySQL (Host)',
+                              hintText: 'np. 192.168.1.10 lub localhost',
+                              prefixIcon: Icon(Icons.dns_outlined),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 1,
+                          child: TextField(
+                            controller: _dbPortController,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Port',
+                              hintText: '3306',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _dbNameController,
+                      decoration: const InputDecoration(
+                        labelText: 'Nazwa bazy danych',
+                        hintText: 'np. aps_rozliczenia',
+                        prefixIcon: Icon(Icons.table_chart_outlined),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _dbUserController,
+                            decoration: const InputDecoration(
+                              labelText: 'Użytkownik',
+                              prefixIcon: Icon(Icons.person_outline_rounded),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: TextField(
+                            controller: _dbPasswordController,
+                            obscureText: _obscureDbPassword,
+                            decoration: InputDecoration(
+                              labelText: 'Hasło',
+                              prefixIcon: const Icon(Icons.key_outlined),
+                              suffixIcon: IconButton(
+                                tooltip: _obscureDbPassword
+                                    ? 'Pokaż hasło'
+                                    : 'Ukryj hasło',
+                                icon: Icon(
+                                  _obscureDbPassword
+                                      ? Icons.visibility_outlined
+                                      : Icons.visibility_off_outlined,
+                                ),
+                                onPressed: () => setState(
+                                  () =>
+                                      _obscureDbPassword = !_obscureDbPassword,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (_databaseError != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        _databaseError!,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: _isTestingDatabase
+                              ? null
+                              : _saveAndTestDatabase,
+                          icon: _isTestingDatabase
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.check_circle_outline,
+                                  size: 18),
+                          label: Text(
+                            _isTestingDatabase
+                                ? 'Łączenie...'
+                                : 'Zapisz i połącz',
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _isTestingDatabase
+                              ? null
+                              : _cancelEditingDatabase,
+                          child: const Text('Anuluj'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _buildSymfoniaSection(ColorScheme scheme, TextTheme textTheme) {
+    final isDark = scheme.brightness == Brightness.dark;
+    final configured = _symfoniaConfig.isValid;
+
+    final statusGreenBg =
+        isDark ? const Color(0xFF144722) : const Color(0xFF9DE2AC);
+    final statusGreenFg =
+        isDark ? const Color(0xFFB5F0C1) : const Color(0xFF063815);
+    final statusWarnBg =
+        isDark ? const Color(0xFF4D3B00) : const Color(0xFFFFF3C4);
+    final statusWarnFg =
+        isDark ? const Color(0xFFFFDF8E) : const Color(0xFF3E2D00);
+
+    final badgeBg = configured ? statusGreenBg : statusWarnBg;
+    final badgeFg = configured ? statusGreenFg : statusWarnFg;
+    final badgeText = _symfoniaTestPassed
+        ? 'Połączono: ${_symfoniaConfig.dsn}'
+        : (configured ? 'DSN: ${_symfoniaConfig.dsn}' : 'Brak DSN');
+
+    return Card(
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(22),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: !_symfoniaLoaded
+            ? const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(16),
+                  child: CircularProgressIndicator(),
+                ),
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.settings_ethernet_rounded,
+                          color: scheme.primary, size: 22),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Symfonia (ODBC — dokumenty PZ)',
+                          style: textTheme.titleMedium,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.secondaryContainer,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          'Tylko odczyt (SELECT)',
+                          style: TextStyle(
+                            color: scheme.onSecondaryContainer,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: badgeBg,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          badgeText,
+                          style: TextStyle(
+                            color: badgeFg,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Połączenie ze źródłem ODBC Windows dla zakładki PZ. Aplikacja wysyła wyłącznie zapytania SELECT (brak zapisu do Symfonii), a hasło jest szyfrowane w profilu użytkownika (Windows DPAPI).',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+
+                  if (!_isEditingSymfonia) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: scheme.outlineVariant.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.cable_rounded,
+                            color: configured
+                                ? statusGreenFg
+                                : scheme.onSurfaceVariant,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Źródło ODBC (DSN): ${_symfoniaConfig.dsn}',
+                                  style: textTheme.titleSmall?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  _symfoniaConfig.username.isNotEmpty
+                                      ? 'Użytkownik: ${_symfoniaConfig.username}  •  Hasło zaszyfrowane (DPAPI)'
+                                      : 'Brak zapisanego loginu — kliknij „Zmień ODBC”, jeśli sterownik wymaga logowania.',
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (_symfoniaError != null) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        _symfoniaError!,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: _isTestingSymfonia
+                              ? null
+                              : _startEditingSymfonia,
+                          icon: const Icon(Icons.edit_outlined, size: 18),
+                          label: const Text('Zmień ODBC'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _isTestingSymfonia
+                              ? null
+                              : _testCurrentSymfonia,
+                          icon: _isTestingSymfonia
+                              ? const SizedBox(
+                                  width: 15,
+                                  height: 15,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.network_check_rounded,
+                                  size: 18),
+                          label: Text(
+                            _isTestingSymfonia
+                                ? 'Sprawdzanie...'
+                                : 'Testuj ODBC',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ] else ...[
+                    TextField(
+                      controller: _symDsnController,
+                      decoration: const InputDecoration(
+                        labelText: 'Nazwa DSN (ODBC)',
+                        hintText: 'Symfonia2',
+                        prefixIcon: Icon(Icons.settings_ethernet_rounded),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _symUserController,
+                            decoration: const InputDecoration(
+                              labelText: 'Użytkownik',
+                              hintText: 'np. login_odbc',
+                              prefixIcon: Icon(Icons.person_outline_rounded),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: TextField(
+                            controller: _symPasswordController,
+                            obscureText: _obscureSymPassword,
+                            decoration: InputDecoration(
+                              labelText: 'Hasło',
+                              prefixIcon: const Icon(Icons.key_outlined),
+                              suffixIcon: IconButton(
+                                tooltip: _obscureSymPassword
+                                    ? 'Pokaż hasło'
+                                    : 'Ukryj hasło',
+                                icon: Icon(
+                                  _obscureSymPassword
+                                      ? Icons.visibility_outlined
+                                      : Icons.visibility_off_outlined,
+                                ),
+                                onPressed: () => setState(
+                                  () => _obscureSymPassword =
+                                      !_obscureSymPassword,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _symDriverController,
+                      decoration: const InputDecoration(
+                        labelText: 'Ścieżka do sterownika ODBC (opcjonalnie)',
+                        hintText:
+                            'Zostaw puste dla automatycznego wykrywania Windows',
+                        prefixIcon: Icon(Icons.folder_outlined),
+                      ),
+                    ),
+                    if (_symfoniaError != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        _symfoniaError!,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: scheme.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: _isTestingSymfonia
+                              ? null
+                              : _saveAndTestSymfonia,
+                          icon: _isTestingSymfonia
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.check_circle_outline,
+                                  size: 18),
+                          label: Text(
+                            _isTestingSymfonia
+                                ? 'Sprawdzanie...'
+                                : 'Zapisz i sprawdź',
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _isTestingSymfonia
+                              ? null
+                              : _cancelEditingSymfonia,
+                          child: const Text('Anuluj'),
+                        ),
                       ],
                     ),
                   ],

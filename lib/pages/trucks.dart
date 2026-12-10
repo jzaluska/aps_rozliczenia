@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../state/app_navigation.dart';
 import '../widgets/custom_data_table.dart';
 
 /// Full shipment management table (`Auta` tab).
@@ -33,6 +34,7 @@ class TrucksPage extends StatelessWidget {
     return const CustomDataTable(
       title: 'Auta',
       columnNames: _columnNames,
+      tabIndex: AppTabIndex.trucks,
     );
   }
 }

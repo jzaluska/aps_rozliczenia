@@ -37,6 +37,9 @@ class CarCalendarEvent {
     required this.goods,
     required this.goodsItems,
     required this.status,
+    required this.produceSummary,
+    required this.compactLabel,
+    required this.tooltipMessage,
   });
 
   final String truckId;
@@ -46,6 +49,9 @@ class CarCalendarEvent {
   final String goods;
   final List<GoodItem> goodsItems;
   final TruckStatus status;
+  final TruckProduceSummary produceSummary;
+  final String compactLabel;
+  final String tooltipMessage;
 }
 
 /// Interactive month calendar showing truck unloading dates color-coded by status.
@@ -62,10 +68,63 @@ class CalendarWidget extends StatefulWidget {
 }
 
 class _CalendarWidgetState extends State<CalendarWidget> {
+  List<Truck>? _cachedTrucks;
+  _TruckCalendarDataSource? _cachedDataSource;
+
   @override
   void initState() {
     super.initState();
     TruckRepository.instance.loadTrucks();
+  }
+
+  _TruckCalendarDataSource _dataSourceFor(List<Truck> trucks) {
+    if (_cachedDataSource != null && identical(_cachedTrucks, trucks)) {
+      return _cachedDataSource!;
+    }
+
+    final events = <CarCalendarEvent>[];
+    for (final t in trucks) {
+      final unloadingDate = t.dataRozladunku;
+      if (unloadingDate == null) continue;
+
+      final nrRej = t.nrRejAuta.trim();
+      final goodsSummary = t.goodsSummary;
+      final status = t.status;
+      final produceSummary = TruckProduceSummary.fromGoods(t.goods);
+
+      final compactLabel = [
+        t.id,
+        if (t.dostawca.isNotEmpty) t.dostawca,
+        if (produceSummary.unknownNames.isNotEmpty)
+          produceSummary.unknownNames.join(', '),
+      ].join(' • ');
+
+      final tooltipText = [
+        t.id,
+        if (nrRej.isNotEmpty) nrRej,
+        if (t.dostawca.isNotEmpty) t.dostawca,
+        if (goodsSummary.isNotEmpty) goodsSummary,
+      ].join(' • ');
+
+      events.add(
+        CarCalendarEvent(
+          truckId: t.id,
+          nrRejAuta: nrRej,
+          producer: t.dostawca,
+          unloadingDate: unloadingDate,
+          goods: goodsSummary,
+          goodsItems: t.goods,
+          status: status,
+          produceSummary: produceSummary,
+          compactLabel: compactLabel,
+          tooltipMessage: '$tooltipText (${status.label})',
+        ),
+      );
+    }
+
+    _cachedTrucks = trucks;
+    _cachedDataSource = _TruckCalendarDataSource(events);
+    return _cachedDataSource!;
   }
 
   @override
@@ -80,86 +139,60 @@ class _CalendarWidgetState extends State<CalendarWidget> {
           return const Center(child: CircularProgressIndicator());
         }
 
-        final events = repo.trucks
-            .where((t) => t.dataRozladunku != null)
-            .map(
-              (t) => CarCalendarEvent(
-                truckId: t.id,
-                nrRejAuta: t.nrRejAuta.trim(),
-                producer: t.dostawca,
-                unloadingDate: t.dataRozladunku!,
-                goods: t.goodsSummary,
-                goodsItems: t.goods,
-                status: t.status,
+        final dataSource = _dataSourceFor(repo.trucks);
+
+        return RepaintBoundary(
+          child: SfCalendar(
+            view: CalendarView.month,
+            dataSource: dataSource,
+            headerHeight: 40,
+            firstDayOfWeek: 1,
+            showNavigationArrow: true,
+            todayHighlightColor: scheme.primary,
+            selectionDecoration: BoxDecoration(
+              border: Border.all(color: scheme.primary, width: 1.5),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            headerStyle: CalendarHeaderStyle(
+              backgroundColor: scheme.primaryContainer,
+              textStyle: TextStyle(
+                color: scheme.onPrimaryContainer,
+                fontWeight: FontWeight.w600,
+                fontSize: 15,
               ),
-            )
-            .toList();
-
-        return SfCalendar(
-          view: CalendarView.month,
-          dataSource: _TruckCalendarDataSource(events),
-          headerHeight: 40,
-          firstDayOfWeek: 1,
-          showNavigationArrow: true,
-          todayHighlightColor: scheme.primary,
-          selectionDecoration: BoxDecoration(
-            border: Border.all(color: scheme.primary, width: 1.5),
-            borderRadius: BorderRadius.circular(6),
-          ),
-          headerStyle: CalendarHeaderStyle(
-            backgroundColor: scheme.primaryContainer,
-            textStyle: TextStyle(
-              color: scheme.onPrimaryContainer,
-              fontWeight: FontWeight.w600,
-              fontSize: 15,
+              textAlign: TextAlign.center,
             ),
-            textAlign: TextAlign.center,
-          ),
-          viewHeaderStyle: ViewHeaderStyle(
-            dayTextStyle: TextStyle(
-              color: scheme.onSurfaceVariant,
-              fontWeight: FontWeight.w600,
-              fontSize: 12,
+            viewHeaderStyle: ViewHeaderStyle(
+              dayTextStyle: TextStyle(
+                color: scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+                fontSize: 12,
+              ),
             ),
-          ),
-          appointmentBuilder: (context, details) {
-            final event = details.appointments.first as CarCalendarEvent;
-            final produceSummary = TruckProduceSummary.fromGoods(event.goodsItems);
+            appointmentBuilder: (context, details) {
+              final event = details.appointments.first as CarCalendarEvent;
+              final produceSummary = event.produceSummary;
+              final bg = event.status.containerColor(scheme);
+              final fg = event.status.onContainerColor(scheme);
 
-            final compactLabel = [
-              event.truckId,
-              if (event.producer.isNotEmpty) event.producer,
-              if (produceSummary.unknownNames.isNotEmpty)
-                produceSummary.unknownNames.join(', '),
-            ].join(' • ');
-
-            final tooltipText = [
-              event.truckId,
-              if (event.nrRejAuta.isNotEmpty) event.nrRejAuta,
-              if (event.producer.isNotEmpty) event.producer,
-              if (event.goods.isNotEmpty) event.goods,
-            ].join(' • ');
-
-            final bg = event.status.containerColor(scheme);
-            final fg = event.status.onContainerColor(scheme);
-
-            return Tooltip(
-              message: '$tooltipText (${event.status.label})',
-              child: Material(
-                color: bg,
-                borderRadius: BorderRadius.circular(6),
-                child: InkWell(
+              return Tooltip(
+                message: event.tooltipMessage,
+                child: Material(
+                  color: bg,
                   borderRadius: BorderRadius.circular(6),
-                  onTap: () {
-                    showDialog(
-                      context: context,
-                      builder: (_) => ShowTruckDialog(truckId: event.truckId),
-                    );
-                  },
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final maxW = constraints.maxWidth;
-                      final showIcons = produceSummary.icons.isNotEmpty && maxW >= 46;
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () {
+                      showDialog(
+                        context: context,
+                        builder: (_) => ShowTruckDialog(truckId: event.truckId),
+                      );
+                    },
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final maxW = constraints.maxWidth;
+                        final showIcons =
+                            produceSummary.icons.isNotEmpty && maxW >= 46;
                       final maxIcons = maxW >= 104
                           ? 3
                           : (maxW >= 76 ? 2 : 1);
@@ -190,39 +223,40 @@ class _CalendarWidgetState extends State<CalendarWidget> {
                               ),
                               const SizedBox(width: 4),
                             ],
-                            Expanded(
-                              child: Text(
-                                compactLabel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: fg,
+                              Expanded(
+                                child: Text(
+                                  event.compactLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: fg,
+                                  ),
                                 ),
                               ),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                   ),
                 ),
-              ),
-            );
-          },
-          monthViewSettings: MonthViewSettings(
-            appointmentDisplayMode: MonthAppointmentDisplayMode.appointment,
-            appointmentDisplayCount: widget.appointmentDisplayCount,
-            monthCellStyle: MonthCellStyle(
-              textStyle: TextStyle(fontSize: 13, color: scheme.onSurface),
-              trailingDatesTextStyle: TextStyle(
-                fontSize: 12,
-                color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
-              ),
-              leadingDatesTextStyle: TextStyle(
-                fontSize: 12,
-                color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+              );
+            },
+            monthViewSettings: MonthViewSettings(
+              appointmentDisplayMode: MonthAppointmentDisplayMode.appointment,
+              appointmentDisplayCount: widget.appointmentDisplayCount,
+              monthCellStyle: MonthCellStyle(
+                textStyle: TextStyle(fontSize: 13, color: scheme.onSurface),
+                trailingDatesTextStyle: TextStyle(
+                  fontSize: 12,
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+                ),
+                leadingDatesTextStyle: TextStyle(
+                  fontSize: 12,
+                  color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+                ),
               ),
             ),
           ),

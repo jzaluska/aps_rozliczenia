@@ -2,10 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 import '../models/truck.dart';
 import '../utils/formatters.dart';
+import 'app_data_paths.dart';
+import 'windows_dpapi_crypto.dart';
 
 /// How the read-only Excel workbook is accessed.
 enum ExcelSourceMode {
@@ -93,7 +94,7 @@ class MicrosoftExcelConfig {
     );
   }
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toProtectedJson() => {
         'mode': mode.name,
         'localFilePath': localFilePath.trim(),
         'clientId': clientId.trim(),
@@ -101,10 +102,12 @@ class MicrosoftExcelConfig {
         'oneDriveFileUrl': oneDriveFileUrl.trim(),
         'sheetName': sheetName.trim(),
         'accountEmail': accountEmail.trim(),
-        'accessToken': accessToken.trim(),
-        'refreshToken': refreshToken.trim(),
+        'accessToken': WindowsDpapiCrypto.protect(accessToken.trim()),
+        'refreshToken': WindowsDpapiCrypto.protect(refreshToken.trim()),
         'tokenExpiresAt': tokenExpiresAt?.toIso8601String(),
       };
+
+  Map<String, dynamic> toJson() => toProtectedJson();
 
   factory MicrosoftExcelConfig.fromJson(Map<String, dynamic> json) {
     final modeStr = json['mode']?.toString();
@@ -121,8 +124,10 @@ class MicrosoftExcelConfig {
       oneDriveFileUrl: json['oneDriveFileUrl']?.toString() ?? '',
       sheetName: json['sheetName']?.toString() ?? '',
       accountEmail: json['accountEmail']?.toString() ?? '',
-      accessToken: json['accessToken']?.toString() ?? '',
-      refreshToken: json['refreshToken']?.toString() ?? '',
+      accessToken:
+          WindowsDpapiCrypto.unprotect(json['accessToken']?.toString() ?? ''),
+      refreshToken:
+          WindowsDpapiCrypto.unprotect(json['refreshToken']?.toString() ?? ''),
       tokenExpiresAt: DateTime.tryParse(json['tokenExpiresAt']?.toString() ?? ''),
     );
   }
@@ -138,9 +143,8 @@ class SyncConfig {
     this.microsoftExcel = const MicrosoftExcelConfig(),
   });
 
-  static const int defaultSheetGid = 1200400097;
-  static const String defaultSpreadsheetUrl =
-      'https://docs.google.com/spreadsheets/d/1OrkTZaZXjwu4x5Bj47XI97EMxwqotSOz-KZc1__pWlQ/edit?gid=1200400097#gid=1200400097';
+  static const int defaultSheetGid = 0;
+  static const String defaultSpreadsheetUrl = '';
 
   final String webAppUrl;
   final String token;
@@ -169,19 +173,21 @@ class SyncConfig {
     );
   }
 
-  Map<String, dynamic> toJson() => {
+  Map<String, dynamic> toProtectedJson() => {
         'webAppUrl': webAppUrl.trim(),
-        'token': token.trim(),
+        'token': WindowsDpapiCrypto.protect(token.trim()),
         'sheetGid': sheetGid,
         'spreadsheetUrl': spreadsheetUrl.trim(),
-        'microsoftExcel': microsoftExcel.toJson(),
+        'microsoftExcel': microsoftExcel.toProtectedJson(),
       };
+
+  Map<String, dynamic> toJson() => toProtectedJson();
 
   factory SyncConfig.fromJson(Map<String, dynamic> json) {
     final msRaw = json['microsoftExcel'];
     return SyncConfig(
       webAppUrl: json['webAppUrl']?.toString() ?? '',
-      token: json['token']?.toString() ?? '',
+      token: WindowsDpapiCrypto.unprotect(json['token']?.toString() ?? ''),
       sheetGid: int.tryParse(json['sheetGid']?.toString() ?? '') ?? defaultSheetGid,
       spreadsheetUrl: json['spreadsheetUrl']?.toString().isNotEmpty == true
           ? json['spreadsheetUrl'].toString()
@@ -222,30 +228,20 @@ class SyncConfigStore with ChangeNotifier {
 
   static const int _maxBackupsToKeep = 15;
 
-  Directory _resolveBaseDir() {
-    if (_overrideBaseDir != null) return _overrideBaseDir;
-    final appData = Platform.environment['APPDATA'];
-    if (appData != null && appData.isNotEmpty) {
-      return Directory('$appData${Platform.pathSeparator}aps_rozliczenia');
-    }
-    final home = Platform.environment['HOME'] ?? Directory.systemTemp.path;
-    return Directory('$home${Platform.pathSeparator}.aps_rozliczenia');
-  }
+  Directory _resolveBaseDir() =>
+      AppDataPaths.resolveBaseDir(overrideBaseDir: _overrideBaseDir);
 
   File get _configFile =>
-      File('${_resolveBaseDir().path}${Platform.pathSeparator}sync_config.json');
+      AppDataPaths.configFile('sync_config.json', overrideBaseDir: _overrideBaseDir);
 
   Directory get _backupsDir =>
-      Directory('${_resolveBaseDir().path}${Platform.pathSeparator}backups');
+      AppDataPaths.subDir('backups', overrideBaseDir: _overrideBaseDir);
 
   Future<SyncConfig> loadConfig() async {
-    final envUrl =
-        dotenv.isInitialized ? (dotenv.env['GOOGLE_APPS_SCRIPT_URL'] ?? '') : '';
-    final envToken =
-        dotenv.isInitialized ? (dotenv.env['GOOGLE_APPS_SCRIPT_TOKEN'] ?? '') : '';
-    final envGid = dotenv.isInitialized
-        ? int.tryParse(dotenv.env['GOOGLE_SHEET_GID'] ?? '')
-        : null;
+    final env = Platform.environment;
+    final envUrl = env['GOOGLE_APPS_SCRIPT_URL'] ?? '';
+    final envToken = env['GOOGLE_APPS_SCRIPT_TOKEN'] ?? '';
+    final envGid = int.tryParse(env['GOOGLE_SHEET_GID'] ?? '');
 
     final fallback = SyncConfig(
       webAppUrl: envUrl.trim(),
@@ -255,8 +251,8 @@ class SyncConfigStore with ChangeNotifier {
 
     try {
       final file = _configFile;
-      if (!await file.exists()) return fallback;
-      final decoded = jsonDecode(await file.readAsString());
+      if (!file.existsSync()) return fallback;
+      final decoded = jsonDecode(file.readAsStringSync());
       if (decoded is! Map<String, dynamic>) return fallback;
       final stored = SyncConfig.fromJson(decoded);
       return stored.copyWith(
@@ -270,11 +266,11 @@ class SyncConfigStore with ChangeNotifier {
 
   Future<void> saveConfig(SyncConfig config) async {
     final dir = _resolveBaseDir();
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
+    if (!dir.existsSync()) {
+      dir.createSync(recursive: true);
     }
-    await _configFile.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(config.toJson()),
+    _configFile.writeAsStringSync(
+      const JsonEncoder.withIndent('  ').convert(config.toProtectedJson()),
     );
     notifyListeners();
   }
@@ -400,6 +396,7 @@ class SyncConfigStore with ChangeNotifier {
         'fv_od_agencji': t.fvOdAgencji,
         'ilosc_kg_auto': t.iloscKgAuto,
         'kurs_eur': t.kursEur,
+        'nr_pz': t.nrPz,
         'goods': t.goods
             .map(
               (g) => {
@@ -412,6 +409,8 @@ class SyncConfigStore with ChangeNotifier {
                 'ilosc_kg': g.iloscKg,
                 'cena_opakowanie': g.cenaOpakowanie,
                 'cena_pl': g.cenaPl,
+                'cena_sprzedazy': g.cenaSprzedazy,
+                'cena_sprzedazy_jednostka': g.cenaSprzedazyJednostka,
               },
             )
             .toList(),
@@ -421,6 +420,7 @@ class SyncConfigStore with ChangeNotifier {
     final id = map['id']?.toString() ?? '';
     final rawGoods = map['goods'] is List ? (map['goods'] as List) : const [];
     final goods = rawGoods.whereType<Map<String, dynamic>>().map((g) {
+      final rawUnit = g['cena_sprzedazy_jednostka']?.toString().trim();
       return GoodItem(
         id: parseNullableInt(g['id']),
         truckId: id,
@@ -432,6 +432,8 @@ class SyncConfigStore with ChangeNotifier {
         iloscKg: g['ilosc_kg']?.toString() ?? '',
         cenaOpakowanie: g['cena_opakowanie']?.toString() ?? '',
         cenaPl: g['cena_pl']?.toString() ?? '',
+        cenaSprzedazy: g['cena_sprzedazy']?.toString() ?? '',
+        cenaSprzedazyJednostka: rawUnit == 'op' ? 'op' : 'kg',
       );
     }).toList();
 
