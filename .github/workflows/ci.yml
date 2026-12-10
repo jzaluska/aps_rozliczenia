@@ -1,19 +1,20 @@
-name: CI
+name: CI & Windows Build
 
 on:
   push:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_dispatch:
 
 jobs:
-  analyze-and-test:
-    name: Analyze & Test (Windows)
+  analyze-test-and-build:
+    name: Analyze, Test & Build Windows EXE
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -29,3 +30,66 @@ jobs:
 
       - name: Run unit & widget tests
         run: flutter test
+
+      - name: Resolve version from pubspec.yaml
+        id: meta
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          $line = Get-Content pubspec.yaml | Where-Object { $_ -match '^version:\s*' } | Select-Object -First 1
+          $raw = ($line -replace '^version:\s*', '').Trim()
+          $ver = ($raw -split '\+')[0].Trim()
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') {
+            $ver = '1.0.0'
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "build_number=${{ github.run_number }}" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build Windows Release (.exe)
+        if: github.event_name != 'pull_request'
+        run: |
+          flutter build windows --release --build-name=${{ steps.meta.outputs.version }} --build-number=${{ steps.meta.outputs.build_number }}
+
+      - name: Build Inno Setup Installer (.exe) & Portable ZIP
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc) {
+            $candidates = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            )
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            $innoInstaller = "$env:TEMP\innosetup6.exe"
+            Invoke-WebRequest -Uri "https://jrsoftware.org/download.php/is.exe" -OutFile $innoInstaller
+            Start-Process -FilePath $innoInstaller -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-" -Wait
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          $ver = "${{ steps.meta.outputs.version }}"
+          & $iscc "/DAppVersion=$ver" "installer\aps_rozliczenia.iss"
+
+          $setupFile = "dist\aps_rozliczenia-$ver-windows-x64-setup.exe"
+          $zipFile = "dist\aps_rozliczenia-$ver-windows-x64-portable.zip"
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath $zipFile -Force
+
+          $setupHash = (Get-FileHash -Algorithm SHA256 -Path $setupFile).Hash.ToUpper()
+          $zipHash = (Get-FileHash -Algorithm SHA256 -Path $zipFile).Hash.ToUpper()
+          @(
+            "$setupHash  $(Split-Path -Leaf $setupFile)"
+            "$zipHash  $(Split-Path -Leaf $zipFile)"
+          ) | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding UTF8
+
+      - name: Upload Windows EXE Artifacts
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: aps-rozliczenia-windows-x64
+          retention-days: 30
+          path: |
+            dist/aps_rozliczenia-*-windows-x64-setup.exe
+            dist/aps_rozliczenia-*-windows-x64-portable.zip
+            dist/SHA256SUMS.txt

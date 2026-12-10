@@ -1,6 +1,5 @@
 ; Inno Setup script for APS Rozliczenia (Windows x64)
-; Supports silent Winget and Chocolatey installations while preserving
-; per-user encrypted configuration in %APPDATA%\aps_rozliczenia.
+; Preserves per-user encrypted configuration in %APPDATA%\aps_rozliczenia.
 
 #ifndef AppVersion
   #define AppVersion "1.0.0"
@@ -13,7 +12,7 @@
 #define SourceReleaseDir "..\build\windows\x64\runner\Release"
 
 [Setup]
-; Stable GUID for clean in-place upgrades and Winget/Chocolatey uninstall detection.
+; Stable GUID for clean in-place upgrades and uninstall detection.
 AppId={{8E9A5F1D-4A34-4B76-9F83-2A5D7C6B91E4}}
 AppName={#AppName}
 AppVersion={#AppVersion}
@@ -25,7 +24,7 @@ AppUpdatesURL={#AppURL}/releases
 DefaultDirName={autopf}\APS Rozliczenia
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
-; Allow both per-user (no UAC) and per-machine (admin) installation via Winget/Chocolatey.
+; Allow both per-user (no UAC) and per-machine (admin) installation.
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog commandline
 OutputDir=..\dist

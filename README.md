@@ -10,7 +10,8 @@ Aplikacja korzysta z dwóch niezależnych baz danych:
    - Przechowuje tabelę aut, towarów, cen zakupu/sprzedaży, kosztów transportu i agencji oraz rozliczeń zysków.
    - Konfiguracja znajduje się w zakładce **Ustawienia → Baza danych MySQL**.
 2. **Symfonia (ODBC — wyłącznie odczyt `SELECT`)**
-   - Używana w zakładce **PZ** do odczytu dokumentów PZ, dostawców i sprzedaży przez lokalne źródło Windows ODBC (np. `Symfonia2`).
+   - Używana w zakładce **PZ** do odczytu dokumentów PZ, dostawców i sprzedaży z bazy Symfonia.
+   - Obsługuje **bezpośrednie połączenie (Serwer SQL + Baza danych przez `SQLDriverConnectW`)** — nie wymaga ręcznego zakładania źródła DSN w `odbcad32.exe` na drugim komputerze — oraz opcjonalnie klasyczne źródło Windows DSN (np. `Symfonia2`).
    - Każde zapytanie SQL przechodzi przez blokadę `SymfoniaPzService.assertReadOnlySql` (dozwolony wyłącznie pojedynczy `SELECT` / `WITH ... SELECT`).
    - Konfiguracja znajduje się w **Ustawienia → Symfonia (ODBC)** lub pod ikoną ustawień na zakładce **PZ**.
 
@@ -29,8 +30,18 @@ Wszystkie ustawienia użytkownika przechowywane są w profilu bieżącego użytk
 ```
 
 - Hasła i tokeny są szyfrowane natywnym Win32 API **DPAPI** (`CryptProtectData` / `CryptUnprotectData` z `crypt32.dll`, prefiks `dpapi:`).
-- Odszyfrowanie jest możliwe **wyłącznie na tym samym koncie użytkownika Windows** (skopiowanie pliku JSON na inny komputer lub konto nie pozwala odczytać haseł).
-- Aktualizacje i reinstalacje aplikacji (instalator, Winget, Chocolatey) **nie usuwają** folderu `%APPDATA%\aps_rozliczenia\`.
+- Odszyfrowanie jest możliwe **wyłącznie na tym samym koncie użytkownika Windows** (skopiowanie plików JSON z `%APPDATA%` na inny komputer nie pozwala odczytać haseł).
+- Aktualizacje i reinstalacje aplikacji (instalator `.exe`) **nie usuwają** folderu `%APPDATA%\aps_rozliczenia\`.
+
+## Przenoszenie ustawień na inny komputer (jeden plik `.apsconfig`)
+
+W zakładce **Ustawienia → Przenoszenie ustawień** dostępny jest eksport i import całej konfiguracji (MySQL, Symfonia, Google Sheets / Excel, wygląd):
+
+1. Na skonfigurowanym komputerze kliknij **Eksportuj do pliku**, wpisz hasło zabezpieczające plik i zapisz plik `.apsconfig`.
+   - Jeśli Symfonia była podłączona przez lokalne źródło Windows DSN (np. `Symfonia2`), eksporter automatycznie odczyta z rejestru Windows nazwę serwera SQL, bazę danych oraz sterownik i zapisze je w pliku eksportu.
+2. Przekaż plik `.apsconfig` oraz instalator `.exe` na drugi komputer.
+3. Po zainstalowaniu i uruchomieniu aplikacji na drugim komputerze wejdź w **Ustawienia → Importuj z pliku**, wskaż plik `.apsconfig` i podaj hasło.
+   - Połączenia zostaną zapisane lokalnie z szyfrowaniem **Windows DPAPI** nowego użytkownika, a Symfonia połączy się bezpośrednio bez ręcznej konfiguracji ODBC w Windows.
 
 ## Budowanie lokalne (Windows)
 
@@ -41,18 +52,18 @@ flutter test
 flutter build windows --release
 ```
 
-Aby zbudować lokalnie instalator `.exe` (wymaga Inno Setup 6 — np. `winget install JRSoftware.InnoSetup`):
+Aby zbudować lokalnie instalator `.exe` (wymaga Inno Setup 6):
 
 ```powershell
 iscc /DAppVersion=1.0.0 installer\aps_rozliczenia.iss
 ```
 
-## Automatyczne wydania na GitHub Releases
+## Automatyczne budowanie `.exe` na GitHub Actions
 
-Repozytorium ma skonfigurowane workflow GitHub Actions:
+Repozytorium ma skonfigurowane dwa workflow GitHub Actions:
 
-- `.github/workflows/ci.yml` — uruchamia `flutter analyze` i `flutter test` przy każdym pushu / PR.
-- `.github/workflows/release.yml` — automatycznie buduje wersję Windows x64, uruchamia testy i tworzy GitHub Release po wypchnięciu taga `vX.Y.Z` (lub ręcznie przez zakładkę **Actions → Release Windows Build → Run workflow**):
+- `.github/workflows/ci.yml` — uruchamia `flutter analyze`, `flutter test`, buduje instalator `.exe` i paczkę przenośną `.zip` przy każdym pushu do `main`/`master` (lub ręcznie przez **Actions → CI & Windows Build → Run workflow**) oraz udostępnia je w sekcji **Artifacts** uruchomienia.
+- `.github/workflows/release.yml` — uruchamiany tagiem `vX.Y.Z` (lub ręcznie przez **Actions → Release Windows Build → Run workflow**), buduje wersję Windows x64, uruchamia testy i publikuje **GitHub Release**:
 
 ```powershell
 git tag v1.0.0
@@ -60,41 +71,6 @@ git push origin v1.0.0
 ```
 
 GitHub Actions automatycznie załączy do wydania:
-- `aps_rozliczenia-X.Y.Z-windows-x64-setup.exe` — instalator Inno Setup (obsługuje tryb cichy dla Winget i Chocolatey),
+- `aps_rozliczenia-X.Y.Z-windows-x64-setup.exe` — instalator Windows (Inno Setup),
 - `aps_rozliczenia-X.Y.Z-windows-x64-portable.zip` — wersja przenośna bez instalacji,
-- `aps-rozliczenia.X.Y.Z.nupkg` — gotowa paczka Chocolatey,
-- `winget-manifests-X.Y.Z.zip` — gotowe manifesty WinGet z uzupełnioną sumą SHA-256,
 - `SHA256SUMS.txt` — sumy kontrolne SHA-256.
-
-## Dystrybucja przez Winget
-
-Szablony manifestów znajdują się w `packaging/winget/` (`APS.APSRozliczenia`).
-
-1. Po opublikowaniu wydania na GitHub pobierz `winget-manifests-X.Y.Z.zip` z GitHub Release (lub zaktualizuj lokalnie: `.\scripts\update_packaging.ps1 -Version 1.0.0 -InstallerSha256 <SHA256>`).
-2. Wyślij manifesty do repozytorium `microsoft/winget-pkgs` (lub użyj narzędzia Microsoft `wingetcreate`):
-   ```powershell
-   winget install Microsoft.WingetCreate
-   wingetcreate submit packaging\winget
-   ```
-3. Po akceptacji PR użytkownicy instalują i aktualizują aplikację poleceniem:
-   ```powershell
-   winget install APS.APSRozliczenia
-   winget upgrade APS.APSRozliczenia
-   ```
-
-> **Uwaga:** dla aplikacji wewnętrznej (firmowej) repozytorium GitHub musi być publiczne dla publicznego `winget-pkgs` / Chocolatey Community Repository, albo można udostępniać instalator w prywatnym źródle Winget / wewnętrznym serwerze NuGet dla Chocolatey.
-
-## Dystrybucja przez Chocolatey
-
-Szablon paczki znajduje się w `packaging/chocolatey/` (`aps-rozliczenia`).
-
-1. Pobierz gotowy plik `aps-rozliczenia.X.Y.Z.nupkg` z GitHub Release (lub zbuduj lokalnie po uruchomieniu `scripts/update_packaging.ps1`: `choco pack packaging\chocolatey\aps-rozliczenia.nuspec`).
-2. Opublikuj do Chocolatey Community Repository lub firmowego serwera Chocolatey/NuGet:
-   ```powershell
-   choco push dist\aps-rozliczenia.1.0.0.nupkg --source https://push.chocolatey.org/ --api-key <TWÓJ_KLUCZ_API>
-   ```
-3. Instalacja i aktualizacja u użytkowników:
-   ```powershell
-   choco install aps-rozliczenia -y
-   choco upgrade aps-rozliczenia -y
-   ```

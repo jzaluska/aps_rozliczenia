@@ -1,20 +1,26 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../dialogs/google_sheets_setup_wizard_dialog.dart';
 import '../dialogs/microsoft_excel_setup_wizard_dialog.dart';
+import '../dialogs/settings_transfer_dialogs.dart';
 import '../services/database_config_store.dart';
 import '../services/database_service.dart';
 import '../services/google_sheets_sync_service.dart';
 import '../services/microsoft_excel_sync_service.dart';
+import '../services/settings_bundle_service.dart';
 import '../services/symfonia_pz_service.dart';
 import '../services/sync_config_store.dart';
+import '../services/windows_odbc_helper.dart';
 import '../state/app_settings.dart';
 import '../state/pz_list_repository.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
 
 /// Application settings screen: theme customization (light/dark + accent color),
-/// Google Sheets / Excel connections, MySQL database credentials, and Symfonia ODBC.
+/// Google Sheets / Excel connections, MySQL database credentials, Symfonia ODBC,
+/// and single-file configuration export/import.
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
@@ -28,6 +34,8 @@ class SettingsPage extends StatefulWidget {
     this.symfoniaConnectionTester,
     this.onDatabaseSaved,
     this.onSymfoniaSaved,
+    this.pickExportFilePath,
+    this.pickImportFilePath,
   });
 
   final AppSettingsController? settingsController;
@@ -41,6 +49,8 @@ class SettingsPage extends StatefulWidget {
       symfoniaConnectionTester;
   final Future<void> Function()? onDatabaseSaved;
   final Future<void> Function(SymfoniaOdbcConfig config)? onSymfoniaSaved;
+  final Future<String?> Function()? pickExportFilePath;
+  final Future<String?> Function()? pickImportFilePath;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -81,10 +91,14 @@ class _SettingsPageState extends State<SettingsPage> {
   final TextEditingController _dbPasswordController = TextEditingController();
 
   // Symfonia ODBC form state
+  final TextEditingController _symServerController = TextEditingController();
+  final TextEditingController _symDatabaseController = TextEditingController();
   final TextEditingController _symDsnController = TextEditingController();
   final TextEditingController _symUserController = TextEditingController();
   final TextEditingController _symPasswordController = TextEditingController();
   final TextEditingController _symDriverController = TextEditingController();
+
+  bool _isTransferringSettings = false;
 
   SyncConfig _config = const SyncConfig();
   bool _configLoaded = false;
@@ -140,6 +154,8 @@ class _SettingsPageState extends State<SettingsPage> {
     _dbNameController.dispose();
     _dbUserController.dispose();
     _dbPasswordController.dispose();
+    _symServerController.dispose();
+    _symDatabaseController.dispose();
     _symDsnController.dispose();
     _symUserController.dispose();
     _symPasswordController.dispose();
@@ -165,6 +181,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   void _syncSymfoniaControllersFromConfig(SymfoniaOdbcConfig sym) {
+    _symServerController.text = sym.server;
+    _symDatabaseController.text = sym.database;
     _symDsnController.text = sym.dsn;
     _symUserController.text = sym.username;
     _symPasswordController.text = sym.password;
@@ -549,11 +567,45 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   SymfoniaOdbcConfig _readSymfoniaFromInputs() {
-    return SymfoniaOdbcConfig(
+    return _symfoniaConfig.copyWith(
+      server: _symServerController.text.trim(),
+      database: _symDatabaseController.text.trim(),
       dsn: _symDsnController.text.trim(),
       username: _symUserController.text.trim(),
       password: _symPasswordController.text,
       pathToDriver: _symDriverController.text.trim(),
+    );
+  }
+
+  void _fillSymfoniaFromWindowsDsn() {
+    final dsnName = _symDsnController.text.trim().isNotEmpty
+        ? _symDsnController.text.trim()
+        : SymfoniaOdbcConfig.defaultDsn;
+    final details = WindowsOdbcHelper.readDsnDetails(dsnName);
+    if (details == null || !details.hasServerAndDatabase) {
+      setState(() {
+        _symfoniaError =
+            'Nie znaleziono parametrów serwera dla DSN „$dsnName” w rejestrze Windows.';
+      });
+      return;
+    }
+
+    setState(() {
+      _symDsnController.text = details.dsnName;
+      _symServerController.text = details.server;
+      _symDatabaseController.text = details.database;
+      if (_symUserController.text.trim().isEmpty &&
+          details.lastUser.isNotEmpty) {
+        _symUserController.text = details.lastUser;
+      }
+      _symfoniaConfig = _symfoniaConfig.copyWith(
+        odbcDriver: details.driverName,
+        trustServerCertificate: details.trustServerCertificate,
+      );
+      _symfoniaError = null;
+    });
+    _showSnack(
+      'Wczytano serwer i bazę danych z lokalnego DSN „${details.dsnName}”.',
     );
   }
 
@@ -572,7 +624,9 @@ class _SettingsPageState extends State<SettingsPage> {
 
     try {
       if (!draft.isValid) {
-        throw const FormatException('Podaj nazwę źródła ODBC (DSN).');
+        throw const FormatException(
+          'Podaj serwer i bazę danych lub nazwę źródła ODBC (DSN).',
+        );
       }
 
       await _testSymfoniaConnection(draft);
@@ -591,7 +645,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _isEditingSymfonia = false;
       });
       _showSnack(
-        'Połączono z Symfonia ODBC (${draft.dsn}) i zapisano hasło z szyfrowaniem DPAPI.',
+        'Połączono z Symfonią (ODBC) i zapisano ustawienia z szyfrowaniem DPAPI.',
       );
     } catch (e) {
       if (!mounted) return;
@@ -600,6 +654,143 @@ class _SettingsPageState extends State<SettingsPage> {
       });
     } finally {
       if (mounted) setState(() => _isTestingSymfonia = false);
+    }
+  }
+
+  Future<void> _clearSymfoniaConfig() async {
+    await _symfonia.clearConfig();
+    if (widget.onSymfoniaSaved == null && widget.symfoniaService == null) {
+      PzListRepository.instance.clearQueryCache();
+    }
+    if (!mounted) return;
+    const cleared = SymfoniaOdbcConfig(
+      dsn: '',
+      server: '',
+      database: '',
+      odbcDriver: '',
+      username: '',
+      password: '',
+    );
+    setState(() {
+      _symfoniaConfig = cleared;
+      _syncSymfoniaControllersFromConfig(cleared);
+      _symfoniaTestPassed = false;
+      _symfoniaError = null;
+      _isEditingSymfonia = false;
+    });
+    _showSnack('Usunięto zapisane dane połączenia Symfonia (ODBC).');
+  }
+
+  Future<void> _exportSettingsToFile() async {
+    if (_isTransferringSettings) return;
+    setState(() => _isTransferringSettings = true);
+
+    try {
+      final bundle = await SettingsBundleService.collectCurrentBundle(
+        databaseStore: _dbStore,
+        symfoniaService: _symfonia,
+        syncStore: _store,
+        settingsController: _settings,
+      );
+
+      if (!mounted) return;
+      final options = await showDialog<SettingsExportOptions>(
+        context: context,
+        builder: (context) => SettingsExportDialog(bundle: bundle),
+      );
+      if (options == null || !mounted) return;
+
+      final picker =
+          widget.pickExportFilePath ?? SettingsBundleService.pickExportFilePath;
+      final targetPath = await picker();
+      if (targetPath == null || targetPath.trim().isEmpty || !mounted) return;
+
+      final encoded = SettingsBundleService.encodeBundle(
+        bundle,
+        password: options.encryptWithPassword ? options.password : null,
+      );
+      final file = File(targetPath.trim());
+      if (!file.parent.existsSync()) {
+        file.parent.createSync(recursive: true);
+      }
+      file.writeAsStringSync(encoded);
+
+      final fileName = file.uri.pathSegments.isNotEmpty
+          ? file.uri.pathSegments.last
+          : file.path;
+      _showSnack('Wyeksportowano ustawienia do pliku „$fileName”.');
+    } catch (e) {
+      _showSnack('Nie udało się wyeksportować ustawień: ${AppFormatters.cleanErrorMessage(e)}');
+    } finally {
+      if (mounted) setState(() => _isTransferringSettings = false);
+    }
+  }
+
+  Future<void> _importSettingsFromFile() async {
+    if (_isTransferringSettings) return;
+    setState(() => _isTransferringSettings = true);
+
+    try {
+      final picker =
+          widget.pickImportFilePath ?? SettingsBundleService.pickImportFilePath;
+      final sourcePath = await picker();
+      if (sourcePath == null || sourcePath.trim().isEmpty || !mounted) return;
+
+      final file = File(sourcePath.trim());
+      if (!file.existsSync()) {
+        throw StateError('Wybrany plik nie istnieje.');
+      }
+
+      final rawContent = file.readAsStringSync();
+      final fileName = file.uri.pathSegments.isNotEmpty
+          ? file.uri.pathSegments.last
+          : file.path;
+
+      if (!mounted) return;
+      final bundle = await showDialog<SettingsBundle>(
+        context: context,
+        builder: (context) => SettingsImportDialog(
+          rawContent: rawContent,
+          fileName: fileName,
+        ),
+      );
+      if (bundle == null || !mounted) return;
+
+      final summary = await SettingsBundleService.applyBundle(
+        bundle,
+        databaseStore: _dbStore,
+        symfoniaService: _symfonia,
+        syncStore: _store,
+        settingsController: _settings,
+      );
+
+      if (summary.importedDatabase) {
+        DatabaseService.instance.resetSchemaCheck();
+        if (widget.onDatabaseSaved != null) {
+          await widget.onDatabaseSaved!();
+        } else if (widget.databaseConfigStore == null) {
+          TruckRepository.instance.loadTrucks(force: true);
+        }
+      }
+
+      if (summary.importedSymfonia && bundle.symfonia != null) {
+        if (widget.onSymfoniaSaved != null) {
+          await widget.onSymfoniaSaved!(bundle.symfonia!);
+        } else if (widget.symfoniaService == null) {
+          PzListRepository.instance.updateConfigAndRefresh(bundle.symfonia!);
+        }
+      }
+
+      await _loadConfig();
+      if (!mounted) return;
+
+      _showSnack(
+        'Zaimportowano ustawienia i zabezpieczono je przez Windows DPAPI.',
+      );
+    } catch (e) {
+      _showSnack('Błąd importu ustawień: ${AppFormatters.cleanErrorMessage(e)}');
+    } finally {
+      if (mounted) setState(() => _isTransferringSettings = false);
     }
   }
 
@@ -683,6 +874,10 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                     const SizedBox(height: 22),
 
+                    // Section 0: Single-file export / import for transferring setup
+                    _buildTransferSection(scheme, textTheme),
+                    const SizedBox(height: 18),
+
                     // Section 1: Theme & accent color
                     _buildThemeSection(scheme, textTheme),
                     const SizedBox(height: 18),
@@ -708,6 +903,75 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         );
       },
+    );
+  }
+
+  Widget _buildTransferSection(ColorScheme scheme, TextTheme textTheme) {
+    final busy = _isTransferringSettings;
+
+    return Card(
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(22),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: scheme.primaryContainer.withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(
+                Icons.swap_horiz_rounded,
+                color: scheme.onPrimaryContainer,
+              ),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Przenoszenie ustawień',
+                    style: textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Eksportuj lub zaimportuj wszystkie połączenia (w tym Symfonię bez ręcznego ODBC w Windows) do jednego pliku .apsconfig.',
+                    style: textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: busy ? null : _exportSettingsToFile,
+                  icon: const Icon(Icons.upload_file_rounded, size: 18),
+                  label: const Text('Eksportuj do pliku'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: busy ? null : _importSettingsFromFile,
+                  icon: const Icon(Icons.download_rounded, size: 18),
+                  label: const Text('Importuj z pliku'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -951,46 +1215,21 @@ class _SettingsPageState extends State<SettingsPage> {
                             ),
                           ),
                           const SizedBox(width: 12),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              if (isLoggedIn) ...[
-                                FilledButton.tonalIcon(
-                                  onPressed: _startEditingConnection,
-                                  icon: const Icon(
-                                    Icons.edit_outlined,
-                                    size: 18,
-                                  ),
-                                  label: const Text('Zmień arkusz'),
-                                ),
-                                OutlinedButton.icon(
-                                  onPressed: _clearConnection,
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: scheme.error,
-                                    side: BorderSide(
-                                      color: scheme.error.withValues(alpha: 0.45),
-                                    ),
-                                  ),
-                                  icon: const Icon(
-                                    Icons.logout_rounded,
-                                    size: 18,
-                                  ),
-                                  label: const Text('Wyloguj'),
-                                ),
-                              ] else
-                                FilledButton.icon(
-                                  onPressed: _startEditingConnection,
-                                  icon: const Icon(Icons.link, size: 18),
-                                  label: const Text('Połącz arkusz'),
-                                ),
-                            ],
+                          _buildCollapsedConnectionActions(
+                            scheme: scheme,
+                            isConfigured: isLoggedIn,
+                            onEdit: _startEditingConnection,
+                            onClear: _clearConnection,
+                            clearLabel: 'Wyloguj',
+                            clearIcon: Icons.logout_rounded,
+                            connectLabel: 'Połącz arkusz',
+                            connectIcon: Icons.link,
                           ),
                         ],
                       ),
                     )
                   else ...[
-                    // Expanded edit form: shown only after clicking Połącz arkusz / Zmień arkusz
+                    // Expanded edit form: shown only after clicking Połącz arkusz / Zmień
                     LayoutBuilder(
                       builder: (context, constraints) {
                         final urlField = TextField(
@@ -1309,37 +1548,15 @@ class _SettingsPageState extends State<SettingsPage> {
                             ),
                           ),
                           const SizedBox(width: 12),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              if (isConfigured) ...[
-                                OutlinedButton.icon(
-                                  onPressed: _startEditingMicrosoft,
-                                  icon:
-                                      const Icon(Icons.edit_outlined, size: 18),
-                                  label: const Text('Zmień źródło'),
-                                ),
-                                TextButton.icon(
-                                  onPressed: _clearMicrosoftConnection,
-                                  icon: Icon(
-                                    Icons.logout_rounded,
-                                    size: 18,
-                                    color: scheme.error,
-                                  ),
-                                  label: Text(
-                                    'Wyloguj',
-                                    style: TextStyle(color: scheme.error),
-                                  ),
-                                ),
-                              ] else
-                                FilledButton.icon(
-                                  onPressed: _startEditingMicrosoft,
-                                  icon: const Icon(Icons.login_rounded,
-                                      size: 18),
-                                  label: const Text('Połącz Excel / OneDrive'),
-                                ),
-                            ],
+                          _buildCollapsedConnectionActions(
+                            scheme: scheme,
+                            isConfigured: isConfigured,
+                            onEdit: _startEditingMicrosoft,
+                            onClear: _clearMicrosoftConnection,
+                            clearLabel: 'Wyloguj',
+                            clearIcon: Icons.logout_rounded,
+                            connectLabel: 'Połącz Excel / OneDrive',
+                            connectIcon: Icons.login_rounded,
                           ),
                         ],
                       ),
@@ -1748,49 +1965,16 @@ class _SettingsPageState extends State<SettingsPage> {
                             ),
                           ),
                           const SizedBox(width: 12),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              if (configured) ...[
-                                FilledButton.tonalIcon(
-                                  onPressed: _isTestingDatabase
-                                      ? null
-                                      : _startEditingDatabase,
-                                  icon: const Icon(
-                                    Icons.edit_outlined,
-                                    size: 18,
-                                  ),
-                                  label: const Text('Zmień'),
-                                ),
-                                OutlinedButton.icon(
-                                  onPressed: _isTestingDatabase
-                                      ? null
-                                      : _clearDatabaseConfig,
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: scheme.error,
-                                    side: BorderSide(
-                                      color: scheme.error.withValues(alpha: 0.45),
-                                    ),
-                                  ),
-                                  icon: const Icon(
-                                    Icons.delete_outline_rounded,
-                                    size: 18,
-                                  ),
-                                  label: const Text('Wyczyść'),
-                                ),
-                              ] else
-                                FilledButton.icon(
-                                  onPressed: _isTestingDatabase
-                                      ? null
-                                      : _startEditingDatabase,
-                                  icon: const Icon(
-                                    Icons.link,
-                                    size: 18,
-                                  ),
-                                  label: const Text('Konfiguruj bazę'),
-                                ),
-                            ],
+                          _buildCollapsedConnectionActions(
+                            scheme: scheme,
+                            isConfigured: configured,
+                            busy: _isTestingDatabase,
+                            onEdit: _startEditingDatabase,
+                            onClear: _clearDatabaseConfig,
+                            clearLabel: 'Wyczyść',
+                            clearIcon: Icons.delete_outline_rounded,
+                            connectLabel: 'Konfiguruj bazę',
+                            connectIcon: Icons.link,
                           ),
                         ],
                       ),
@@ -1932,6 +2116,21 @@ class _SettingsPageState extends State<SettingsPage> {
                               : _cancelEditingDatabase,
                           child: const Text('Anuluj'),
                         ),
+                        if (configured)
+                          TextButton.icon(
+                            onPressed: _isTestingDatabase
+                                ? null
+                                : _clearDatabaseConfig,
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                              color: scheme.error,
+                            ),
+                            label: Text(
+                              'Wyczyść',
+                              style: TextStyle(color: scheme.error),
+                            ),
+                          ),
                       ],
                     ),
                   ],
@@ -2077,33 +2276,74 @@ class _SettingsPageState extends State<SettingsPage> {
                             ),
                           ),
                           const SizedBox(width: 12),
-                          if (configured)
-                            FilledButton.tonalIcon(
-                              onPressed: _isTestingSymfonia
-                                  ? null
-                                  : _startEditingSymfonia,
-                              icon: const Icon(Icons.edit_outlined, size: 18),
-                              label: const Text('Zmień'),
-                            )
-                          else
-                            FilledButton.icon(
-                              onPressed: _isTestingSymfonia
-                                  ? null
-                                  : _startEditingSymfonia,
-                              icon: const Icon(Icons.link, size: 18),
-                              label: const Text('Konfiguruj ODBC'),
-                            ),
+                          _buildCollapsedConnectionActions(
+                            scheme: scheme,
+                            isConfigured: configured,
+                            busy: _isTestingSymfonia,
+                            onEdit: _startEditingSymfonia,
+                            onClear: _clearSymfoniaConfig,
+                            clearLabel: 'Wyczyść',
+                            clearIcon: Icons.delete_outline_rounded,
+                            connectLabel: 'Konfiguruj ODBC',
+                            connectIcon: Icons.link,
+                          ),
                         ],
                       ),
                     )
                   else ...[
-                    TextField(
-                      controller: _symDsnController,
-                      decoration: const InputDecoration(
-                        labelText: 'Nazwa DSN (ODBC)',
-                        hintText: 'Symfonia2',
-                        prefixIcon: Icon(Icons.settings_ethernet_rounded),
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: TextField(
+                            controller: _symServerController,
+                            decoration: const InputDecoration(
+                              labelText: 'Serwer SQL (zalecane)',
+                              hintText: r'np. SERWER\SQLEXPRESS',
+                              prefixIcon: Icon(Icons.dns_outlined),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            controller: _symDatabaseController,
+                            decoration: const InputDecoration(
+                              labelText: 'Baza danych',
+                              hintText: 'Symfonia4',
+                              prefixIcon: Icon(Icons.table_chart_outlined),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _symDsnController,
+                            decoration: const InputDecoration(
+                              labelText: 'Nazwa DSN (ODBC)',
+                              hintText:
+                                  'Symfonia2 (opcjonalnie, jeśli podano serwer i bazę)',
+                              prefixIcon: Icon(Icons.settings_ethernet_rounded),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        OutlinedButton.icon(
+                          onPressed: _isTestingSymfonia
+                              ? null
+                              : _fillSymfoniaFromWindowsDsn,
+                          icon: const Icon(
+                            Icons.manage_search_rounded,
+                            size: 18,
+                          ),
+                          label: const Text('Z DSN Windows'),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 12),
                     Row(
@@ -2166,7 +2406,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            'Wyłącznie odczyt (SELECT). Hasło szyfrowane per użytkownik Windows (DPAPI).',
+                            'Po podaniu serwera i bazy aplikacja łączy się bezpośrednio (bez konfiguracji DSN w Windows). Wyłącznie odczyt (SELECT), hasło szyfrowane DPAPI.',
                             style: textTheme.bodySmall?.copyWith(
                               color: scheme.onSurfaceVariant,
                             ),
@@ -2216,12 +2456,67 @@ class _SettingsPageState extends State<SettingsPage> {
                               : _cancelEditingSymfonia,
                           child: const Text('Anuluj'),
                         ),
+                        if (configured)
+                          TextButton.icon(
+                            onPressed: _isTestingSymfonia
+                                ? null
+                                : _clearSymfoniaConfig,
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                              color: scheme.error,
+                            ),
+                            label: Text(
+                              'Wyczyść',
+                              style: TextStyle(color: scheme.error),
+                            ),
+                          ),
                       ],
                     ),
                   ],
                 ],
               ),
       ),
+    );
+  }
+
+  Widget _buildCollapsedConnectionActions({
+    required ColorScheme scheme,
+    required bool isConfigured,
+    bool busy = false,
+    required VoidCallback onEdit,
+    required VoidCallback onClear,
+    required String clearLabel,
+    required IconData clearIcon,
+    required String connectLabel,
+    required IconData connectIcon,
+  }) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        if (isConfigured) ...[
+          FilledButton.tonalIcon(
+            onPressed: busy ? null : onEdit,
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            label: const Text('Zmień'),
+          ),
+          OutlinedButton.icon(
+            onPressed: busy ? null : onClear,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: scheme.error,
+              side: BorderSide(color: scheme.error.withValues(alpha: 0.45)),
+            ),
+            icon: Icon(clearIcon, size: 18),
+            label: Text(clearLabel),
+          ),
+        ] else
+          FilledButton.icon(
+            onPressed: busy ? null : onEdit,
+            icon: Icon(connectIcon, size: 18),
+            label: Text(connectLabel),
+          ),
+      ],
     );
   }
 }

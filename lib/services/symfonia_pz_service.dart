@@ -8,11 +8,20 @@ import 'package:flutter/foundation.dart';
 import '../utils/pz_calculator.dart';
 import 'app_data_paths.dart';
 import 'windows_dpapi_crypto.dart';
+import 'windows_odbc_helper.dart';
 
 /// Connection settings for read-only ODBC access to the Symfonia database.
+///
+/// Supports both direct DSN-less connections ([server] + [database] via
+/// `SQLDriverConnectW`, which requires zero manual `odbcad32.exe` setup) and
+/// traditional Windows DSN names ([dsn]).
 class SymfoniaOdbcConfig {
   const SymfoniaOdbcConfig({
     this.dsn = defaultDsn,
+    this.server = '',
+    this.database = '',
+    this.odbcDriver = '',
+    this.trustServerCertificate = true,
     this.username = defaultUsername,
     this.password = defaultPassword,
     this.pathToDriver = '',
@@ -23,20 +32,36 @@ class SymfoniaOdbcConfig {
   static const String defaultPassword = '';
 
   final String dsn;
+  final String server;
+  final String database;
+  final String odbcDriver;
+  final bool trustServerCertificate;
   final String username;
   final String password;
   final String pathToDriver;
 
-  bool get isValid => dsn.trim().isNotEmpty;
+  bool get isDirectConfigured =>
+      server.trim().isNotEmpty && database.trim().isNotEmpty;
+
+  bool get isValid => isDirectConfigured || dsn.trim().isNotEmpty;
 
   SymfoniaOdbcConfig copyWith({
     String? dsn,
+    String? server,
+    String? database,
+    String? odbcDriver,
+    bool? trustServerCertificate,
     String? username,
     String? password,
     String? pathToDriver,
   }) {
     return SymfoniaOdbcConfig(
       dsn: dsn ?? this.dsn,
+      server: server ?? this.server,
+      database: database ?? this.database,
+      odbcDriver: odbcDriver ?? this.odbcDriver,
+      trustServerCertificate:
+          trustServerCertificate ?? this.trustServerCertificate,
       username: username ?? this.username,
       password: password ?? this.password,
       pathToDriver: pathToDriver ?? this.pathToDriver,
@@ -45,6 +70,10 @@ class SymfoniaOdbcConfig {
 
   Map<String, dynamic> toProtectedJson() => {
         'dsn': dsn.trim(),
+        'server': server.trim(),
+        'database': database.trim(),
+        'odbcDriver': odbcDriver.trim(),
+        'trustServerCertificate': trustServerCertificate,
         'username': username.trim(),
         'password': WindowsDpapiCrypto.protect(password),
         'pathToDriver': pathToDriver.trim(),
@@ -53,14 +82,33 @@ class SymfoniaOdbcConfig {
   Map<String, dynamic> toJson() => toProtectedJson();
 
   factory SymfoniaOdbcConfig.fromJson(Map<String, dynamic> json) {
+    final hasDsnKey = json.containsKey('dsn');
     final dsn = json['dsn']?.toString().trim() ?? '';
+    final server = json['server']?.toString().trim() ?? '';
+    final database = json['database']?.toString().trim() ?? '';
+    final odbcDriver = json['odbcDriver']?.toString().trim() ?? '';
+    final trustCertRaw = json['trustServerCertificate'];
+    final trustCert = trustCertRaw is bool
+        ? trustCertRaw
+        : (trustCertRaw?.toString().toLowerCase() != 'false');
     final username = json['username']?.toString().trim() ?? '';
     final rawPassword = json['password']?.toString();
     final password = rawPassword == null
         ? defaultPassword
         : WindowsDpapiCrypto.unprotect(rawPassword);
+
+    final resolvedDsn = dsn.isNotEmpty
+        ? dsn
+        : (hasDsnKey || (server.isNotEmpty && database.isNotEmpty)
+            ? ''
+            : defaultDsn);
+
     return SymfoniaOdbcConfig(
-      dsn: dsn.isNotEmpty ? dsn : defaultDsn,
+      dsn: resolvedDsn,
+      server: server,
+      database: database,
+      odbcDriver: odbcDriver,
+      trustServerCertificate: trustCert,
       username: username.isNotEmpty ? username : defaultUsername,
       password: password,
       pathToDriver: json['pathToDriver']?.toString().trim() ?? '',
@@ -295,15 +343,48 @@ class SymfoniaPzService implements SymfoniaPzClient {
   SymfoniaOdbcConfig _envFallbackConfig() {
     final env = Platform.environment;
     final envDsn = (env['SYMFONIA_DSN'] ?? '').trim();
+    final envServer = (env['SYMFONIA_SERVER'] ?? '').trim();
+    final envDb = (env['SYMFONIA_DATABASE'] ?? '').trim();
+    final envOdbcDriver = (env['SYMFONIA_DRIVER'] ?? '').trim();
     final envUser = (env['SYMFONIA_USER'] ?? '').trim();
-    final envPass = env['SYMFONIA_PASSWORD'];
+    final envPass = env['SYMFONIA_PASSWORD'] ?? '';
     final envDriver = (env['SYMFONIA_ODBC_DRIVER_PATH'] ?? '').trim();
 
     return SymfoniaOdbcConfig(
-      dsn: envDsn.isNotEmpty ? envDsn : SymfoniaOdbcConfig.defaultDsn,
+      dsn: envDsn,
+      server: envServer,
+      database: envDb,
+      odbcDriver: envOdbcDriver,
       username: envUser.isNotEmpty ? envUser : SymfoniaOdbcConfig.defaultUsername,
-      password: envPass ?? SymfoniaOdbcConfig.defaultPassword,
+      password: envPass,
       pathToDriver: envDriver,
+    );
+  }
+
+  /// Enriches a DSN-based config with Server, Database and Driver name read
+  /// from the current Windows Registry (`HKCU/HKLM ODBC.INI`), enabling
+  /// seamless export to another computer without manual `odbcad32.exe` setup.
+  static SymfoniaOdbcConfig enrichFromWindowsRegistry(
+    SymfoniaOdbcConfig config, {
+    OdbcDsnDetails? Function(String dsn)? dsnReader,
+  }) {
+    final dsn = config.dsn.trim();
+    if (dsn.isEmpty) return config;
+    final details = (dsnReader ?? WindowsOdbcHelper.readDsnDetails)(dsn);
+    if (details == null) return config;
+
+    return config.copyWith(
+      server: config.server.trim().isNotEmpty ? config.server : details.server,
+      database: config.database.trim().isNotEmpty
+          ? config.database
+          : details.database,
+      odbcDriver: config.odbcDriver.trim().isNotEmpty
+          ? config.odbcDriver
+          : details.driverName,
+      trustServerCertificate: details.trustServerCertificate,
+      username: config.username.trim().isNotEmpty
+          ? config.username
+          : details.lastUser,
     );
   }
 
@@ -332,6 +413,14 @@ class SymfoniaPzService implements SymfoniaPzClient {
     );
   }
 
+  /// Removes the saved Symfonia ODBC config file.
+  Future<void> clearConfig() async {
+    final file = _configFile;
+    if (file.existsSync()) {
+      file.deleteSync();
+    }
+  }
+
   /// Tests read-only ODBC connectivity to Symfonia using a `SELECT 1` probe.
   Future<void> testConnection(SymfoniaOdbcConfig config) async {
     final resolved = await _resolveConfig(config);
@@ -349,7 +438,9 @@ class SymfoniaPzService implements SymfoniaPzClient {
 
     final config = overrideConfig ?? await loadConfig();
     if (!config.isValid) {
-      throw StateError('Podaj nazwę źródła ODBC (DSN) dla bazy Symfonia.');
+      throw StateError(
+        'Podaj serwer i bazę danych lub nazwę źródła ODBC (DSN) dla bazy Symfonia.',
+      );
     }
     return config;
   }
@@ -378,29 +469,57 @@ class SymfoniaPzService implements SymfoniaPzClient {
   /// Opens a short-lived ODBC connection inside a worker isolate.
   ///
   /// `dart_odbc` calls synchronous blocking FFI functions (`SQLConnectW`,
-  /// `SQLExecDirectW`, `SQLDisconnect`), so executing them via [Isolate.run]
-  /// keeps the Flutter UI isolate responsive and animations at 60 FPS.
+  /// `SQLDriverConnectW`, `SQLExecDirectW`, `SQLDisconnect`), so executing them
+  /// via [Isolate.run] keeps the Flutter UI isolate responsive at 60 FPS.
   static Future<T> _withWorkerOdbcConnection<T>(
     SymfoniaOdbcConfig config,
     Future<T> Function(DartOdbc odbc) action,
   ) async {
     final driverPath = config.pathToDriver.trim();
+    final dsn = config.dsn.trim();
     final odbc = DartOdbc(
-      dsn: config.dsn.trim(),
+      dsn: dsn.isEmpty ? null : dsn,
       pathToDriver: driverPath.isEmpty ? null : driverPath,
     );
 
     var connected = false;
     try {
-      await odbc.connect(
-        username: config.username.trim(),
-        password: config.password,
-      );
+      if (config.isDirectConfigured) {
+        final connStr = WindowsOdbcHelper.buildDirectConnectionString(
+          server: config.server,
+          database: config.database,
+          username: config.username,
+          password: config.password,
+          preferredDriver: config.odbcDriver,
+          trustServerCertificate: config.trustServerCertificate,
+        );
+        try {
+          await odbc.connectWithConnectionString(connStr);
+        } on ODBCException {
+          // If a local Windows DSN also exists with custom attributes, fall back to it.
+          if (dsn.isNotEmpty && WindowsOdbcHelper.readDsnDetails(dsn) != null) {
+            await odbc.connect(
+              username: config.username.trim(),
+              password: config.password,
+            );
+          } else {
+            rethrow;
+          }
+        }
+      } else {
+        await odbc.connect(
+          username: config.username.trim(),
+          password: config.password,
+        );
+      }
       connected = true;
       return await action(odbc);
     } on ODBCException catch (e) {
+      final target = config.isDirectConfigured
+          ? '${config.server.trim()}/${config.database.trim()}'
+          : dsn;
       throw StateError(
-        'Błąd połączenia ODBC (${config.dsn}): ${e.message}',
+        'Błąd połączenia ODBC ($target): ${e.message}',
       );
     } finally {
       if (connected) {

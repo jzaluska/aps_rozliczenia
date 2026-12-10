@@ -562,7 +562,7 @@ void main() {
   });
 
   testWidgets(
-      'SettingsPage shows clean logged-in state without exposing URL/token until Zmień arkusz',
+      'SettingsPage shows clean logged-in state without exposing URL/token until Zmień',
       (tester) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -587,12 +587,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Jesteś zalogowany do Arkusza Google'), findsOneWidget);
-    expect(find.text('Zmień arkusz'), findsOneWidget);
+    expect(find.text('Zmień'), findsOneWidget);
     expect(find.text('Wyloguj'), findsOneWidget);
     expect(find.textContaining('script.google.com'), findsNothing);
     expect(find.text('Link Web App (Google Apps Script)'), findsNothing);
 
-    await tester.tap(find.text('Zmień arkusz'));
+    await tester.tap(find.text('Zmień'));
     await tester.pumpAndSettle();
     expect(find.text('Link Web App (Google Apps Script)'), findsOneWidget);
   });
@@ -764,13 +764,41 @@ void main() {
       expect(find.text('Microsoft Excel / OneDrive'), findsOneWidget);
       expect(find.text('Tylko odczyt'), findsOneWidget);
       expect(find.text('Połączono z arkuszem Excel'), findsOneWidget);
-      expect(find.text('Zmień źródło'), findsOneWidget);
 
-      // Raw file path input is hidden until user clicks "Zmień źródło".
+      final excelCard = find.ancestor(
+        of: find.text('Microsoft Excel / OneDrive'),
+        matching: find.byType(Card),
+      );
+      final excelChangeBtn = find.descendant(
+        of: excelCard,
+        matching: find.text('Zmień'),
+      );
+      final excelLogoutBtn = find.descendant(
+        of: excelCard,
+        matching: find.text('Wyloguj'),
+      );
+      expect(excelChangeBtn, findsOneWidget);
+      expect(excelLogoutBtn, findsOneWidget);
+      expect(
+        find.ancestor(
+          of: excelChangeBtn,
+          matching: find.bySubtype<FilledButton>(),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.ancestor(
+          of: excelLogoutBtn,
+          matching: find.bySubtype<OutlinedButton>(),
+        ),
+        findsOneWidget,
+      );
+
+      // Raw file path input is hidden until user clicks "Zmień".
       expect(find.text('Ścieżka do pliku Excel (.xlsx)'), findsNothing);
 
-      await tester.ensureVisible(find.text('Zmień źródło'));
-      await tester.tap(find.text('Zmień źródło'));
+      await tester.ensureVisible(excelChangeBtn);
+      await tester.tap(excelChangeBtn);
       await tester.pumpAndSettle();
 
       expect(find.text('Plik na dysku / OneDrive'), findsOneWidget);

@@ -16,12 +16,12 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build Windows x64 Installer & Packages
+    name: Build Windows x64 EXE & Publish Release
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve release version
         id: meta
@@ -74,24 +74,20 @@ jobs:
             $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
           }
           if (-not $iscc) {
-            choco install innosetup -y --no-progress
+            $innoInstaller = "$env:TEMP\innosetup6.exe"
+            Invoke-WebRequest -Uri "https://jrsoftware.org/download.php/is.exe" -OutFile $innoInstaller
+            Start-Process -FilePath $innoInstaller -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-" -Wait
             $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           }
           & $iscc "/DAppVersion=${{ steps.meta.outputs.version }}" "installer\aps_rozliczenia.iss"
 
-      - name: Create Portable ZIP Archive
-        shell: pwsh
-        run: |
-          $ver = "${{ steps.meta.outputs.version }}"
-          $zipPath = "dist\aps_rozliczenia-$ver-windows-x64-portable.zip"
-          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath $zipPath -Force
-
-      - name: Compute SHA-256 checksums & generate Winget / Chocolatey packages
+      - name: Create Portable ZIP Archive & SHA-256 Checksums
         shell: pwsh
         run: |
           $ver = "${{ steps.meta.outputs.version }}"
           $setupFile = "dist\aps_rozliczenia-$ver-windows-x64-setup.exe"
           $zipFile = "dist\aps_rozliczenia-$ver-windows-x64-portable.zip"
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath $zipFile -Force
 
           $setupHash = (Get-FileHash -Algorithm SHA256 -Path $setupFile).Hash.ToUpper()
           $zipHash = (Get-FileHash -Algorithm SHA256 -Path $zipFile).Hash.ToUpper()
@@ -101,17 +97,18 @@ jobs:
             "$zipHash  $(Split-Path -Leaf $zipFile)"
           ) | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding UTF8
 
-          # Stamp version + SHA256 into Winget and Chocolatey packaging manifests
-          & .\scripts\update_packaging.ps1 -Version $ver -InstallerSha256 $setupHash -Repo "${{ github.repository }}"
-
-          # Pack Chocolatey .nupkg
-          choco pack "packaging\chocolatey\aps-rozliczenia.nuspec" --version $ver --outputdirectory dist
-
-          # Archive ready-to-submit Winget manifests
-          Compress-Archive -Path "packaging\winget\*" -DestinationPath "dist\winget-manifests-$ver.zip" -Force
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: aps-rozliczenia-${{ steps.meta.outputs.version }}-windows-x64
+          retention-days: 30
+          path: |
+            dist/aps_rozliczenia-*-windows-x64-setup.exe
+            dist/aps_rozliczenia-*-windows-x64-portable.zip
+            dist/SHA256SUMS.txt
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: APS Rozliczenia ${{ steps.meta.outputs.tag }}
@@ -119,6 +116,4 @@ jobs:
           files: |
             dist/aps_rozliczenia-*-windows-x64-setup.exe
             dist/aps_rozliczenia-*-windows-x64-portable.zip
-            dist/aps-rozliczenia.*.nupkg
-            dist/winget-manifests-*.zip
             dist/SHA256SUMS.txt
