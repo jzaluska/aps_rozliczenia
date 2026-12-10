@@ -507,31 +507,7 @@ class _SettingsPageState extends State<SettingsPage> {
         _dbTestPassed = true;
         _isEditingDatabase = false;
       });
-      _showSnack(
-        'Połączono z bazą MySQL „${draft.database}” i zapisano bezpiecznie (Windows DPAPI).',
-      );
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _databaseError = AppFormatters.cleanErrorMessage(e);
-      });
-    } finally {
-      if (mounted) setState(() => _isTestingDatabase = false);
-    }
-  }
-
-  Future<void> _testCurrentDatabase() async {
-    setState(() {
-      _isTestingDatabase = true;
-      _databaseError = null;
-      _dbTestPassed = false;
-    });
-
-    try {
-      await _testDatabaseConnection(_dbConfig);
-      if (!mounted) return;
-      setState(() => _dbTestPassed = true);
-      _showSnack('Połączenie z bazą MySQL „${_dbConfig.database}” działa poprawnie.');
+      _showSnack('Połączono z bazą MySQL i zapisano ustawienia.');
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -627,28 +603,6 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  Future<void> _testCurrentSymfonia() async {
-    setState(() {
-      _isTestingSymfonia = true;
-      _symfoniaError = null;
-      _symfoniaTestPassed = false;
-    });
-
-    try {
-      await _testSymfoniaConnection(_symfoniaConfig);
-      if (!mounted) return;
-      setState(() => _symfoniaTestPassed = true);
-      _showSnack('Połączenie ODBC (${_symfoniaConfig.dsn}) działa poprawnie.');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _symfoniaError = AppFormatters.cleanErrorMessage(e);
-      });
-    } finally {
-      if (mounted) setState(() => _isTestingSymfonia = false);
-    }
-  }
-
   Future<void> _openSetupWizard() async {
     await showDialog<void>(
       context: context,
@@ -717,7 +671,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                 ),
                               ),
                               Text(
-                                'Wygląd aplikacji, połączenia z bazami danych (MySQL, Symfonia ODBC) oraz arkuszami',
+                                'Wygląd aplikacji, połączenia z arkuszami oraz bazami danych',
                                 style: textTheme.bodyMedium?.copyWith(
                                   color: scheme.onSurfaceVariant,
                                 ),
@@ -1666,16 +1620,17 @@ class _SettingsPageState extends State<SettingsPage> {
         isDark ? const Color(0xFF144722) : const Color(0xFF9DE2AC);
     final statusGreenFg =
         isDark ? const Color(0xFFB5F0C1) : const Color(0xFF063815);
-    final statusWarnBg =
-        isDark ? const Color(0xFF4D3B00) : const Color(0xFFFFF3C4);
+    final statusWarnBg = isDark
+        ? const Color(0xFF4D3B00).withValues(alpha: 0.65)
+        : const Color(0xFFFFF3C4);
     final statusWarnFg =
         isDark ? const Color(0xFFFFDF8E) : const Color(0xFF3E2D00);
 
     final badgeBg = configured ? statusGreenBg : statusWarnBg;
     final badgeFg = configured ? statusGreenFg : statusWarnFg;
-    final badgeText = _dbTestPassed
-        ? 'Połączono: ${_dbConfig.database}'
-        : (configured ? 'Skonfigurowano' : 'Brak konfiguracji');
+    final badgeText = !configured
+        ? 'Niepołączono'
+        : (_dbTestPassed ? 'Połączono' : 'Skonfigurowano');
 
     return Card(
       elevation: 0,
@@ -1688,60 +1643,31 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: !_dbLoaded
-            ? const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(16),
-                  child: CircularProgressIndicator(),
-                ),
+            ? const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: CircularProgressIndicator()),
               )
             : Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Icon(Icons.storage_rounded,
-                          color: scheme.primary, size: 22),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Baza danych MySQL',
-                          style: textTheme.titleMedium,
-                        ),
+                      Icon(
+                        Icons.storage_rounded,
+                        color: scheme.primary,
+                        size: 22,
+                      ),
+                      Text(
+                        'Baza danych MySQL',
+                        style: textTheme.titleMedium,
                       ),
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: scheme.secondaryContainer,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.lock_outline_rounded,
-                              size: 13,
-                              color: scheme.onSecondaryContainer,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Windows DPAPI',
-                              style: TextStyle(
-                                color: scheme.onSecondaryContainer,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 11,
-                          vertical: 5,
+                          vertical: 4,
                         ),
                         decoration: BoxDecoration(
                           color: badgeBg,
@@ -1750,59 +1676,59 @@ class _SettingsPageState extends State<SettingsPage> {
                         child: Text(
                           badgeText,
                           style: TextStyle(
-                            color: badgeFg,
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
+                            color: badgeFg,
                           ),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Główna baza aplikacji (auta, towary, ceny, zyski). Dane logowania są przechowywane w profilu użytkownika Windows (%APPDATA%\\aps_rozliczenia) z szyfrowaniem hasła Windows DPAPI — poza folderem programu.',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
                   const SizedBox(height: 16),
 
-                  if (!_isEditingDatabase) ...[
+                  // Collapsed summary: hides server, database, user and encryption details until editing
+                  if (!_isEditingDatabase)
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
+                        horizontal: 16,
+                        vertical: 14,
                       ),
                       decoration: BoxDecoration(
-                        color: configured
-                            ? scheme.surface
-                            : scheme.surfaceContainerHighest
-                                .withValues(alpha: 0.45),
-                        borderRadius: BorderRadius.circular(14),
+                        color: scheme.surface,
+                        borderRadius: BorderRadius.circular(16),
                         border: Border.all(
-                          color: scheme.outlineVariant.withValues(alpha: 0.7),
+                          color: scheme.outlineVariant.withValues(alpha: 0.65),
                         ),
                       ),
                       child: Row(
                         children: [
-                          Icon(
-                            configured
-                                ? Icons.verified_user_outlined
-                                : Icons.dns_outlined,
-                            color: configured
-                                ? statusGreenFg
-                                : scheme.onSurfaceVariant,
-                            size: 20,
+                          Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: configured
+                                  ? statusGreenBg.withValues(alpha: 0.65)
+                                  : statusWarnBg.withValues(alpha: 0.75),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(
+                              configured
+                                  ? Icons.check_circle_outline
+                                  : Icons.dns_outlined,
+                              color: configured ? statusGreenFg : statusWarnFg,
+                            ),
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 14),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
                                   configured
-                                      ? '${_dbConfig.host}:${_dbConfig.port} / ${_dbConfig.database}'
-                                      : 'Połączenie z bazą MySQL nie jest jeszcze skonfigurowane',
+                                      ? (_dbTestPassed
+                                          ? 'Połączono z bazą MySQL'
+                                          : 'Baza MySQL jest skonfigurowana')
+                                      : 'Brak połączenia z bazą MySQL',
                                   style: textTheme.titleSmall?.copyWith(
                                     fontWeight: FontWeight.w700,
                                   ),
@@ -1810,89 +1736,66 @@ class _SettingsPageState extends State<SettingsPage> {
                                 const SizedBox(height: 2),
                                 Text(
                                   configured
-                                      ? 'Użytkownik: ${_dbConfig.user}  •  Hasło zaszyfrowane per użytkownik Windows'
-                                      : 'Kliknij „Konfiguruj bazę”, aby wprowadzić dane serwera MySQL.',
+                                      ? 'Kliknij „Zmień”, aby podejrzeć lub edytować dane połączenia.'
+                                      : 'Skonfiguruj serwer MySQL, aby wczytywać auta i rozliczenia.',
                                   style: textTheme.bodySmall?.copyWith(
                                     color: scheme.onSurfaceVariant,
                                   ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ],
                             ),
                           ),
+                          const SizedBox(width: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              if (configured) ...[
+                                FilledButton.tonalIcon(
+                                  onPressed: _isTestingDatabase
+                                      ? null
+                                      : _startEditingDatabase,
+                                  icon: const Icon(
+                                    Icons.edit_outlined,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Zmień'),
+                                ),
+                                OutlinedButton.icon(
+                                  onPressed: _isTestingDatabase
+                                      ? null
+                                      : _clearDatabaseConfig,
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: scheme.error,
+                                    side: BorderSide(
+                                      color: scheme.error.withValues(alpha: 0.45),
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Wyczyść'),
+                                ),
+                              ] else
+                                FilledButton.icon(
+                                  onPressed: _isTestingDatabase
+                                      ? null
+                                      : _startEditingDatabase,
+                                  icon: const Icon(
+                                    Icons.link,
+                                    size: 18,
+                                  ),
+                                  label: const Text('Konfiguruj bazę'),
+                                ),
+                            ],
+                          ),
                         ],
                       ),
-                    ),
-                    if (_databaseError != null) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        _databaseError!,
-                        style: textTheme.bodySmall?.copyWith(
-                          color: scheme.error,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 14),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        if (configured)
-                          FilledButton.tonalIcon(
-                            onPressed: _isTestingDatabase
-                                ? null
-                                : _startEditingDatabase,
-                            icon: const Icon(Icons.edit_outlined, size: 18),
-                            label: const Text('Zmień połączenie'),
-                          )
-                        else
-                          FilledButton.icon(
-                            onPressed: _isTestingDatabase
-                                ? null
-                                : _startEditingDatabase,
-                            icon: const Icon(Icons.storage_rounded, size: 18),
-                            label: const Text('Konfiguruj bazę'),
-                          ),
-                        if (configured)
-                          OutlinedButton.icon(
-                            onPressed: _isTestingDatabase
-                                ? null
-                                : _testCurrentDatabase,
-                            icon: _isTestingDatabase
-                                ? const SizedBox(
-                                    width: 15,
-                                    height: 15,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(Icons.network_check_rounded,
-                                    size: 18),
-                            label: Text(
-                              _isTestingDatabase
-                                  ? 'Sprawdzanie...'
-                                  : 'Testuj połączenie',
-                            ),
-                          ),
-                        if (configured)
-                          TextButton.icon(
-                            onPressed: _isTestingDatabase
-                                ? null
-                                : _clearDatabaseConfig,
-                            icon: Icon(
-                              Icons.delete_outline_rounded,
-                              size: 18,
-                              color: scheme.error,
-                            ),
-                            label: Text(
-                              'Wyczyść',
-                              style: TextStyle(color: scheme.error),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ] else ...[
+                    )
+                  else ...[
                     Row(
                       children: [
                         Expanded(
@@ -1968,6 +1871,25 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.lock_outline_rounded,
+                          size: 14,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Zapis per użytkownik Windows (%APPDATA%\\aps_rozliczenia) z szyfrowaniem hasła Windows DPAPI.',
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                     if (_databaseError != null) ...[
                       const SizedBox(height: 12),
                       Text(
@@ -2027,16 +1949,17 @@ class _SettingsPageState extends State<SettingsPage> {
         isDark ? const Color(0xFF144722) : const Color(0xFF9DE2AC);
     final statusGreenFg =
         isDark ? const Color(0xFFB5F0C1) : const Color(0xFF063815);
-    final statusWarnBg =
-        isDark ? const Color(0xFF4D3B00) : const Color(0xFFFFF3C4);
+    final statusWarnBg = isDark
+        ? const Color(0xFF4D3B00).withValues(alpha: 0.65)
+        : const Color(0xFFFFF3C4);
     final statusWarnFg =
         isDark ? const Color(0xFFFFDF8E) : const Color(0xFF3E2D00);
 
     final badgeBg = configured ? statusGreenBg : statusWarnBg;
     final badgeFg = configured ? statusGreenFg : statusWarnFg;
-    final badgeText = _symfoniaTestPassed
-        ? 'Połączono: ${_symfoniaConfig.dsn}'
-        : (configured ? 'DSN: ${_symfoniaConfig.dsn}' : 'Brak DSN');
+    final badgeText = !configured
+        ? 'Niepołączono'
+        : (_symfoniaTestPassed ? 'Połączono' : 'Skonfigurowano');
 
     return Card(
       elevation: 0,
@@ -2049,49 +1972,31 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Padding(
         padding: const EdgeInsets.all(20),
         child: !_symfoniaLoaded
-            ? const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(16),
-                  child: CircularProgressIndicator(),
-                ),
+            ? const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: CircularProgressIndicator()),
               )
             : Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Icon(Icons.settings_ethernet_rounded,
-                          color: scheme.primary, size: 22),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Symfonia (ODBC — dokumenty PZ)',
-                          style: textTheme.titleMedium,
-                        ),
+                      Icon(
+                        Icons.settings_ethernet_rounded,
+                        color: scheme.primary,
+                        size: 22,
+                      ),
+                      Text(
+                        'Symfonia (ODBC)',
+                        style: textTheme.titleMedium,
                       ),
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: scheme.secondaryContainer,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          'Tylko odczyt (SELECT)',
-                          style: TextStyle(
-                            color: scheme.onSecondaryContainer,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 11,
-                          vertical: 5,
+                          vertical: 4,
                         ),
                         decoration: BoxDecoration(
                           color: badgeBg,
@@ -2100,117 +2005,98 @@ class _SettingsPageState extends State<SettingsPage> {
                         child: Text(
                           badgeText,
                           style: TextStyle(
-                            color: badgeFg,
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
+                            color: badgeFg,
                           ),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Połączenie ze źródłem ODBC Windows dla zakładki PZ. Aplikacja wysyła wyłącznie zapytania SELECT (brak zapisu do Symfonii), a hasło jest szyfrowane w profilu użytkownika (Windows DPAPI).',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
                   const SizedBox(height: 16),
 
-                  if (!_isEditingSymfonia) ...[
+                  // Collapsed summary: hides DSN, user and encryption details until editing
+                  if (!_isEditingSymfonia)
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
+                        horizontal: 16,
+                        vertical: 14,
                       ),
                       decoration: BoxDecoration(
                         color: scheme.surface,
-                        borderRadius: BorderRadius.circular(14),
+                        borderRadius: BorderRadius.circular(16),
                         border: Border.all(
-                          color: scheme.outlineVariant.withValues(alpha: 0.7),
+                          color: scheme.outlineVariant.withValues(alpha: 0.65),
                         ),
                       ),
                       child: Row(
                         children: [
-                          Icon(
-                            Icons.cable_rounded,
-                            color: configured
-                                ? statusGreenFg
-                                : scheme.onSurfaceVariant,
-                            size: 20,
+                          Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: configured
+                                  ? statusGreenBg.withValues(alpha: 0.65)
+                                  : statusWarnBg.withValues(alpha: 0.75),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(
+                              configured
+                                  ? Icons.check_circle_outline
+                                  : Icons.cable_rounded,
+                              color: configured ? statusGreenFg : statusWarnFg,
+                            ),
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 14),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'Źródło ODBC (DSN): ${_symfoniaConfig.dsn}',
+                                  configured
+                                      ? (_symfoniaTestPassed
+                                          ? 'Połączono z Symfonią (ODBC)'
+                                          : 'Symfonia (ODBC) jest skonfigurowana')
+                                      : 'Brak konfiguracji Symfonia (ODBC)',
                                   style: textTheme.titleSmall?.copyWith(
                                     fontWeight: FontWeight.w700,
                                   ),
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  _symfoniaConfig.username.isNotEmpty
-                                      ? 'Użytkownik: ${_symfoniaConfig.username}  •  Hasło zaszyfrowane (DPAPI)'
-                                      : 'Brak zapisanego loginu — kliknij „Zmień ODBC”, jeśli sterownik wymaga logowania.',
+                                  configured
+                                      ? 'Kliknij „Zmień”, aby podejrzeć lub edytować ustawienia ODBC.'
+                                      : 'Skonfiguruj źródło ODBC, aby pobierać dokumenty PZ.',
                                   style: textTheme.bodySmall?.copyWith(
                                     color: scheme.onSurfaceVariant,
                                   ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ],
                             ),
                           ),
+                          const SizedBox(width: 12),
+                          if (configured)
+                            FilledButton.tonalIcon(
+                              onPressed: _isTestingSymfonia
+                                  ? null
+                                  : _startEditingSymfonia,
+                              icon: const Icon(Icons.edit_outlined, size: 18),
+                              label: const Text('Zmień'),
+                            )
+                          else
+                            FilledButton.icon(
+                              onPressed: _isTestingSymfonia
+                                  ? null
+                                  : _startEditingSymfonia,
+                              icon: const Icon(Icons.link, size: 18),
+                              label: const Text('Konfiguruj ODBC'),
+                            ),
                         ],
                       ),
-                    ),
-                    if (_symfoniaError != null) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        _symfoniaError!,
-                        style: textTheme.bodySmall?.copyWith(
-                          color: scheme.error,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 14),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        FilledButton.tonalIcon(
-                          onPressed: _isTestingSymfonia
-                              ? null
-                              : _startEditingSymfonia,
-                          icon: const Icon(Icons.edit_outlined, size: 18),
-                          label: const Text('Zmień ODBC'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: _isTestingSymfonia
-                              ? null
-                              : _testCurrentSymfonia,
-                          icon: _isTestingSymfonia
-                              ? const SizedBox(
-                                  width: 15,
-                                  height: 15,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.network_check_rounded,
-                                  size: 18),
-                          label: Text(
-                            _isTestingSymfonia
-                                ? 'Sprawdzanie...'
-                                : 'Testuj ODBC',
-                          ),
-                        ),
-                      ],
-                    ),
-                  ] else ...[
+                    )
+                  else ...[
                     TextField(
                       controller: _symDsnController,
                       decoration: const InputDecoration(
@@ -2268,6 +2154,25 @@ class _SettingsPageState extends State<SettingsPage> {
                             'Zostaw puste dla automatycznego wykrywania Windows',
                         prefixIcon: Icon(Icons.folder_outlined),
                       ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.lock_outline_rounded,
+                          size: 14,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Wyłącznie odczyt (SELECT). Hasło szyfrowane per użytkownik Windows (DPAPI).',
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     if (_symfoniaError != null) ...[
                       const SizedBox(height: 12),

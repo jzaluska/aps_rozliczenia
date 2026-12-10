@@ -228,7 +228,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Baza danych MySQL'), findsOneWidget);
-      expect(find.text('Windows DPAPI'), findsOneWidget);
+      expect(find.text('Brak połączenia z bazą MySQL'), findsOneWidget);
+      // Encryption / server / user details remain hidden until entering edit mode.
+      expect(find.textContaining('DPAPI'), findsNothing);
 
       await tester.tap(find.text('Konfiguruj bazę'));
       await tester.pumpAndSettle();
@@ -268,7 +270,11 @@ void main() {
       if (Platform.isWindows) {
         expect(rawDisk.contains('MySecretPass2026!'), isFalse);
       }
-      expect(find.text('10.0.0.5:3306 / trucks_prod'), findsOneWidget);
+      // Collapsed view shows clean status without exposing host/db/user strings.
+      expect(find.text('Połączono z bazą MySQL'), findsOneWidget);
+      expect(find.textContaining('10.0.0.5'), findsNothing);
+      expect(find.textContaining('trucks_prod'), findsNothing);
+      expect(find.textContaining('aps_admin'), findsNothing);
     });
   });
 }
