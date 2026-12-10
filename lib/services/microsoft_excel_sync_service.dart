@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
+import 'desktop_file_dialog_service.dart';
 import 'excel_reader_service.dart';
 import 'google_sheets_sync_service.dart';
 import 'sync_config_store.dart';
@@ -58,41 +59,29 @@ class MicrosoftExcelSyncService {
     return 'u!$encoded';
   }
 
-  /// Opens the native Windows file picker filtered to `.xlsx` files,
-  /// defaulting to the user's OneDrive folder when available.
+  /// Opens the native desktop file picker filtered to `.xlsx` files,
+  /// defaulting to the user's OneDrive or Documents folder when available.
   Future<String?> pickLocalExcelFile() async {
-    if (!Platform.isWindows) return null;
+    final initialDir = Platform.isWindows
+        ? (Platform.environment['OneDriveCommercial'] ??
+            Platform.environment['OneDrive'] ??
+            Platform.environment['USERPROFILE'])
+        : DesktopFileDialogService.resolveInitialDirectory(
+            relativeCandidates: const [
+              'Documents',
+              'Dokumenty',
+              'Downloads',
+              'Pobrane',
+            ],
+          );
 
-    final initialDir = Platform.environment['OneDriveCommercial'] ??
-        Platform.environment['OneDrive'] ??
-        Platform.environment['USERPROFILE'] ??
-        '';
-    final escapedDir = initialDir.replaceAll("'", "''");
-
-    final script = '''
-Add-Type -AssemblyName System.Windows.Forms
-\$dialog = New-Object System.Windows.Forms.OpenFileDialog
-\$dialog.Title = 'Wybierz plik Excel (.xlsx)'
-\$dialog.Filter = 'Pliki Excel (*.xlsx)|*.xlsx|Wszystkie pliki (*.*)|*.*'
-\$dialog.CheckFileExists = \$true
-if ('$escapedDir' -ne '' -and (Test-Path '$escapedDir')) {
-  \$dialog.InitialDirectory = '$escapedDir'
-}
-if (\$dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-  Write-Output \$dialog.FileName
-}
-''';
-
-    final result = await Process.run(
-      'powershell',
-      ['-NoProfile', '-STA', '-Command', script],
-      stdoutEncoding: utf8,
+    return DesktopFileDialogService.pickOpenFile(
+      title: 'Wybierz plik Excel (.xlsx)',
+      filters: const [
+        FileDialogFilter(label: 'Pliki Excel', extensions: ['xlsx']),
+      ],
+      initialDirectory: initialDir,
     );
-
-    if (result.exitCode != 0) return null;
-    final selected = result.stdout.toString().trim();
-    return selected.isEmpty ? null : selected;
   }
 
   /// Reads `.xlsx` bytes from disk strictly read-only. Falls back to a

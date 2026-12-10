@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -8,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../state/app_settings.dart';
 import 'database_config_store.dart';
+import 'desktop_file_dialog_service.dart';
 import 'symfonia_pz_service.dart';
 import 'sync_config_store.dart';
 import 'windows_odbc_helper.dart';
@@ -498,68 +498,35 @@ class SettingsBundleService {
     );
   }
 
-  /// Opens native Windows SaveFileDialog for `.apsconfig` export.
+  static const FileDialogFilter _bundleFilter = FileDialogFilter(
+    label: 'Plik ustawień APS',
+    extensions: [fileExtension],
+  );
+
+  /// Opens native desktop Save File dialog for `.apsconfig` export.
   static Future<String?> pickExportFilePath() async {
-    if (!Platform.isWindows) return null;
-    final initialDir = Platform.environment['USERPROFILE'] != null
-        ? '${Platform.environment['USERPROFILE']}\\Desktop'
-        : '';
-    final escapedDir = initialDir.replaceAll("'", "''");
-    final script = '''
-Add-Type -AssemblyName System.Windows.Forms
-\$dialog = New-Object System.Windows.Forms.SaveFileDialog
-\$dialog.Title = 'Eksportuj ustawienia APS Rozliczenia'
-\$dialog.Filter = 'Plik ustawień APS (*.$fileExtension)|*.$fileExtension|Wszystkie pliki (*.*)|*.*'
-\$dialog.DefaultExt = '$fileExtension'
-\$dialog.AddExtension = \$true
-\$dialog.FileName = 'aps_rozliczenia_ustawienia.$fileExtension'
-if ('$escapedDir' -ne '' -and (Test-Path '$escapedDir')) {
-  \$dialog.InitialDirectory = '$escapedDir'
-}
-if (\$dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-  Write-Output \$dialog.FileName
-}
-''';
-    final result = await Process.run(
-      'powershell',
-      ['-NoProfile', '-STA', '-Command', script],
-      stdoutEncoding: utf8,
+    final initialDir = DesktopFileDialogService.resolveInitialDirectory(
+      relativeCandidates: const ['Desktop', 'Pulpit'],
     );
-    if (result.exitCode != 0) return null;
-    final selected = result.stdout.toString().trim();
-    return selected.isEmpty ? null : selected;
+    return DesktopFileDialogService.pickSaveFile(
+      title: 'Eksportuj ustawienia APS Rozliczenia',
+      filters: const [_bundleFilter],
+      defaultFileName: 'aps_rozliczenia_ustawienia.$fileExtension',
+      defaultExtension: fileExtension,
+      initialDirectory: initialDir,
+    );
   }
 
-  /// Opens native Windows OpenFileDialog for `.apsconfig` import.
+  /// Opens native desktop Open File dialog for `.apsconfig` import.
   static Future<String?> pickImportFilePath() async {
-    if (!Platform.isWindows) return null;
-    final initialDir = Platform.environment['USERPROFILE'] != null
-        ? '${Platform.environment['USERPROFILE']}\\Downloads'
-        : '';
-    final escapedDir = initialDir.replaceAll("'", "''");
-    final script = '''
-Add-Type -AssemblyName System.Windows.Forms
-\$dialog = New-Object System.Windows.Forms.OpenFileDialog
-\$dialog.Title = 'Importuj ustawienia APS Rozliczenia'
-\$dialog.Filter = 'Plik ustawień APS (*.$fileExtension)|*.$fileExtension|Wszystkie pliki (*.*)|*.*'
-\$dialog.CheckFileExists = \$true
-if ('$escapedDir' -ne '' -and (Test-Path '$escapedDir')) {
-  \$dialog.InitialDirectory = '$escapedDir'
-}
-if (\$dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-  Write-Output \$dialog.FileName
-}
-''';
-    final result = await Process.run(
-      'powershell',
-      ['-NoProfile', '-STA', '-Command', script],
-      stdoutEncoding: utf8,
+    final initialDir = DesktopFileDialogService.resolveInitialDirectory(
+      relativeCandidates: const ['Downloads', 'Pobrane'],
     );
-    if (result.exitCode != 0) return null;
-    final selected = result.stdout.toString().trim();
-    return selected.isEmpty ? null : selected;
+    return DesktopFileDialogService.pickOpenFile(
+      title: 'Importuj ustawienia APS Rozliczenia',
+      filters: const [_bundleFilter],
+      initialDirectory: initialDir,
+    );
   }
 
   static Map<String, dynamic> _parseEnvelope(String rawContent) {
