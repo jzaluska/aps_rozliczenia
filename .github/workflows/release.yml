@@ -43,6 +43,13 @@ jobs:
           "build_number=$buildNum" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Building version $ver (build $buildNum, tag $tag)"
 
+      - name: Ensure unzip is available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip --yes --no-progress
+          }
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
