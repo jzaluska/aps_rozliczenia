@@ -752,5 +752,105 @@ void main() {
       );
       expect(find.text('Baza MySQL jest skonfigurowana'), findsOneWidget);
     });
+
+    test(
+      'encodeDatabaseForQr encrypts ONLY MySQL config with shared app key and rejects tampering',
+      () {
+        const db = DatabaseConfig(
+          host: 'mysql.aps-external.pl',
+          port: 3307,
+          user: 'aps_mobile',
+          password: 'TajneHasloMySQL!2026',
+          database: 'aps_rozliczenia',
+        );
+
+        final qrText = SettingsBundleService.encodeDatabaseForQr(
+          db,
+          iterations: 5000,
+        );
+
+        expect(SettingsBundleService.isDatabaseQrPayload(qrText), isTrue);
+        expect(qrText.startsWith('APSDB1:'), isTrue);
+        // Plaintext secrets & host must never appear in QR payload.
+        expect(qrText.contains('TajneHasloMySQL'), isFalse);
+        expect(qrText.contains('mysql.aps-external.pl'), isFalse);
+        expect(qrText.contains('Symfonia'), isFalse);
+
+        // Tampered QR payload must be rejected.
+        final tampered = '${qrText.substring(0, qrText.length - 1)}'
+            '${qrText.endsWith('A') ? 'B' : 'A'}';
+        expect(
+          () => SettingsBundleService.decodeDatabaseFromQr(tampered),
+          throwsA(isA<FormatException>()),
+        );
+
+        // Decoder round-trips accurately.
+        final decoded = SettingsBundleService.decodeDatabaseFromQr(qrText);
+        expect(decoded.host, 'mysql.aps-external.pl');
+        expect(decoded.port, 3307);
+        expect(decoded.user, 'aps_mobile');
+        expect(decoded.password, 'TajneHasloMySQL!2026');
+        expect(decoded.database, 'aps_rozliczenia');
+      },
+    );
+
+    testWidgets(
+      'SettingsPage QR button immediately displays encrypted MySQL QR code dialog',
+      (tester) async {
+        tester.view.physicalSize = const Size(1400, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final tempDir =
+            Directory.systemTemp.createTempSync('aps_qr_widget_test_');
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+
+        final dbStore = DatabaseConfigStore(baseDirectory: tempDir);
+        final symService = SymfoniaPzService(baseDirectory: tempDir);
+        final syncStore = SyncConfigStore(baseDirectory: tempDir);
+        final settings = AppSettingsController(persistToDisk: false);
+
+        await dbStore.save(
+          const DatabaseConfig(
+            host: 'db.aps-example.pl',
+            port: 3306,
+            user: 'aps_ro',
+            password: 'MySqlSecretPassword',
+            database: 'rozliczenia',
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SettingsPage(
+                settingsController: settings,
+                configStore: syncStore,
+                databaseConfigStore: dbStore,
+                symfoniaService: symService,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final qrButton = find.byTooltip('Kod QR — główna baza MySQL (Android)');
+        expect(qrButton, findsOneWidget);
+        await tester.tap(qrButton);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Kod QR — baza MySQL'), findsOneWidget);
+        expect(
+          find.textContaining('db.aps-example.pl:3306 • rozliczenia'),
+          findsOneWidget,
+        );
+        expect(find.text('Kopiuj tekst'), findsOneWidget);
+        expect(find.byType(CustomPaint), findsWidgets);
+        // No password prompt or SSL checkbox should be shown.
+        expect(find.text('Hasło do kodu QR'), findsNothing);
+        expect(find.textContaining('SSL'), findsNothing);
+      },
+    );
   });
 }

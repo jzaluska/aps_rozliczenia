@@ -794,6 +794,22 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _showDatabaseQrDialog() async {
+    if (_isTransferringSettings) return;
+    final db = await _dbStore.load();
+    if (!mounted) return;
+    if (!db.isConfigured) {
+      _showSnack(
+        'Najpierw skonfiguruj połączenie z główną bazą danych MySQL.',
+      );
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (context) => DatabaseQrExportDialog(config: db),
+    );
+  }
+
   Future<void> _openSetupWizard() async {
     await showDialog<void>(
       context: context,
@@ -956,11 +972,17 @@ class _SettingsPageState extends State<SettingsPage> {
             Wrap(
               spacing: 8,
               runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 FilledButton.tonalIcon(
                   onPressed: busy ? null : _exportSettingsToFile,
                   icon: const Icon(Icons.upload_file_rounded, size: 18),
                   label: const Text('Eksportuj do pliku'),
+                ),
+                IconButton.filledTonal(
+                  onPressed: busy ? null : _showDatabaseQrDialog,
+                  tooltip: 'Kod QR — główna baza MySQL (Android)',
+                  icon: const Icon(Icons.qr_code_2_rounded, size: 20),
                 ),
                 OutlinedButton.icon(
                   onPressed: busy ? null : _importSettingsFromFile,

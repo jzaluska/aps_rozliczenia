@@ -247,6 +247,180 @@ class SettingsBundleService {
   static const int defaultPbkdf2Iterations = 60000;
   static const String fileExtension = 'apsconfig';
 
+  /// Prefix for compact encrypted QR codes transferring ONLY the primary
+  /// MySQL database connection (never Symfonia ODBC or spreadsheets) to the
+  /// Android companion app.
+  ///
+  /// Uses a fixed built-in app key ([dbQrAppSecret]) shared with the Android
+  /// app so scanning works immediately in one step without typing a password,
+  /// while keeping credentials unreadable to generic QR scanners.
+  ///
+  /// Binary layout after `APSDB1:` (encoded as unpadded Base64Url):
+  /// - `bytes[0..3]`   : uint32 big-endian PBKDF2 iteration count (default 10000)
+  /// - `bytes[4..19]`  : 16-byte random salt
+  /// - `bytes[20..35]` : 16-byte random nonce
+  /// - `bytes[36..67]` : 32-byte HMAC-SHA256(macKey, "APSDB1" || iter || salt || nonce || ciphertext)
+  /// - `bytes[68..]`   : ciphertext = UTF-8 JSON XOR HMAC-SHA256-CTR(encKey, nonce)
+  ///
+  /// Plaintext JSON keys: `h` (host), `p` (port), `u` (user), `w` (password),
+  /// `d` (database).
+  static const String dbQrPrefix = 'APSDB1:';
+  static const String _dbQrMacDomain = 'APSDB1';
+  static const int dbQrIterations = 10000;
+  static const String dbQrAppSecret = 'APS-Rozliczenia-QR-v1#9f3c7e2a4b8d1065';
+
+  /// Returns `true` if [rawText] starts with the [dbQrPrefix] header.
+  static bool isDatabaseQrPayload(String rawText) =>
+      rawText.trim().startsWith(dbQrPrefix);
+
+  /// Encrypts ONLY the primary MySQL [config] (never Symfonia or spreadsheets)
+  /// using the built-in shared app key into a compact `APSDB1:<base64url>`
+  /// string for immediate 1-step QR scanning in the Android app.
+  static String encodeDatabaseForQr(
+    DatabaseConfig config, {
+    int iterations = dbQrIterations,
+  }) {
+    if (!config.isConfigured) {
+      throw StateError(
+        'Brak skonfigurowanego połączenia z główną bazą danych MySQL.',
+      );
+    }
+    if (iterations < 1000 || iterations > 2000000) {
+      throw ArgumentError.value(
+        iterations,
+        'iterations',
+        'Nieprawidłowa liczba iteracji PBKDF2.',
+      );
+    }
+
+    final payloadJson = jsonEncode({
+      'h': config.host.trim(),
+      'p': config.port,
+      'u': config.user.trim(),
+      'w': config.password,
+      'd': config.database.trim(),
+    });
+
+    final rng = Random.secure();
+    final salt = Uint8List.fromList(
+      List<int>.generate(16, (_) => rng.nextInt(256)),
+    );
+    final nonce = Uint8List.fromList(
+      List<int>.generate(16, (_) => rng.nextInt(256)),
+    );
+
+    final iterBytes = Uint8List(4)
+      ..[0] = (iterations >> 24) & 0xFF
+      ..[1] = (iterations >> 16) & 0xFF
+      ..[2] = (iterations >> 8) & 0xFF
+      ..[3] = iterations & 0xFF;
+
+    final keys = _deriveKeys(dbQrAppSecret, salt, iterations);
+    final encKey = keys.sublist(0, 32);
+    final macKey = keys.sublist(32, 64);
+
+    final plainBytes = Uint8List.fromList(utf8.encode(payloadJson));
+    final cipherBytes = _xorKeystream(plainBytes, encKey, nonce);
+    final macBytes = _computeQrMac(
+      macKey,
+      iterBytes,
+      salt,
+      nonce,
+      cipherBytes,
+    );
+
+    final packed = BytesBuilder(copy: false)
+      ..add(iterBytes)
+      ..add(salt)
+      ..add(nonce)
+      ..add(macBytes)
+      ..add(cipherBytes);
+
+    final encoded = base64UrlEncode(packed.toBytes()).replaceAll('=', '');
+    return '$dbQrPrefix$encoded';
+  }
+
+  /// Decrypts an `APSDB1:<base64url>` QR payload back into [DatabaseConfig]
+  /// using the built-in shared app key.
+  static DatabaseConfig decodeDatabaseFromQr(String rawQrText) {
+    final trimmed = rawQrText.trim();
+    if (!trimmed.startsWith(dbQrPrefix)) {
+      throw const FormatException(
+        'Zeskanowany kod QR nie zawiera danych połączenia APS MySQL.',
+      );
+    }
+
+    final encodedBody = trimmed.substring(dbQrPrefix.length).trim();
+    final Uint8List rawBytes;
+    try {
+      rawBytes = base64Url.decode(base64Url.normalize(encodedBody));
+    } catch (_) {
+      throw const FormatException('Uszkodzony format danych w kodzie QR.');
+    }
+
+    // Header: 4B iterations + 16B salt + 16B nonce + 32B MAC = 68 bytes.
+    if (rawBytes.length <= 68) {
+      throw const FormatException('Niepełne dane w kodzie QR.');
+    }
+
+    final iterBytes = rawBytes.sublist(0, 4);
+    final iterations = (iterBytes[0] << 24) |
+        (iterBytes[1] << 16) |
+        (iterBytes[2] << 8) |
+        iterBytes[3];
+    if (iterations < 1000 || iterations > 2000000) {
+      throw const FormatException('Nieprawidłowe parametry szyfrowania QR.');
+    }
+
+    final salt = rawBytes.sublist(4, 20);
+    final nonce = rawBytes.sublist(20, 36);
+    final expectedMac = rawBytes.sublist(36, 68);
+    final cipherBytes = rawBytes.sublist(68);
+
+    final keys = _deriveKeys(dbQrAppSecret, salt, iterations);
+    final encKey = keys.sublist(0, 32);
+    final macKey = keys.sublist(32, 64);
+
+    final actualMac = _computeQrMac(
+      macKey,
+      iterBytes,
+      salt,
+      nonce,
+      cipherBytes,
+    );
+    if (!_constantTimeEquals(actualMac, expectedMac)) {
+      throw const FormatException(
+        'Uszkodzony lub nieautoryzowany kod QR połączenia APS.',
+      );
+    }
+
+    final plainBytes = _xorKeystream(cipherBytes, encKey, nonce);
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(plainBytes));
+    } catch (_) {
+      throw const FormatException('Nie udało się odszyfrować danych z kodu QR.');
+    }
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Nieprawidłowa struktura danych w kodzie QR.');
+    }
+
+    final parsedPort = int.tryParse(decoded['p']?.toString() ?? '');
+    final config = DatabaseConfig(
+      host: decoded['h']?.toString().trim() ?? '',
+      port: (parsedPort != null && parsedPort > 0 && parsedPort <= 65535)
+          ? parsedPort
+          : DatabaseConfig.defaultPort,
+      user: decoded['u']?.toString().trim() ?? '',
+      password: decoded['w']?.toString() ?? '',
+      database: decoded['d']?.toString().trim() ?? '',
+    );
+    if (!config.isConfigured) {
+      throw const FormatException('Kod QR zawiera niekompletne dane bazy MySQL.');
+    }
+    return config;
+  }
+
   /// Collects current settings into a [SettingsBundle], enriching DSN-only
   /// Symfonia configs from the local Windows Registry so the target PC can
   /// connect directly without manually creating an ODBC DSN.
@@ -646,6 +820,22 @@ if (\$dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
     Uint8List ciphertext,
   ) {
     final data = BytesBuilder(copy: false)
+      ..add(salt)
+      ..add(nonce)
+      ..add(ciphertext);
+    return Uint8List.fromList(Hmac(sha256, macKey).convert(data.toBytes()).bytes);
+  }
+
+  static Uint8List _computeQrMac(
+    Uint8List macKey,
+    Uint8List iterBytes,
+    Uint8List salt,
+    Uint8List nonce,
+    Uint8List ciphertext,
+  ) {
+    final data = BytesBuilder(copy: false)
+      ..add(utf8.encode(_dbQrMacDomain))
+      ..add(iterBytes)
       ..add(salt)
       ..add(nonce)
       ..add(ciphertext);

@@ -1,5 +1,8 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:qr/qr.dart';
 
+import '../services/database_config_store.dart';
 import '../services/settings_bundle_service.dart';
 import '../widgets/expressive.dart';
 
@@ -469,3 +472,176 @@ class _IncludedRow extends StatelessWidget {
     );
   }
 }
+
+/// Modal dialog that immediately encrypts ONLY the primary MySQL [DatabaseConfig]
+/// with the built-in shared app key and displays it as a scannable QR code
+/// (`APSDB1:...`) for the Android companion app.
+class DatabaseQrExportDialog extends StatefulWidget {
+  const DatabaseQrExportDialog({
+    super.key,
+    required this.config,
+  });
+
+  final DatabaseConfig config;
+
+  @override
+  State<DatabaseQrExportDialog> createState() => _DatabaseQrExportDialogState();
+}
+
+class _DatabaseQrExportDialogState extends State<DatabaseQrExportDialog> {
+  late final String _qrPayload;
+  bool _copied = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _qrPayload = SettingsBundleService.encodeDatabaseForQr(widget.config);
+  }
+
+  Future<void> _copyPayload() async {
+    await Clipboard.setData(ClipboardData(text: _qrPayload));
+    if (!mounted) return;
+    setState(() => _copied = true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final cfg = widget.config;
+
+    return AlertDialog(
+      title: const ExpressiveDialogHeader(
+        icon: Icons.qr_code_2_rounded,
+        title: 'Kod QR — baza MySQL',
+        subtitle:
+            'Zaszyfrowane dane połączenia do głównej bazy danych (bez Symfonii)',
+      ),
+      content: SizedBox(
+        width: 380,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: scheme.outlineVariant.withValues(alpha: 0.7),
+                ),
+              ),
+              child: _QrMatrixWidget(
+                data: _qrPayload,
+                size: 256,
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Zeskanuj kod w aplikacji Android, aby automatycznie skonfigurować połączenie.',
+              textAlign: TextAlign.center,
+              style: textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${cfg.host}:${cfg.port} • ${cfg.database}',
+              textAlign: TextAlign.center,
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        OutlinedButton.icon(
+          onPressed: _copyPayload,
+          icon: Icon(
+            _copied ? Icons.check_rounded : Icons.copy_rounded,
+            size: 18,
+          ),
+          label: Text(_copied ? 'Skopiowano' : 'Kopiuj tekst'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Zamknij'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Pure-Dart QR code widget painted cleanly with a 4-module quiet zone.
+class _QrMatrixWidget extends StatelessWidget {
+  const _QrMatrixWidget({
+    required this.data,
+    required this.size,
+  });
+
+  final String data;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final qrCode = QrCode(
+      payload: QrPayload.fromString(data),
+      errorCorrectLevel: QrErrorCorrectLevel.medium,
+    );
+    final qrImage = QrImage(qrCode);
+
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(
+        painter: _QrMatrixPainter(qrImage),
+      ),
+    );
+  }
+}
+
+class _QrMatrixPainter extends CustomPainter {
+  const _QrMatrixPainter(this.qrImage);
+
+  final QrImage qrImage;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bgPaint = Paint()..color = Colors.white;
+    canvas.drawRect(Offset.zero & size, bgPaint);
+
+    final modules = qrImage.moduleCount;
+    // Standard QR quiet zone = 4 modules on each side (total +8).
+    const quietZone = 4;
+    final totalModules = modules + quietZone * 2;
+    final moduleSize = size.shortestSide / totalModules;
+    final offsetX = (size.width - moduleSize * totalModules) / 2;
+    final offsetY = (size.height - moduleSize * totalModules) / 2;
+
+    final darkPaint = Paint()
+      ..color = Colors.black
+      ..style = PaintingStyle.fill;
+
+    for (var row = 0; row < modules; row++) {
+      for (var col = 0; col < modules; col++) {
+        if (qrImage.isDark(row, col)) {
+          canvas.drawRect(
+            Rect.fromLTWH(
+              offsetX + (col + quietZone) * moduleSize,
+              offsetY + (row + quietZone) * moduleSize,
+              moduleSize + 0.2,
+              moduleSize + 0.2,
+            ),
+            darkPaint,
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _QrMatrixPainter oldDelegate) =>
+      oldDelegate.qrImage != qrImage;
+}
+

@@ -605,9 +605,19 @@ void main() {
       ),
     );
 
-    // Shows in-transit truck (A-25) and today's unloading truck (A-24), hides loading-only A-10.
-    expect(find.text('A-25'), findsOneWidget);
+    // Tab order: Dzisiaj, W drodze, Wszystkie.
+    final todayChip = find.text('Dzisiaj (1)');
+    final transitChip = find.text('W drodze (1)');
+    final allChip = find.text('Wszystkie (3)');
+    expect(todayChip, findsOneWidget);
+    expect(transitChip, findsOneWidget);
+    expect(allChip, findsOneWidget);
+    expect(tester.getTopLeft(todayChip).dx, lessThan(tester.getTopLeft(transitChip).dx));
+    expect(tester.getTopLeft(transitChip).dx, lessThan(tester.getTopLeft(allChip).dx));
+
+    // Defaults to "Dzisiaj" when there is at least one truck unloading today (A-24).
     expect(find.text('A-24'), findsOneWidget);
+    expect(find.text('A-25'), findsNothing);
     expect(find.text('A-10'), findsNothing);
     expect(find.text('Stary Dostawca'), findsNothing);
 
@@ -623,33 +633,48 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Środa'), findsOneWidget);
+    expect(find.text('Transport 6 000 €', findRichText: true), findsOneWidget);
+    expect(find.text('Cytryna'), findsOneWidget);
+
+    // Switching to "W drodze" shows in-transit truck A-25 and hides completed A-10.
+    await tester.tap(transitChip);
+    await tester.pumpAndSettle();
+
+    expect(find.text('A-25'), findsOneWidget);
+    expect(find.text('A-24'), findsNothing);
+    expect(find.text('A-10'), findsNothing);
     expect(
       find.text('Rozł. 04.12.2026', findRichText: true),
       findsOneWidget,
     );
     expect(find.text('Piątek'), findsOneWidget);
-
-    // Displays requested truck and goods fields with compact labels and capitalized produce names.
     expect(find.text('WE 12345 / WZ 98765', findRichText: true), findsOneWidget);
     expect(find.text('Konfrut'), findsOneWidget);
     expect(find.text('Transport 6 800 €', findRichText: true), findsOneWidget);
-    expect(find.text('Transport 6 000 €', findRichText: true), findsOneWidget);
     expect(find.text('EUR/PLN 4,50 zł', findRichText: true), findsOneWidget);
     expect(find.text('Papryka czerwona'), findsOneWidget);
-    expect(find.text('Cytryna'), findsOneWidget);
     expect(find.text('Cena: 2,15 €', findRichText: true), findsOneWidget);
     expect(find.text('Palety: 14 pal.', findRichText: true), findsOneWidget);
     expect(find.text('Waga: 7 620 kg', findRichText: true), findsOneWidget);
     expect(find.text('12,50 zł'), findsOneWidget);
     expect(find.text('61,87 zł'), findsOneWidget);
-    expect(find.byType(ProduceIcon), findsNWidgets(2));
+    expect(find.byType(ProduceIcon), findsOneWidget);
 
     // Explicitly omits package counts and op/pal.
     expect(find.textContaining('1540', findRichText: true), findsNothing);
-    expect(find.textContaining('1300', findRichText: true), findsNothing);
     expect(find.textContaining('op/pal', findRichText: true), findsNothing);
 
-    // Tapping "Kopiuj screen" produces a clean portrait mobile-friendly card without action buttons.
+    // Switching to "Wszystkie" displays ALL trucks, including completed A-10.
+    await tester.tap(allChip);
+    await tester.pumpAndSettle();
+
+    expect(find.text('A-24'), findsOneWidget);
+    expect(find.text('A-25'), findsOneWidget);
+    expect(find.text('A-10'), findsOneWidget);
+    expect(find.text('Stary Dostawca'), findsOneWidget);
+    expect(find.textContaining('1300', findRichText: true), findsNothing);
+
+    // Tapping "Kopiuj screen" on A-24 (first card) produces a clean portrait screenshot.
     await tester.tap(find.text('Kopiuj screen').first);
     await tester.pumpAndSettle();
 
@@ -721,7 +746,7 @@ void main() {
   });
 
   testWidgets(
-      'ActivePricesPage shows future-unloading trucks even when dok, SAD, and ZC are completed',
+      'ActivePricesPage falls back to W drodze when no trucks today, shows future-unloading trucks, and Wszystkie shows all',
       (tester) async {
     tester.view.physicalSize = const Size(1400, 900);
     tester.view.devicePixelRatio = 1.0;
@@ -741,7 +766,7 @@ void main() {
           GoodItem(id: 1, truckId: 'A-26', towar: 'Pomarańcz', cenaPl: '5.20'),
         ],
       ),
-      // All documents done and unloading already happened in the past: must remain hidden.
+      // All documents done and unloading already happened in the past.
       Truck(
         id: 'A-12',
         dostawca: 'Historyczny',
@@ -771,13 +796,23 @@ void main() {
       ),
     );
 
+    // No trucks today -> falls back to "W drodze" by default.
+    expect(find.text('Dzisiaj (0)'), findsOneWidget);
+    expect(find.text('W drodze (1)'), findsOneWidget);
+    expect(find.text('Wszystkie (2)'), findsOneWidget);
     expect(find.text('A-26'), findsOneWidget);
     expect(find.text('A-12'), findsNothing);
-    expect(find.text('W drodze (1)'), findsOneWidget);
 
-    await tester.tap(find.text('W drodze (1)'));
-    await tester.pump();
+    // Clicking "Wszystkie (2)" reveals historical/completed trucks too.
+    await tester.tap(find.text('Wszystkie (2)'));
+    await tester.pumpAndSettle();
     expect(find.text('A-26'), findsOneWidget);
+    expect(find.text('A-12'), findsOneWidget);
+
+    // Clicking "Dzisiaj (0)" shows empty state for today.
+    await tester.tap(find.text('Dzisiaj (0)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Brak aut z rozładunkiem dzisiaj'), findsOneWidget);
   });
 
   test('ImageClipboardService.buildWindowsDibBytes encodes bottom-up BGRA header & pixels',

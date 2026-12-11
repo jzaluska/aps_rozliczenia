@@ -50,10 +50,9 @@ bool isTruckActiveOrToday(Truck truck, {DateTime? now}) {
       isTruckFromToday(truck, now: now);
 }
 
-enum _PriceBoardFilter { all, todayOnly, inTransitOnly }
+enum _PriceBoardFilter { todayOnly, inTransitOnly, all }
 
-/// Large, high-readability showcase of goods prices on trucks that are in transit
-/// or unloading today.
+/// Large, high-readability showcase of goods prices on trucks (Dzisiaj, W drodze, Wszystkie).
 class ActivePricesPage extends StatefulWidget {
   const ActivePricesPage({
     super.key,
@@ -80,7 +79,10 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
   String _searchQuery = '';
-  _PriceBoardFilter _filter = _PriceBoardFilter.all;
+
+  /// Explicit user tab choice. While `null`, defaults to "Dzisiaj" when at least
+  /// one truck unloads today, otherwise falls back to "W drodze".
+  _PriceBoardFilter? _userSelectedFilter;
   String? _copyingTruckId;
 
   List<Truck>? _cachedCountsTrucks;
@@ -189,33 +191,32 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
       return _cachedCounts!;
     }
 
-    var total = 0;
     var todayCount = 0;
     var inTransitCount = 0;
     for (final t in sourceTrucks) {
-      final isToday = isTruckFromToday(t, now: today);
-      final isEnRoute = isTruckInTransitForPrices(t, now: today);
-      if (!isToday && !isEnRoute) continue;
-      total++;
-      if (isToday) todayCount++;
-      if (isEnRoute) inTransitCount++;
+      if (isTruckFromToday(t, now: today)) todayCount++;
+      if (isTruckInTransitForPrices(t, now: today)) inTransitCount++;
     }
 
     _cachedCountsTrucks = sourceTrucks;
     _cachedCountsDayKey = dayKey;
     _cachedCounts = (
-      total: total,
+      total: sourceTrucks.length,
       todayCount: todayCount,
       inTransitCount: inTransitCount,
     );
     return _cachedCounts!;
   }
 
-  List<Truck> _selectAndSortTrucks(List<Truck> allTrucks, DateTime today) {
+  List<Truck> _selectAndSortTrucks(
+    List<Truck> allTrucks,
+    DateTime today,
+    _PriceBoardFilter filter,
+  ) {
     final dayKey = _dayKey(today);
     if (identical(_cachedListTrucks, allTrucks) &&
         _cachedListDayKey == dayKey &&
-        _cachedListFilter == _filter &&
+        _cachedListFilter == filter &&
         _cachedListQuery == _searchQuery) {
       return _cachedVisibleTrucks;
     }
@@ -223,14 +224,11 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
     final q = _searchQuery.trim().toLowerCase();
 
     final eligible = allTrucks.where((truck) {
-      final isToday = isTruckFromToday(truck, now: today);
-      final isEnRoute = isTruckInTransitForPrices(truck, now: today);
-      if (!isEnRoute && !isToday) return false;
-
-      final matchesScope = switch (_filter) {
+      final matchesScope = switch (filter) {
+        _PriceBoardFilter.todayOnly => isTruckFromToday(truck, now: today),
+        _PriceBoardFilter.inTransitOnly =>
+          isTruckInTransitForPrices(truck, now: today),
         _PriceBoardFilter.all => true,
-        _PriceBoardFilter.todayOnly => isToday,
-        _PriceBoardFilter.inTransitOnly => isEnRoute,
       };
       if (!matchesScope) return false;
       if (q.isEmpty) return true;
@@ -248,25 +246,29 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
     }
 
     eligible.sort((a, b) {
-      final bucketCmp = priorityBucket(a).compareTo(priorityBucket(b));
+      final bucketA = priorityBucket(a);
+      final bucketB = priorityBucket(b);
+      final bucketCmp = bucketA.compareTo(bucketB);
       if (bucketCmp != 0) return bucketCmp;
 
       final dateA = a.dataRozladunku;
       final dateB = b.dataRozladunku;
       if (dateA != null && dateB != null) {
-        final dateCmp = dateA.compareTo(dateB);
+        final dateCmp = bucketA == 2
+            ? dateB.compareTo(dateA)
+            : dateA.compareTo(dateB);
         if (dateCmp != 0) return dateCmp;
       } else if (dateA != null) {
         return -1;
       } else if (dateB != null) {
         return 1;
       }
-      return a.id.compareTo(b.id);
+      return compareTruckIdsDesc(a.id, b.id);
     });
 
     _cachedListTrucks = allTrucks;
     _cachedListDayKey = dayKey;
-    _cachedListFilter = _filter;
+    _cachedListFilter = filter;
     _cachedListQuery = _searchQuery;
     _cachedVisibleTrucks = eligible;
     return eligible;
@@ -286,7 +288,20 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
         final totalCount = counts.total;
         final todayCount = counts.todayCount;
         final inTransitCount = counts.inTransitCount;
-        final visibleTrucks = _selectAndSortTrucks(sourceTrucks, today);
+        final activeFilter = _userSelectedFilter ??
+            (todayCount > 0
+                ? _PriceBoardFilter.todayOnly
+                : _PriceBoardFilter.inTransitOnly);
+        final visibleTrucks =
+            _selectAndSortTrucks(sourceTrucks, today, activeFilter);
+
+        final subtitle = switch (activeFilter) {
+          _PriceBoardFilter.todayOnly =>
+            'Auta z rozładunkiem w dniu ${AppFormatters.formatDotDate(today)}',
+          _PriceBoardFilter.inTransitOnly =>
+            'Auta w drodze oraz z przyszłą datą rozładunku',
+          _PriceBoardFilter.all => 'Wszystkie auta z bazy danych',
+        };
 
         return Column(
           children: [
@@ -324,7 +339,7 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
                                   ?.copyWith(fontWeight: FontWeight.w800),
                             ),
                             Text(
-                              'Auta w drodze oraz z rozładunkiem w dniu ${AppFormatters.formatDotDate(today)}',
+                              subtitle,
                               style: Theme.of(context)
                                   .textTheme
                                   .bodyMedium
@@ -379,23 +394,27 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       ChoiceChip(
-                        label: Text('Wszystkie ($totalCount)'),
-                        selected: _filter == _PriceBoardFilter.all,
-                        onSelected: (_) =>
-                            setState(() => _filter = _PriceBoardFilter.all),
-                      ),
-                      ChoiceChip(
-                        label: Text('W drodze ($inTransitCount)'),
-                        selected: _filter == _PriceBoardFilter.inTransitOnly,
+                        label: Text('Dzisiaj ($todayCount)'),
+                        selected: activeFilter == _PriceBoardFilter.todayOnly,
                         onSelected: (_) => setState(
-                          () => _filter = _PriceBoardFilter.inTransitOnly,
+                          () => _userSelectedFilter = _PriceBoardFilter.todayOnly,
                         ),
                       ),
                       ChoiceChip(
-                        label: Text('Dzisiaj ($todayCount)'),
-                        selected: _filter == _PriceBoardFilter.todayOnly,
-                        onSelected: (_) =>
-                            setState(() => _filter = _PriceBoardFilter.todayOnly),
+                        label: Text('W drodze ($inTransitCount)'),
+                        selected:
+                            activeFilter == _PriceBoardFilter.inTransitOnly,
+                        onSelected: (_) => setState(
+                          () => _userSelectedFilter =
+                              _PriceBoardFilter.inTransitOnly,
+                        ),
+                      ),
+                      ChoiceChip(
+                        label: Text('Wszystkie ($totalCount)'),
+                        selected: activeFilter == _PriceBoardFilter.all,
+                        onSelected: (_) => setState(
+                          () => _userSelectedFilter = _PriceBoardFilter.all,
+                        ),
                       ),
                     ],
                   ),
@@ -404,7 +423,14 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
             ),
             Divider(height: 1, color: scheme.outlineVariant),
             Expanded(
-              child: _buildBody(context, scheme, repo, visibleTrucks, today),
+              child: _buildBody(
+                context,
+                scheme,
+                repo,
+                visibleTrucks,
+                today,
+                activeFilter,
+              ),
             ),
           ],
         );
@@ -418,6 +444,7 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
     TruckRepository repo,
     List<Truck> visibleTrucks,
     DateTime today,
+    _PriceBoardFilter activeFilter,
   ) {
     if (widget.trucksOverride == null && repo.isLoading && !repo.hasLoadedOnce) {
       return const Center(child: CircularProgressIndicator());
@@ -433,11 +460,16 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
     }
 
     if (visibleTrucks.isEmpty) {
+      final emptyTitle = _searchQuery.isNotEmpty
+          ? 'Brak aut pasujących do wyszukiwania'
+          : switch (activeFilter) {
+              _PriceBoardFilter.todayOnly => 'Brak aut z rozładunkiem dzisiaj',
+              _PriceBoardFilter.inTransitOnly => 'Brak aut w drodze',
+              _PriceBoardFilter.all => 'Brak aut w bazie danych',
+            };
       return EmptyStateView(
         icon: Icons.local_shipping_outlined,
-        title: _searchQuery.isNotEmpty
-            ? 'Brak aut pasujących do wyszukiwania'
-            : 'Brak aut w drodze ani z dzisiejszego dnia',
+        title: emptyTitle,
       );
     }
 
