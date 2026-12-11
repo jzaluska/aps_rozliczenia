@@ -785,7 +785,9 @@ class _SettingsPageState extends State<SettingsPage> {
       if (!mounted) return;
 
       _showSnack(
-        'Zaimportowano ustawienia i zabezpieczono je przez Windows DPAPI.',
+        Platform.isWindows
+            ? 'Zaimportowano ustawienia i zabezpieczono je przez Windows DPAPI.'
+            : 'Zaimportowano i zapisano ustawienia aplikacji.',
       );
     } catch (e) {
       _showSnack('Błąd importu ustawień: ${AppFormatters.cleanErrorMessage(e)}');
