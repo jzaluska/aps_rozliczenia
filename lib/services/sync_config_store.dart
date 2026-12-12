@@ -384,7 +384,7 @@ class SyncConfigStore with ChangeNotifier {
         'sad': t.sad,
         'zc_299_291': t.zc299291,
         'czy_kg': t.czyKg,
-        'czy_wnt': t.czyWnt,
+        'vat_transport': t.vatTransport,
         'dostawca': t.dostawca,
         'stawka_za_fracht_euro': t.stawkaZaFrachtEuro,
         'koszt_agencji': t.kosztAgencji,
@@ -397,6 +397,9 @@ class SyncConfigStore with ChangeNotifier {
         'ilosc_kg_auto': t.iloscKgAuto,
         'kurs_eur': t.kursEur,
         'nr_pz': t.nrPz,
+        'korekta': t.korekta,
+        'korekta_notatka': t.korektaNotatka,
+        'anulowane': t.anulowane,
         'goods': t.goods
             .map(
               (g) => {

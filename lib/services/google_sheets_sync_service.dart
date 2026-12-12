@@ -651,7 +651,7 @@ class GoogleSheetsSyncService {
     required bool preserveLocalPrices,
   }) {
     if (!preserveLocalPrices) {
-      return fromSheet;
+      return fromSheet.copyWith(anulowane: local.anulowane);
     }
 
     final usedLocalIndices = <int>{};
@@ -714,11 +714,14 @@ class GoogleSheetsSyncService {
 
     return fromSheet.copyWith(
       czyKg: local.czyKg,
-      czyWnt: local.czyWnt,
+      vatTransport: local.vatTransport,
+      anulowane: local.anulowane,
       kosztAgencji: local.kosztAgencji,
       kursEur: local.kursEur,
       iloscKgAuto: local.iloscKgAuto,
       nrPz: local.nrPz,
+      korekta: local.korekta,
+      korektaNotatka: local.korektaNotatka,
       goods: matchedGoods.whereType<GoodItem>().toList(),
     );
   }

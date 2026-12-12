@@ -14,6 +14,9 @@ enum TruckStatus {
 
   /// In transit with both `dok` and transport invoice present.
   readyInTransit,
+
+  /// Shipment cancelled; greyed out on operational lists and hidden from pricing/profit views.
+  cancelled,
 }
 
 /// Represents a single cargo item row from the `goods` table.
@@ -142,7 +145,8 @@ class Truck {
     this.sad = false,
     this.zc299291 = false,
     this.czyKg = false,
-    this.czyWnt = false,
+    this.vatTransport = false,
+    this.anulowane = false,
     this.dostawca = '',
     this.stawkaZaFrachtEuro = '',
     this.kosztAgencji = '',
@@ -155,6 +159,8 @@ class Truck {
     this.iloscKgAuto = '',
     this.kursEur = '',
     this.nrPz = '',
+    this.korekta = '',
+    this.korektaNotatka = '',
     this.goods = const [],
   });
 
@@ -165,7 +171,8 @@ class Truck {
   final bool sad;
   final bool zc299291;
   final bool czyKg;
-  final bool czyWnt;
+  final bool vatTransport;
+  final bool anulowane;
   final String dostawca;
   final String stawkaZaFrachtEuro;
   final String kosztAgencji;
@@ -178,13 +185,16 @@ class Truck {
   final String iloscKgAuto;
   final String kursEur;
   final String nrPz;
+  final String korekta;
+  final String korektaNotatka;
   final List<GoodItem> goods;
 
-  bool get isInTransit => !sad || !zc299291;
+  bool get isInTransit => !anulowane && (!sad || !zc299291);
 
   bool get hasTransportInvoice => fvZaTransport.trim().isNotEmpty;
 
   TruckStatus get status {
+    if (anulowane) return TruckStatus.cancelled;
     if (!isInTransit) return TruckStatus.completed;
     if (!dok) return TruckStatus.missingDocs;
     if (!hasTransportInvoice) return TruckStatus.missingTransportInvoice;
@@ -208,7 +218,8 @@ class Truck {
       sad: parseBool(row['sad']),
       zc299291: parseBool(row['zc_299_291']),
       czyKg: parseBool(row['czy_kg']),
-      czyWnt: parseBool(row['czy_wnt']),
+      vatTransport: parseBool(row['vat_transport'] ?? row['czy_wnt']),
+      anulowane: parseBool(row['anulowane']),
       dostawca: row['dostawca']?.toString() ?? '',
       stawkaZaFrachtEuro: row['stawka_za_fracht_euro']?.toString() ?? '',
       kosztAgencji: row['koszt_agencji']?.toString() ?? '',
@@ -221,6 +232,8 @@ class Truck {
       iloscKgAuto: row['ilosc_kg_auto']?.toString() ?? '',
       kursEur: row['kurs_eur']?.toString() ?? '',
       nrPz: row['nr_pz']?.toString() ?? '',
+      korekta: row['korekta']?.toString() ?? '',
+      korektaNotatka: row['korekta_notatka']?.toString() ?? '',
       goods: goods,
     );
   }
@@ -237,7 +250,8 @@ class Truck {
       'sad' => sad ? '1' : '0',
       'zc_299_291' => zc299291 ? '1' : '0',
       'czy_kg' => czyKg ? '1' : '0',
-      'czy_wnt' => czyWnt ? '1' : '0',
+      'vat_transport' || 'czy_wnt' => vatTransport ? '1' : '0',
+      'anulowane' => anulowane ? '1' : '0',
       'dostawca' => dostawca,
       'stawka_za_fracht_euro' => stawkaZaFrachtEuro,
       'koszt_agencji' => kosztAgencji,
@@ -250,6 +264,8 @@ class Truck {
       'ilosc_kg_auto' => iloscKgAuto,
       'kurs_eur' => kursEur,
       'nr_pz' => nrPz,
+      'korekta' => korekta,
+      'korekta_notatka' => korektaNotatka,
       _ => '',
     };
   }
@@ -264,7 +280,8 @@ class Truck {
     bool? sad,
     bool? zc299291,
     bool? czyKg,
-    bool? czyWnt,
+    bool? vatTransport,
+    bool? anulowane,
     String? dostawca,
     String? stawkaZaFrachtEuro,
     String? kosztAgencji,
@@ -277,6 +294,8 @@ class Truck {
     String? iloscKgAuto,
     String? kursEur,
     String? nrPz,
+    String? korekta,
+    String? korektaNotatka,
     List<GoodItem>? goods,
   }) {
     return Truck(
@@ -287,7 +306,8 @@ class Truck {
       sad: sad ?? this.sad,
       zc299291: zc299291 ?? this.zc299291,
       czyKg: czyKg ?? this.czyKg,
-      czyWnt: czyWnt ?? this.czyWnt,
+      vatTransport: vatTransport ?? this.vatTransport,
+      anulowane: anulowane ?? this.anulowane,
       dostawca: dostawca ?? this.dostawca,
       stawkaZaFrachtEuro: stawkaZaFrachtEuro ?? this.stawkaZaFrachtEuro,
       kosztAgencji: kosztAgencji ?? this.kosztAgencji,
@@ -300,6 +320,8 @@ class Truck {
       iloscKgAuto: iloscKgAuto ?? this.iloscKgAuto,
       kursEur: kursEur ?? this.kursEur,
       nrPz: nrPz ?? this.nrPz,
+      korekta: korekta ?? this.korekta,
+      korektaNotatka: korektaNotatka ?? this.korektaNotatka,
       goods: goods ?? this.goods,
     );
   }
@@ -324,7 +346,8 @@ class Truck {
       'sad' => copyWith(sad: parseBool(value)),
       'zc_299_291' => copyWith(zc299291: parseBool(value)),
       'czy_kg' => copyWith(czyKg: parseBool(value)),
-      'czy_wnt' => copyWith(czyWnt: parseBool(value)),
+      'vat_transport' || 'czy_wnt' => copyWith(vatTransport: parseBool(value)),
+      'anulowane' => copyWith(anulowane: parseBool(value)),
       'dostawca' => copyWith(dostawca: str),
       'stawka_za_fracht_euro' => copyWith(stawkaZaFrachtEuro: str),
       'koszt_agencji' => copyWith(kosztAgencji: str),
@@ -337,6 +360,8 @@ class Truck {
       'ilosc_kg_auto' => copyWith(iloscKgAuto: str),
       'kurs_eur' => copyWith(kursEur: str),
       'nr_pz' => copyWith(nrPz: str),
+      'korekta' => copyWith(korekta: str),
+      'korekta_notatka' => copyWith(korektaNotatka: str),
       _ => this,
     };
   }
@@ -369,7 +394,8 @@ bool truckDataEquals(Truck a, Truck b) {
       a.sad != b.sad ||
       a.zc299291 != b.zc299291 ||
       a.czyKg != b.czyKg ||
-      a.czyWnt != b.czyWnt ||
+      a.vatTransport != b.vatTransport ||
+      a.anulowane != b.anulowane ||
       a.dostawca != b.dostawca ||
       a.stawkaZaFrachtEuro != b.stawkaZaFrachtEuro ||
       a.kosztAgencji != b.kosztAgencji ||
@@ -382,6 +408,8 @@ bool truckDataEquals(Truck a, Truck b) {
       a.iloscKgAuto != b.iloscKgAuto ||
       a.kursEur != b.kursEur ||
       a.nrPz != b.nrPz ||
+      a.korekta != b.korekta ||
+      a.korektaNotatka != b.korektaNotatka ||
       a.goods.length != b.goods.length) {
     return false;
   }
@@ -425,12 +453,71 @@ DateTime? parseNullableDate(dynamic value) {
   return DateTime.tryParse(value.toString());
 }
 
-/// Sorts truck IDs numerically by their trailing segment (e.g. `2024-12` > `2024-2`)
-/// so newest shipments appear first instead of lexicographical order.
+final RegExp _truckIdLeadingDigitsRegex = RegExp(r'^(\d+)(.*)$');
+final RegExp _truckIdFallbackDigitsRegex = RegExp(r'(\d+)([^\d]*)$');
+
+({int number, String suffix, String prefix}) _parseTruckIdSortKey(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return (number: -1, suffix: '', prefix: '');
+
+  final firstToken = trimmed.split(RegExp(r'\s+')).first;
+  final segments = firstToken.split('-');
+
+  // Scan hyphen-separated segments from right to left so IDs with letter
+  // suffixes (e.g. `A-28A`, `A-28B`, `A-28C`, `A-28-A`, `A-28/2`) still sort
+  // by their numeric sequence number (`28`) rather than falling back to `-1`.
+  for (var i = segments.length - 1; i >= 0; i--) {
+    final match = _truckIdLeadingDigitsRegex.firstMatch(segments[i]);
+    if (match != null) {
+      final number = int.tryParse(match.group(1)!) ?? -1;
+      final trailingInSegment = match.group(2) ?? '';
+      final extraSegments =
+          i + 1 < segments.length ? segments.sublist(i + 1).join('-') : '';
+      final suffix = extraSegments.isEmpty
+          ? trailingInSegment
+          : (trailingInSegment.isEmpty
+              ? extraSegments
+              : '$trailingInSegment-$extraSegments');
+      final prefix = i > 0 ? segments.sublist(0, i).join('-') : '';
+      return (
+        number: number,
+        suffix: suffix.toLowerCase(),
+        prefix: prefix.toLowerCase(),
+      );
+    }
+  }
+
+  // Fallback for IDs without a hyphen before digits (e.g. `A28A`).
+  final fallback = _truckIdFallbackDigitsRegex.firstMatch(firstToken);
+  if (fallback != null) {
+    final number = int.tryParse(fallback.group(1)!) ?? -1;
+    final suffix = (fallback.group(2) ?? '').toLowerCase();
+    final prefix = firstToken.substring(0, fallback.start).toLowerCase();
+    return (number: number, suffix: suffix, prefix: prefix);
+  }
+
+  return (number: -1, suffix: '', prefix: firstToken.toLowerCase());
+}
+
+/// Sorts truck IDs numerically by their sequence number (e.g. `A-29` > `A-28C` >
+/// `A-28B` > `A-28A` > `A-28` > `A-27` and `2025-12` > `2025-2`) so newest
+/// shipments appear first instead of lexicographical order.
 int compareTruckIdsDesc(String a, String b) {
-  final numA = int.tryParse(a.split(' ').first.split('-').last) ?? -1;
-  final numB = int.tryParse(b.split(' ').first.split('-').last) ?? -1;
-  if (numA != numB) return numB.compareTo(numA);
+  final keyA = _parseTruckIdSortKey(a);
+  final keyB = _parseTruckIdSortKey(b);
+
+  if (keyA.number != keyB.number) {
+    return keyB.number.compareTo(keyA.number);
+  }
+  if (keyA.suffix != keyB.suffix) {
+    return keyB.suffix.compareTo(keyA.suffix);
+  }
+  if (keyA.prefix != keyB.prefix) {
+    return keyB.prefix.compareTo(keyA.prefix);
+  }
+
+  final lowerCmp = b.toLowerCase().compareTo(a.toLowerCase());
+  if (lowerCmp != 0) return lowerCmp;
   return b.compareTo(a);
 }
 
@@ -441,6 +528,7 @@ extension TruckStatusUi on TruckStatus {
         TruckStatus.missingDocs => 'Niewysłane dokumenty',
         TruckStatus.missingTransportInvoice => 'Brak FV za transport',
         TruckStatus.readyInTransit => 'Gotowe, w drodze',
+        TruckStatus.cancelled => 'Anulowane',
       };
 
   Color containerColor(ColorScheme scheme) {
@@ -454,6 +542,8 @@ extension TruckStatusUi on TruckStatus {
         isDark ? const Color(0xFF4D3B00) : const Color(0xFFFFDF66),
       TruckStatus.readyInTransit =>
         isDark ? const Color(0xFF144722) : const Color(0xFF9DE2AC),
+      TruckStatus.cancelled =>
+        isDark ? const Color(0xFF2F3136) : const Color(0xFFE4E6EA),
     };
   }
 
@@ -468,6 +558,8 @@ extension TruckStatusUi on TruckStatus {
         isDark ? const Color(0xFFFFDF8E) : const Color(0xFF3E2D00),
       TruckStatus.readyInTransit =>
         isDark ? const Color(0xFFB5F0C1) : const Color(0xFF063815),
+      TruckStatus.cancelled =>
+        isDark ? const Color(0xFF9EA3AC) : const Color(0xFF5F6368),
     };
   }
 
@@ -480,6 +572,7 @@ extension TruckStatusUi on TruckStatus {
         isDark ? const Color(0xFFF5C342) : const Color(0xFFB58100),
       TruckStatus.readyInTransit =>
         isDark ? const Color(0xFF66BB6A) : const Color(0xFF2E7D32),
+      TruckStatus.cancelled => scheme.outline,
     };
   }
 
@@ -488,5 +581,6 @@ extension TruckStatusUi on TruckStatus {
         TruckStatus.missingDocs => Icons.description_outlined,
         TruckStatus.missingTransportInvoice => Icons.receipt_long_outlined,
         TruckStatus.readyInTransit => Icons.local_shipping_outlined,
+        TruckStatus.cancelled => Icons.cancel_outlined,
       };
 }

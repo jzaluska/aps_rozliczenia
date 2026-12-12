@@ -676,7 +676,22 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Eksportuj do pliku'));
+      final importBtnFinder = find.text('Importuj');
+      final exportBtnFinder = find.text('Eksportuj');
+      final qrBtnFinder = find.byIcon(Icons.qr_code_2_rounded);
+      expect(importBtnFinder, findsOneWidget);
+      expect(exportBtnFinder, findsOneWidget);
+      expect(qrBtnFinder, findsOneWidget);
+      expect(
+        tester.getTopLeft(importBtnFinder).dx,
+        lessThan(tester.getTopLeft(exportBtnFinder).dx),
+      );
+      expect(
+        tester.getTopLeft(exportBtnFinder).dx,
+        lessThan(tester.getTopLeft(qrBtnFinder).dx),
+      );
+
+      await tester.tap(exportBtnFinder);
       await tester.pumpAndSettle();
 
       expect(find.text('Eksportuj ustawienia do pliku'), findsOneWidget);
@@ -719,7 +734,7 @@ void main() {
 
       expect(dstDb.isConfigured, isFalse);
 
-      await tester.tap(find.text('Importuj z pliku'));
+      await tester.tap(find.text('Importuj'));
       await tester.pumpAndSettle();
 
       expect(find.text('Importuj ustawienia z pliku'), findsOneWidget);

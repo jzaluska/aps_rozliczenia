@@ -247,7 +247,7 @@ void main() {
           sad: true,
           zc299291: true,
           czyKg: false,
-          czyWnt: true,
+          vatTransport: true,
           kursEur: '4.35',
           iloscKgAuto: '20171',
           goods: const [
@@ -333,7 +333,7 @@ void main() {
       final resolved = updated.resolvedTruck!;
       expect(resolved.kursEur, '4.35');
       expect(resolved.kosztAgencji, '1000');
-      expect(resolved.czyWnt, isTrue);
+      expect(resolved.vatTransport, isTrue);
       expect(resolved.iloscKgAuto, '20171');
       expect(resolved.goods[0].id, 10);
       expect(resolved.goods[0].cenaPl, '4.71');

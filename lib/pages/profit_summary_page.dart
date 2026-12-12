@@ -114,7 +114,7 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
 
     final unsettled = <Truck>[];
     for (final truck in sourceTrucks) {
-      if (!AppFormatters.isTruckUnsettled(truck)) continue;
+      if (truck.anulowane || !AppFormatters.isTruckUnsettled(truck)) continue;
 
       if (_selectedMonths.isNotEmpty) {
         final date = resolveTruckProfitDate(truck)?.toLocal();
@@ -1047,6 +1047,13 @@ class _SummaryKpiBar extends StatelessWidget {
                         color: colors.onContainer.withValues(alpha: 0.85),
                       ),
                     ),
+                    if (report.hasCorrection) ...[
+                      const SizedBox(height: 5),
+                      _SummaryCorrectionPill(
+                        label:
+                            'Korekty ${AppFormatters.formatSignedPln(report.totalKorektaPln)}',
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1370,6 +1377,16 @@ class _TruckSummaryCard extends StatelessWidget {
                                   ],
                                 ),
                               ),
+                            if (entry.hasCorrection) ...[
+                              const SizedBox(height: 4),
+                              _SummaryCorrectionPill(
+                                label:
+                                    'Korekta ${AppFormatters.formatSignedPln(entry.korektaPln)}',
+                                tooltip: entry.korektaNotatka.isNotEmpty
+                                    ? 'Korekta: ${entry.korektaNotatka}'
+                                    : null,
+                              ),
+                            ],
                           ],
                         ),
                       ],
@@ -1671,6 +1688,13 @@ class _GroupAggregateCard extends StatelessWidget {
                               ],
                             ),
                           ),
+                        if (group.hasCorrection) ...[
+                          const SizedBox(height: 4),
+                          _SummaryCorrectionPill(
+                            label:
+                                'Korekty ${AppFormatters.formatSignedPln(group.korektaPln)}',
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -1869,4 +1893,47 @@ class _UnsettledSummaryCard extends StatelessWidget {
     badgeBg: scheme.onErrorContainer.withValues(alpha: 0.12),
     barColor: scheme.error,
   );
+}
+
+class _SummaryCorrectionPill extends StatelessWidget {
+  const _SummaryCorrectionPill({
+    required this.label,
+    this.tooltip,
+  });
+
+  final String label;
+  final String? tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).colorScheme.brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF194E2B) : const Color(0xFFC5EED2);
+    final fg = isDark ? const Color(0xFFB5F0C1) : const Color(0xFF0A431B);
+    final border = isDark
+        ? const Color(0xFF53C876).withValues(alpha: 0.48)
+        : const Color(0xFF1B8A3C).withValues(alpha: 0.42);
+
+    final pill = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: border),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w800,
+          color: fg,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+
+    if (tooltip != null && tooltip!.isNotEmpty) {
+      return Tooltip(message: tooltip!, child: pill);
+    }
+    return pill;
+  }
 }

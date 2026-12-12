@@ -13,7 +13,7 @@ class TruckPricesPage extends StatelessWidget {
     'dostawca': 'Dostawca',
     'stawka_za_fracht_euro': 'Transport [€]',
     'koszt_agencji': 'Agencja [zł]',
-    'czy_wnt': 'WNT',
+    'vat_transport': 'VAT na transport',
     'nr_rej_auta': 'Nr rej auta',
     'uwagi': 'Uwagi',
     'towar': 'Towary',

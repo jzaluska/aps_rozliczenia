@@ -1,10 +1,16 @@
 import '../models/truck.dart';
 
-/// Multiplier for 23% VAT applied strictly to transport when operation is WNT.
-const double kTransportWntVatMultiplier = 1.23;
+/// Multiplier for 23% VAT applied strictly to transport when transport VAT is enabled.
+const double kTransportVatMultiplier = 1.23;
 
 /// Multiplier for 5% VAT applied to fruits & vegetables after adding logistics costs.
 const double kProduceVatMultiplier = 1.05;
+
+/// Currency of the purchase price entered for a cargo line.
+enum SettlementPriceCurrency { eur, pln }
+
+/// Unit of the purchase price entered for a cargo line.
+enum SettlementPriceUnit { perKg, perOp }
 
 /// Input values for a single cargo line inside a whole-truck settlement.
 class GoodSettlementInput {
@@ -14,13 +20,20 @@ class GoodSettlementInput {
     required this.iloscKg,
     required this.iloscOpakowan,
     required this.cenaEur,
+    this.currency = SettlementPriceCurrency.eur,
+    this.unit = SettlementPriceUnit.perKg,
   });
 
   final String towar;
   final double iloscPalet;
   final double iloscKg;
   final double iloscOpakowan;
+
+  /// Purchase price value in the selected [currency] and [unit]
+  /// (historically named `cenaEur` when only EUR/kg was supported).
   final double cenaEur;
+  final SettlementPriceCurrency currency;
+  final SettlementPriceUnit unit;
 }
 
 /// Calculated landed cost breakdown for a single cargo line.
@@ -90,18 +103,22 @@ double parseDecimalInput(String raw) {
 /// Calculates landed PLN prices for every cargo item on a truck.
 ///
 /// Formula:
-/// - Transport in PLN: `transportEur * kursEur * (czyWnt ? 1.23 : 1.0)`
+/// - Transport in PLN: `transportEur * kursEur * (vatTransport ? 1.23 : 1.0)`
 /// - Customs agency in PLN: `kosztAgencjiPln` (always entered gross, no extra VAT)
 /// - Shared costs (`transportPln + agencyPln`) are split across goods proportionally
 ///   to each item's palette share (`iloscPalet / totalPalettes`).
-/// - Landed price per kg: `(cenaEur * kursEur + sharedCostPln / iloscKg) * 1.05`
+/// - Purchase cost per item depends on `currency` (`€` converted by `kursEur`, or `zł`)
+///   and `unit` (`perKg` or `perOp` using `iloscOpakowan`).
+/// - When [includeProduceVat] is `true`, 5% produce VAT (`* 1.05`) is applied to
+///   the subtotal; when `false` (gross supplier prices), multiplier is `1.0`.
 /// - Landed price per packaging (when `iloscOpakowan > 0`):
-///   `exactTotalCostWithVat / iloscOpakowan`.
+///   `exactTotalCost / iloscOpakowan`.
 TruckSettlementResult calculateTruckSettlement({
   required double transportEur,
   required double kosztAgencjiPln,
   required double kursEur,
-  required bool czyWnt,
+  required bool vatTransport,
+  bool includeProduceVat = true,
   required List<GoodSettlementInput> goods,
 }) {
   final safeTransportEur = transportEur > 0 ? transportEur : 0.0;
@@ -110,9 +127,13 @@ TruckSettlementResult calculateTruckSettlement({
     0.0,
     (sum, item) => sum + (item.iloscPalet > 0 ? item.iloscPalet : 0.0),
   );
+  final needsEurRate = safeTransportEur > 0 ||
+      goods.any((g) => g.currency == SettlementPriceCurrency.eur);
 
   final transportPln = kursEur > 0
-      ? safeTransportEur * kursEur * (czyWnt ? kTransportWntVatMultiplier : 1.0)
+      ? safeTransportEur *
+          kursEur *
+          (vatTransport ? kTransportVatMultiplier : 1.0)
       : 0.0;
   final totalSharedCostsPln = transportPln + safeAgencyPln;
   final costPerPalettePln =
@@ -130,7 +151,7 @@ TruckSettlementResult calculateTruckSettlement({
     );
   }
 
-  if (kursEur <= 0) {
+  if (needsEurRate && kursEur <= 0) {
     return TruckSettlementResult(
       totalPalettes: totalPalettes,
       transportPln: 0,
@@ -160,6 +181,7 @@ TruckSettlementResult calculateTruckSettlement({
     );
   }
 
+  final vatMultiplier = includeProduceVat ? kProduceVatMultiplier : 1.0;
   final itemResults = <GoodSettlementResult>[];
   for (final item in goods) {
     final kgPerOp = (item.iloscKg > 0 && item.iloscOpakowan > 0)
@@ -194,7 +216,7 @@ TruckSettlementResult calculateTruckSettlement({
       continue;
     }
 
-    if (item.cenaEur <= 0) {
+    if (item.unit == SettlementPriceUnit.perOp && item.iloscOpakowan <= 0) {
       itemResults.add(
         GoodSettlementResult(
           kgPerOp: kgPerOp,
@@ -202,16 +224,46 @@ TruckSettlementResult calculateTruckSettlement({
           paletteShare: paletteShare,
           sharedCostPln: sharedCostPln,
           sharedCostPerKgPln: sharedCostPln / item.iloscKg,
-          warning: 'Podaj cenę zakupu w EUR (> 0).',
+          warning: 'Podaj ilość opakowań (> 0) dla ceny za op.',
+        ),
+      );
+      continue;
+    }
+
+    if (item.cenaEur <= 0) {
+      final currencyLabel =
+          item.currency == SettlementPriceCurrency.eur ? 'EUR' : 'PLN';
+      final unitLabel =
+          item.unit == SettlementPriceUnit.perKg ? 'kg' : 'op.';
+      itemResults.add(
+        GoodSettlementResult(
+          kgPerOp: kgPerOp,
+          opPerPal: opPerPal,
+          paletteShare: paletteShare,
+          sharedCostPln: sharedCostPln,
+          sharedCostPerKgPln: sharedCostPln / item.iloscKg,
+          warning: 'Podaj cenę zakupu w $currencyLabel/$unitLabel (> 0).',
         ),
       );
       continue;
     }
 
     final sharedCostPerKgPln = sharedCostPln / item.iloscKg;
-    final purchasePerKgPln = item.cenaEur * kursEur;
+    final unitPricePln = item.currency == SettlementPriceCurrency.eur
+        ? item.cenaEur * kursEur
+        : item.cenaEur;
+    final double purchasePerKgPln;
+    final double purchaseTotalPln;
+    if (item.unit == SettlementPriceUnit.perOp) {
+      purchaseTotalPln = unitPricePln * item.iloscOpakowan;
+      purchasePerKgPln = purchaseTotalPln / item.iloscKg;
+    } else {
+      purchasePerKgPln = unitPricePln;
+      purchaseTotalPln = unitPricePln * item.iloscKg;
+    }
+
     final subtotalPerKgPln = purchasePerKgPln + sharedCostPerKgPln;
-    final exactPerKg = subtotalPerKgPln * kProduceVatMultiplier;
+    final exactPerKg = subtotalPerKgPln * vatMultiplier;
 
     if (!exactPerKg.isFinite) {
       itemResults.add(
@@ -222,8 +274,7 @@ TruckSettlementResult calculateTruckSettlement({
       continue;
     }
 
-    final exactTotalPln =
-        (purchasePerKgPln * item.iloscKg + sharedCostPln) * kProduceVatMultiplier;
+    final exactTotalPln = (purchaseTotalPln + sharedCostPln) * vatMultiplier;
     final cenaPlPerOp = item.iloscOpakowan > 0
         ? _round2(exactTotalPln / item.iloscOpakowan)
         : null;

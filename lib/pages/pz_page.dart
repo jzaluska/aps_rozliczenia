@@ -867,7 +867,7 @@ class _PzPageState extends State<PzPage> {
     final avg = summary.averagePrice;
     if (avg == null || avg <= 0) return;
 
-    final trucks = _trucks;
+    final trucks = _trucks.where((t) => !t.anulowane).toList(growable: false);
     if (trucks.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -979,9 +979,11 @@ class _PzPageState extends State<PzPage> {
   Truck? _findLinkedTruck(List<String> activePzCodes) {
     if (activePzCodes.isEmpty) return null;
     for (final t in _trucks) {
+      if (t.anulowane) continue;
       if (truckMatchesExactPzSet(t, activePzCodes)) return t;
     }
     for (final t in _trucks) {
+      if (t.anulowane) continue;
       if (truckMatchesAnyPz(t, activePzCodes)) return t;
     }
     return null;

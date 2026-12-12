@@ -26,6 +26,7 @@ class TrucksPage extends StatelessWidget {
     'ilosc_palet': 'Il. pal.',
     'cena': 'Ceny [€]',
     'edytuj_towary': 'Ed. towary',
+    'anuluj': 'Anuluj',
     'usun': 'Usuń',
   };
 

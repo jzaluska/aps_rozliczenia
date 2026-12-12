@@ -90,6 +90,8 @@ class TruckProfitResult {
     required this.calculatedKg,
     required this.calculatedCount,
     required this.totalGoodsCount,
+    this.korektaPln = 0.0,
+    this.korektaNotatka = '',
     this.avgProfitPerKg,
     this.marginPercent,
   });
@@ -102,15 +104,25 @@ class TruckProfitResult {
   final double calculatedKg;
   final int calculatedCount;
   final int totalGoodsCount;
+  final double korektaPln;
+  final String korektaNotatka;
   final double? avgProfitPerKg;
   final double? marginPercent;
 
   bool get hasAnyCalculated => calculatedCount > 0;
 
+  bool get hasCorrection => korektaPln > 0;
+
   bool get isComplete =>
       totalGoodsCount > 0 && calculatedCount == totalGoodsCount;
 
   bool get isProfitable => totalProfitPln >= 0;
+}
+
+/// Resolves a truck's saved whole-truck correction in PLN (`>= 0`).
+double resolveTruckCorrectionPln(Truck truck) {
+  final value = parseDecimalInput(truck.korekta);
+  return value > 0 ? value : 0.0;
 }
 
 /// Stable local-storage key for a good's saved selling price entry.
@@ -327,7 +339,10 @@ TruckProfitResult calculateTruckProfit({
     }
   }
 
-  final totalProfit = totalRevenue - totalCost;
+  final korektaPln = resolveTruckCorrectionPln(truck);
+  final korektaNotatka = truck.korektaNotatka.trim();
+  final totalProfit =
+      calculatedCount > 0 ? (totalRevenue - totalCost) + korektaPln : 0.0;
   final avgProfitPerKg = calculatedKg > 0 ? totalProfit / calculatedKg : null;
   final totalMargin =
       totalRevenue > 0 ? (totalProfit / totalRevenue) * 100.0 : null;
@@ -341,6 +356,8 @@ TruckProfitResult calculateTruckProfit({
     calculatedKg: calculatedKg,
     calculatedCount: calculatedCount,
     totalGoodsCount: truck.goods.length,
+    korektaPln: korektaPln,
+    korektaNotatka: korektaNotatka,
     avgProfitPerKg: avgProfitPerKg,
     marginPercent: totalMargin,
   );

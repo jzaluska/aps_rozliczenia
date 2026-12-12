@@ -976,20 +976,20 @@ class _SettingsPageState extends State<SettingsPage> {
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                OutlinedButton.icon(
+                  onPressed: busy ? null : _importSettingsFromFile,
+                  icon: const Icon(Icons.download_rounded, size: 18),
+                  label: const Text('Importuj'),
+                ),
                 FilledButton.tonalIcon(
                   onPressed: busy ? null : _exportSettingsToFile,
                   icon: const Icon(Icons.upload_file_rounded, size: 18),
-                  label: const Text('Eksportuj do pliku'),
+                  label: const Text('Eksportuj'),
                 ),
                 IconButton.filledTonal(
                   onPressed: busy ? null : _showDatabaseQrDialog,
                   tooltip: 'Kod QR — główna baza MySQL (Android)',
                   icon: const Icon(Icons.qr_code_2_rounded, size: 20),
-                ),
-                OutlinedButton.icon(
-                  onPressed: busy ? null : _importSettingsFromFile,
-                  icon: const Icon(Icons.download_rounded, size: 18),
-                  label: const Text('Importuj z pliku'),
                 ),
               ],
             ),

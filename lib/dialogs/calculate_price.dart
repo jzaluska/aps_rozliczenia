@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/truck.dart';
 import '../services/database_service.dart';
+import '../services/supplier_settlement_store.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
 import '../utils/price_calculator.dart';
@@ -15,16 +16,26 @@ class _GoodFormControllers {
     required String initialKg,
     required String initialPackages,
     required String initialPriceEur,
+    SettlementPriceCurrency initialCurrency = SettlementPriceCurrency.eur,
+    SettlementPriceUnit initialUnit = SettlementPriceUnit.perKg,
   })  : palettes = TextEditingController(text: initialPalettes),
         kg = TextEditingController(text: initialKg),
         packages = TextEditingController(text: initialPackages),
-        priceEur = TextEditingController(text: initialPriceEur);
+        priceEur = TextEditingController(text: initialPriceEur),
+        currency = initialCurrency,
+        unit = initialUnit;
 
   final GoodItem good;
   final TextEditingController palettes;
   final TextEditingController kg;
   final TextEditingController packages;
   final TextEditingController priceEur;
+  SettlementPriceCurrency currency;
+  SettlementPriceUnit unit;
+
+  String get priceSuffix =>
+      '${currency == SettlementPriceCurrency.eur ? '€' : 'zł'}/'
+      '${unit == SettlementPriceUnit.perKg ? 'kg' : 'op.'}';
 
   void dispose() {
     palettes.dispose();
@@ -36,13 +47,16 @@ class _GoodFormControllers {
 
 /// Whole-truck landed price settlement dialog.
 /// Allocates transport (+23% VAT only when WNT) and gross customs agency costs
-/// across all goods proportionally by palette count, then applies 5% produce VAT.
+/// across all goods proportionally by palette count, with configurable currency
+/// (€/zł), unit (kg/op.), optional 5% produce VAT, and per-supplier presets.
 class CalculatePriceDialog extends StatefulWidget {
   const CalculatePriceDialog({
     required this.truck,
     this.highlightedGoodIndex,
     this.allTrucks,
     this.lastUsedEurRate,
+    this.supplierStore,
+    this.onSaveToDatabase,
     super.key,
   });
 
@@ -55,6 +69,12 @@ class CalculatePriceDialog extends StatefulWidget {
   final List<Truck>? allTrucks;
   final String? lastUsedEurRate;
 
+  /// Optional override used by tests to isolate per-supplier settlement presets.
+  final SupplierSettlementStore? supplierStore;
+
+  /// Optional test hook overriding DB save + repository refresh.
+  final Future<void> Function(List<GoodPriceUpdate> updates)? onSaveToDatabase;
+
   @override
   State<CalculatePriceDialog> createState() => _CalculatePriceDialogState();
 }
@@ -62,30 +82,53 @@ class CalculatePriceDialog extends StatefulWidget {
 class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
   late final TextEditingController _transportEurController;
   late final TextEditingController _agencyPlnController;
-  static const String _defaultNonWntAgencyCost = '1000';
-  static const String _defaultWntAgencyCost = '0';
+  static const String _defaultNoVatTransportAgencyCost = '1000';
+  static const String _defaultVatTransportAgencyCost = '0';
 
   late final TextEditingController _kursEurController;
   late final List<_GoodFormControllers> _goodControllers;
 
-  late bool _czyWnt;
+  late bool _vatTransport;
+  late bool _includeProduceVat;
+  late bool _appliedSupplierPreset;
   late bool _isSuggestedEurRate;
   bool _agencyEditedManually = false;
   late TruckSettlementResult _result;
   bool _showValidation = false;
   bool _isSaving = false;
 
+  SupplierSettlementStore get _supplierStore =>
+      widget.supplierStore ?? SupplierSettlementStore.instance;
+
+  bool get _needsEurRate =>
+      parseDecimalInput(_transportEurController.text) > 0 ||
+      _goodControllers.any((c) => c.currency == SettlementPriceCurrency.eur);
+
   @override
   void initState() {
     super.initState();
-    _czyWnt = widget.truck.czyWnt;
+    final preset = _supplierStore.getForSupplier(widget.truck.dostawca);
+    _appliedSupplierPreset = preset != null;
+
+    final savedAgency = widget.truck.kosztAgencji.trim();
+    final hasBeenSettled = savedAgency.isNotEmpty ||
+        widget.truck.goods.any((g) => parseDecimalInput(g.cenaPl) > 0);
+
+    _vatTransport = (!hasBeenSettled && preset != null)
+        ? preset.vatTransport
+        : widget.truck.vatTransport;
+    _includeProduceVat = preset?.includeProduceVat ?? false;
+
     _transportEurController =
         TextEditingController(text: widget.truck.stawkaZaFrachtEuro);
 
-    final savedAgency = widget.truck.kosztAgencji.trim();
     final initialAgency = savedAgency.isNotEmpty
         ? savedAgency
-        : (_czyWnt ? _defaultWntAgencyCost : _defaultNonWntAgencyCost);
+        : (preset != null && preset.kosztAgencji.trim().isNotEmpty
+            ? preset.kosztAgencji.trim()
+            : (_vatTransport
+                ? _defaultVatTransportAgencyCost
+                : _defaultNoVatTransportAgencyCost));
     _agencyPlnController = TextEditingController(text: initialAgency);
 
     final resolvedRate = resolveInitialEurRate(
@@ -96,6 +139,9 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
     );
     _kursEurController = TextEditingController(text: resolvedRate.rate);
     _isSuggestedEurRate = resolvedRate.isSuggested;
+
+    final initialCurrency = preset?.currency ?? SettlementPriceCurrency.eur;
+    final initialUnit = preset?.unit ?? SettlementPriceUnit.perKg;
 
     _goodControllers = widget.truck.goods.map((good) {
       // Fall back to legacy kg-per-package * package count if total kg wasn't saved yet.
@@ -117,6 +163,8 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
         initialKg: initialKg,
         initialPackages: good.iloscOpakowan,
         initialPriceEur: good.cena,
+        initialCurrency: initialCurrency,
+        initialUnit: initialUnit,
       );
     }).toList();
 
@@ -139,7 +187,8 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
       transportEur: parseDecimalInput(_transportEurController.text),
       kosztAgencjiPln: parseDecimalInput(_agencyPlnController.text),
       kursEur: parseDecimalInput(_kursEurController.text),
-      czyWnt: _czyWnt,
+      vatTransport: _vatTransport,
+      includeProduceVat: _includeProduceVat,
       goods: _goodControllers
           .map(
             (c) => GoodSettlementInput(
@@ -148,6 +197,8 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
               iloscKg: parseDecimalInput(c.kg.text),
               iloscOpakowan: parseDecimalInput(c.packages.text),
               cenaEur: parseDecimalInput(c.priceEur.text),
+              currency: c.currency,
+              unit: c.unit,
             ),
           )
           .toList(),
@@ -166,20 +217,67 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
     });
   }
 
-  void _setWnt(bool nextWnt) {
-    if (_czyWnt == nextWnt) return;
-    final previousDefault = _czyWnt ? 0.0 : 1000.0;
+  void _setVatTransport(bool nextVatTransport) {
+    if (_vatTransport == nextVatTransport) return;
+    final previousDefault = _vatTransport ? 0.0 : 1000.0;
     final currentText = _agencyPlnController.text.trim();
     final currentValue = parseDecimalInput(currentText);
     final isUsingDefaultAgency =
         currentText.isEmpty || (currentValue - previousDefault).abs() < 1e-9;
 
-    _czyWnt = nextWnt;
+    _vatTransport = nextVatTransport;
     if (!_agencyEditedManually && isUsingDefaultAgency) {
-      _agencyPlnController.text =
-          nextWnt ? _defaultWntAgencyCost : _defaultNonWntAgencyCost;
+      _agencyPlnController.text = nextVatTransport
+          ? _defaultVatTransportAgencyCost
+          : _defaultNoVatTransportAgencyCost;
     }
     _recalculate();
+  }
+
+  void _setIncludeProduceVat(bool nextIncludeVat) {
+    if (_includeProduceVat == nextIncludeVat) return;
+    _includeProduceVat = nextIncludeVat;
+    _recalculate();
+  }
+
+  SettlementPriceCurrency _resolveDominantCurrency() {
+    if (_goodControllers.isEmpty) return SettlementPriceCurrency.eur;
+    var plnCount = 0;
+    for (final c in _goodControllers) {
+      if (c.currency == SettlementPriceCurrency.pln) plnCount++;
+    }
+    final eurCount = _goodControllers.length - plnCount;
+    if (plnCount > eurCount) return SettlementPriceCurrency.pln;
+    if (eurCount > plnCount) return SettlementPriceCurrency.eur;
+    return _goodControllers.first.currency;
+  }
+
+  SettlementPriceUnit _resolveDominantUnit() {
+    if (_goodControllers.isEmpty) return SettlementPriceUnit.perKg;
+    var perOpCount = 0;
+    for (final c in _goodControllers) {
+      if (c.unit == SettlementPriceUnit.perOp) perOpCount++;
+    }
+    final perKgCount = _goodControllers.length - perOpCount;
+    if (perOpCount > perKgCount) return SettlementPriceUnit.perOp;
+    if (perKgCount > perOpCount) return SettlementPriceUnit.perKg;
+    return _goodControllers.first.unit;
+  }
+
+  Future<void> _saveSupplierPreset() async {
+    final supplier = widget.truck.dostawca.trim();
+    if (supplier.isEmpty) return;
+    await _supplierStore.saveForSupplier(
+      supplier,
+      SupplierSettlementPreset(
+        vatTransport: _vatTransport,
+        includeProduceVat: _includeProduceVat,
+        currency: _resolveDominantCurrency(),
+        unit: _resolveDominantUnit(),
+        kosztAgencji: _agencyPlnController.text.trim(),
+        updatedAt: DateTime.now(),
+      ),
+    );
   }
 
   Future<void> _saveSettlement() async {
@@ -221,17 +319,27 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
         );
       }
 
-      await DatabaseService.instance.saveTruckPriceCalculation(
-        truckId: widget.truck.id,
-        stawkaZaFrachtEuro: _transportEurController.text,
-        kosztAgencji: _agencyPlnController.text,
-        kursEur: _kursEurController.text,
-        czyWnt: _czyWnt,
-        goods: updates,
-      );
+      if (widget.onSaveToDatabase != null) {
+        await widget.onSaveToDatabase!(updates);
+      } else {
+        await DatabaseService.instance.saveTruckPriceCalculation(
+          truckId: widget.truck.id,
+          stawkaZaFrachtEuro: _transportEurController.text,
+          kosztAgencji: _agencyPlnController.text,
+          kursEur: _kursEurController.text,
+          vatTransport: _vatTransport,
+          goods: updates,
+        );
+      }
 
-      TruckRepository.instance.rememberEurRate(_kursEurController.text);
-      await TruckRepository.instance.refresh();
+      await _saveSupplierPreset();
+
+      if (parseDecimalInput(_kursEurController.text) > 0) {
+        TruckRepository.instance.rememberEurRate(_kursEurController.text);
+      }
+      if (widget.onSaveToDatabase == null) {
+        await TruckRepository.instance.refresh();
+      }
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -385,9 +493,47 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const ExpressiveSectionTitle(
-            title: 'Koszty wspólne auta i kurs waluty',
-            icon: Icons.local_shipping_outlined,
+          Row(
+            children: [
+              const Expanded(
+                child: ExpressiveSectionTitle(
+                  title: 'Koszty wspólne auta i kurs waluty',
+                  icon: Icons.local_shipping_outlined,
+                ),
+              ),
+              if (_appliedSupplierPreset)
+                Tooltip(
+                  message:
+                      'Wczytano zapamiętane ustawienia dla dostawcy ${widget.truck.dostawca.trim()}',
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: scheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.history_rounded,
+                          size: 13,
+                          color: scheme.onSecondaryContainer,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Ustawienia dostawcy',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: scheme.onSecondaryContainer,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
           ),
           const SizedBox(height: 12),
           Row(
@@ -431,8 +577,11 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
                     labelText: 'Kurs EUR',
                     suffixText: 'zł',
                     isDense: true,
-                    helperText:
-                        _isSuggestedEurRate ? 'Podpowiedziano poprzedni kurs' : null,
+                    helperText: !_needsEurRate
+                        ? 'Nie wymagany (wszystko w zł)'
+                        : (_isSuggestedEurRate
+                            ? 'Podpowiedziano poprzedni kurs'
+                            : null),
                   ),
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: const [NumberInputFormatter()],
@@ -447,78 +596,34 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
             ],
           ),
           const SizedBox(height: 12),
-          Material(
-            color: _czyWnt
-                ? scheme.primaryContainer.withValues(alpha: 0.55)
-                : scheme.surfaceContainerLowest,
-            borderRadius: BorderRadius.circular(14),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: () => _setWnt(!_czyWnt),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: _czyWnt
-                        ? scheme.primary.withValues(alpha: 0.5)
-                        : scheme.outlineVariant.withValues(alpha: 0.6),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _SettlementToggleCard(
+                    value: _vatTransport,
+                    title: 'VAT na transport',
+                    subtitle: _vatTransport
+                        ? '23% VAT do transportu (agencja brutto)'
+                        : 'Bez 23% VAT do transportu',
+                    badgeText: _vatTransport ? '+23% VAT' : 'Bez VAT',
+                    onChanged: _setVatTransport,
                   ),
                 ),
-                child: Row(
-                  children: [
-                    Checkbox(
-                      value: _czyWnt,
-                      onChanged: (v) => _setWnt(v ?? false),
-                    ),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Operacja WNT (dolicz 23% VAT do transportu)',
-                            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                  color: _czyWnt
-                                      ? scheme.onPrimaryContainer
-                                      : scheme.onSurface,
-                                ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _czyWnt
-                                ? 'VAT 23% jest doliczany tylko do transportu • Agencja celna zawsze w brutto'
-                                : 'Bez VAT do transportu i agencji celnej (agencja wpisywana w brutto)',
-                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                  color: _czyWnt
-                                      ? scheme.onPrimaryContainer.withValues(alpha: 0.8)
-                                      : scheme.onSurfaceVariant,
-                                ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (_czyWnt)
-                      Container(
-                        padding:
-                            const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: scheme.primary,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          '+23% transport',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: scheme.onPrimary,
-                          ),
-                        ),
-                      ),
-                  ],
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _SettlementToggleCard(
+                    value: _includeProduceVat,
+                    title: 'VAT na produkt',
+                    subtitle: _includeProduceVat
+                        ? 'Ceny zakupu netto (+5% VAT)'
+                        : 'Ceny zakupu brutto (bez 5% VAT)',
+                    badgeText: _includeProduceVat ? '+5% VAT' : 'Brutto',
+                    onChanged: _setIncludeProduceVat,
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
         ],
@@ -634,6 +739,7 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
           Row(
             children: [
               Expanded(
+                flex: 10,
                 child: TextField(
                   controller: ctrl.palettes,
                   decoration: const InputDecoration(
@@ -648,6 +754,7 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
               ),
               const SizedBox(width: 10),
               Expanded(
+                flex: 10,
                 child: TextField(
                   controller: ctrl.kg,
                   decoration: const InputDecoration(
@@ -662,6 +769,7 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
               ),
               const SizedBox(width: 10),
               Expanded(
+                flex: 10,
                 child: TextField(
                   controller: ctrl.packages,
                   decoration: const InputDecoration(
@@ -676,11 +784,12 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
               ),
               const SizedBox(width: 10),
               Expanded(
+                flex: 12,
                 child: TextField(
                   controller: ctrl.priceEur,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Cena zakupu',
-                    suffixText: '€',
+                    suffixText: ctrl.priceSuffix,
                     isDense: true,
                   ),
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -690,7 +799,57 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Icon(
+                Icons.tune_rounded,
+                size: 15,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'Cena zakupu w:',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+              const Spacer(),
+              _CompactChoiceToggle<SettlementPriceCurrency>(
+                value: ctrl.currency,
+                options: const [
+                  (SettlementPriceCurrency.eur, '€'),
+                  (SettlementPriceCurrency.pln, 'zł'),
+                ],
+                onChanged: (next) {
+                  ctrl.currency = next;
+                  _recalculate();
+                },
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '/',
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: 8),
+              _CompactChoiceToggle<SettlementPriceUnit>(
+                value: ctrl.unit,
+                options: const [
+                  (SettlementPriceUnit.perKg, 'kg'),
+                  (SettlementPriceUnit.perOp, 'op.'),
+                ],
+                onChanged: (next) {
+                  ctrl.unit = next;
+                  _recalculate();
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
@@ -852,6 +1011,189 @@ class _ResultPill extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _CompactChoiceToggle<T> extends StatelessWidget {
+  const _CompactChoiceToggle({
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  final T value;
+  final List<(T, String)> options;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final (optionValue, label) in options)
+            _buildSegment(scheme, optionValue, label),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSegment(ColorScheme scheme, T optionValue, String label) {
+    final isSelected = optionValue == value;
+    return Material(
+      color: isSelected ? scheme.primary : Colors.transparent,
+      borderRadius: BorderRadius.circular(8),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: isSelected ? null : () => onChanged(optionValue),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: isSelected ? scheme.onPrimary : scheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettlementToggleCard extends StatelessWidget {
+  const _SettlementToggleCard({
+    required this.value,
+    required this.title,
+    required this.subtitle,
+    required this.badgeText,
+    required this.onChanged,
+  });
+
+  final bool value;
+  final String title;
+  final String subtitle;
+  final String badgeText;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOutCubic,
+      decoration: BoxDecoration(
+        color: value
+            ? scheme.primaryContainer.withValues(alpha: 0.55)
+            : scheme.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          width: value ? 1.2 : 1.0,
+          color: value
+              ? scheme.primary.withValues(alpha: 0.5)
+              : scheme.outlineVariant.withValues(alpha: 0.65),
+        ),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => onChanged(!value),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 9, 12, 9),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Checkbox(
+                  value: value,
+                  onChanged: (v) => onChanged(v ?? false),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: textTheme.bodyMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
+                                color: value
+                                    ? scheme.onPrimaryContainer
+                                    : scheme.onSurface,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: value
+                                  ? scheme.primary
+                                  : scheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              badgeText,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: value
+                                    ? scheme.onPrimary
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        subtitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.bodySmall?.copyWith(
+                          fontSize: 11.5,
+                          color: value
+                              ? scheme.onPrimaryContainer
+                                  .withValues(alpha: 0.82)
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

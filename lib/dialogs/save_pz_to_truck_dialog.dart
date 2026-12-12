@@ -54,6 +54,7 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
   late final TextEditingController _priceController;
   late final List<String> _activePzCodes;
 
+  late final List<Truck> _eligibleTrucks;
   String? _opisSuggestedTruckId;
   Truck? _selectedTruck;
   GoodItem? _selectedGood;
@@ -64,21 +65,23 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
   @override
   void initState() {
     super.initState();
+    _eligibleTrucks =
+        widget.trucks.where((t) => !t.anulowane).toList(growable: false);
     _priceController = TextEditingController(
       text: widget.calculatedAverage.toStringAsFixed(2),
     );
     _activePzCodes = parseStoredPzCodes(widget.pz);
 
     final suggestedIdx = suggestTruckIndexForPzDescriptions(
-      widget.trucks,
+      _eligibleTrucks,
       widget.pzDescriptions,
     );
     if (suggestedIdx != null) {
-      _opisSuggestedTruckId = widget.trucks[suggestedIdx].id;
+      _opisSuggestedTruckId = _eligibleTrucks[suggestedIdx].id;
     }
 
     // 1. Pre-select a truck already linked to this exact PZ set if present.
-    for (final truck in widget.trucks) {
+    for (final truck in _eligibleTrucks) {
       if (truckMatchesExactPzSet(truck, _activePzCodes)) {
         _selectTruck(truck);
         break;
@@ -87,7 +90,7 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
 
     // 2. Otherwise pre-select a truck linked to any of the combined PZs.
     if (_selectedTruck == null) {
-      for (final truck in widget.trucks) {
+      for (final truck in _eligibleTrucks) {
         if (truckMatchesAnyPz(truck, _activePzCodes)) {
           _selectTruck(truck);
           break;
@@ -97,7 +100,7 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
 
     // 3. Otherwise pre-select the truck matched from the Symfonia PZ description(s).
     if (_selectedTruck == null && suggestedIdx != null) {
-      _selectTruck(widget.trucks[suggestedIdx]);
+      _selectTruck(_eligibleTrucks[suggestedIdx]);
     }
   }
 
@@ -130,7 +133,7 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
   List<Truck> _filteredTrucks() {
     final query = _searchController.text.trim().toLowerCase();
 
-    final list = widget.trucks.where((t) {
+    final list = _eligibleTrucks.where((t) {
       if (query.isEmpty) return true;
       return t.id.toLowerCase().contains(query) ||
           t.dostawca.toLowerCase().contains(query) ||

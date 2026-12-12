@@ -304,4 +304,113 @@ void main() {
     expect(find.text('A-32'), findsOneWidget);
     expect(find.text('A-31'), findsNothing);
   });
+
+  test('buildProfitSummaryReport includes truck korekta in KPIs, supplier, and month views but not product filters',
+      () {
+    final trucks = [
+      _buildSampleTrucks()[0].copyWith(
+        korekta: '2500.00',
+        korektaNotatka: 'Korekta jakości',
+      ),
+      ..._buildSampleTrucks().skip(1),
+    ];
+
+    // Unfiltered: A-31 profit jumps from +8 000 to +10 500; total from +26 000 to +28 500
+    final full = buildProfitSummaryReport(trucks: trucks);
+    expect(full.totalKorektaPln, closeTo(2500.0, 0.01));
+    expect(full.totalProfitPln, closeTo(28500.0, 0.01));
+
+    final a31 = full.entries.firstWhere((e) => e.truck.id == 'A-31');
+    expect(a31.korektaPln, closeTo(2500.0, 0.01));
+    expect(a31.totalProfitPln, closeTo(10500.0, 0.01));
+
+    // Supplier Globus includes A-31 correction: 11 000 + 2 500 = 13 500
+    final globus = full.bySupplier.firstWhere((s) => s.key == 'globus');
+    expect(globus.korektaPln, closeTo(2500.0, 0.01));
+    expect(globus.profitPln, closeTo(13500.0, 0.01));
+
+    // December 2026 includes A-31 correction: 23 000 + 2 500 = 25 500
+    final dec =
+        full.byMonth.firstWhere((m) => m.monthKey == const ProfitMonthKey(2026, 12));
+    expect(dec.korektaPln, closeTo(2500.0, 0.01));
+    expect(dec.profitPln, closeTo(25500.0, 0.01));
+
+    // Product breakdown stays strictly product-only (no arbitrary korekta split)
+    final pomidor = full.byProduct.firstWhere((p) => p.key == 'pomidor');
+    expect(pomidor.korektaPln, 0.0);
+    expect(pomidor.profitPln, closeTo(28000.0, 0.01));
+
+    // Product filter excludes truck-level korekta
+    final filteredPomidor = buildProfitSummaryReport(
+      trucks: trucks,
+      selectedProductKeys: const {'pomidor'},
+    );
+    expect(filteredPomidor.totalKorektaPln, 0.0);
+    expect(filteredPomidor.totalProfitPln, closeTo(28000.0, 0.01));
+  });
+
+  testWidgets('ProfitSummaryPage displays green Korekta pills on KPI bar and truck cards',
+      (tester) async {
+    tester.view.physicalSize = const Size(1400, 950);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final trucks = [
+      _buildSampleTrucks()[0].copyWith(
+        korekta: '2500.00',
+        korektaNotatka: 'Korekta jakości',
+      ),
+      ..._buildSampleTrucks().skip(1),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProfitSummaryPage(trucksOverride: trucks),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('+28 500,00 zł'), findsOneWidget);
+    expect(find.text('Korekty +2 500,00 zł'), findsOneWidget);
+    expect(find.text('Korekta +2 500,00 zł'), findsOneWidget);
+  });
+
+  testWidgets(
+      'buildProfitSummaryReport and ProfitSummaryPage completely exclude cancelled trucks',
+      (tester) async {
+    tester.view.physicalSize = const Size(1400, 950);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final base = _buildSampleTrucks();
+    final trucksWithCancelled = [
+      base[0].copyWith(anulowane: true), // A-31 cancelled (+8 000 excluded)
+      base[1], // A-20 (+3 000)
+      base[2], // A-32 (+15 000)
+      base[3].copyWith(anulowane: true), // A-33 cancelled (unsettled excluded)
+    ];
+
+    final report = buildProfitSummaryReport(trucks: trucksWithCancelled);
+    expect(report.truckCount, 2);
+    expect(report.entries.map((e) => e.truck.id), isNot(contains('A-31')));
+    // Remaining trucks: A-32 (+15 000) + A-20 (+3 000) = +18 000
+    expect(report.totalProfitPln, closeTo(18000.0, 0.01));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProfitSummaryPage(trucksOverride: trucksWithCancelled),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('+18 000,00 zł'), findsOneWidget);
+    expect(find.text('A-31'), findsNothing);
+    expect(find.text('A-32'), findsOneWidget);
+    expect(find.text('A-20'), findsOneWidget);
+    expect(find.textContaining('do rozliczenia'), findsNothing);
+  });
 }

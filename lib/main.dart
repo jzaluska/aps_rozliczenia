@@ -14,6 +14,7 @@ import 'pages/settings_page.dart';
 import 'pages/sync_page.dart';
 import 'pages/trucks.dart';
 import 'services/database_config_store.dart';
+import 'services/supplier_settlement_store.dart';
 import 'state/app_navigation.dart';
 import 'state/app_settings.dart';
 import 'state/pz_list_repository.dart';
@@ -25,6 +26,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AppSettingsController.instance.load();
   await DatabaseConfigStore.instance.load();
+  await SupplierSettlementStore.instance.load();
   // Warm up MySQL shipments asynchronously and poll silently for external changes.
   unawaited(TruckRepository.instance.loadTrucks());
   TruckRepository.instance.startBackgroundSync();

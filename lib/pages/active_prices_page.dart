@@ -29,23 +29,26 @@ bool isFutureCalendarDay(DateTime? date, DateTime reference) {
   return dateDay.isAfter(refDay);
 }
 
-/// Returns true when a truck has an unloading date on [reference].
+/// Returns true when a non-cancelled truck has an unloading date on [reference].
 bool isTruckFromToday(Truck truck, {DateTime? now}) {
+  if (truck.anulowane) return false;
   final today = (now ?? DateTime.now()).toLocal();
   return isSameCalendarDay(truck.dataRozladunku, today);
 }
 
-/// Returns true when a truck is still en route for price-board display:
+/// Returns true when a non-cancelled truck is still en route for price-board display:
 /// either its unloading date is still in the future (even if dok, SAD, and ZC
 /// are already completed) or its customs clearance is still pending.
 bool isTruckInTransitForPrices(Truck truck, {DateTime? now}) {
+  if (truck.anulowane) return false;
   final today = (now ?? DateTime.now()).toLocal();
   return isFutureCalendarDay(truck.dataRozladunku, today) || truck.isInTransit;
 }
 
-/// Returns true for trucks that are currently in transit (future unloading date
+/// Returns true for non-cancelled trucks that are currently in transit (future unloading date
 /// or pending customs clearance) or unloading today.
 bool isTruckActiveOrToday(Truck truck, {DateTime? now}) {
+  if (truck.anulowane) return false;
   return isTruckInTransitForPrices(truck, now: now) ||
       isTruckFromToday(truck, now: now);
 }
@@ -191,9 +194,12 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
       return _cachedCounts!;
     }
 
+    var totalCount = 0;
     var todayCount = 0;
     var inTransitCount = 0;
     for (final t in sourceTrucks) {
+      if (t.anulowane) continue;
+      totalCount++;
       if (isTruckFromToday(t, now: today)) todayCount++;
       if (isTruckInTransitForPrices(t, now: today)) inTransitCount++;
     }
@@ -201,7 +207,7 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
     _cachedCountsTrucks = sourceTrucks;
     _cachedCountsDayKey = dayKey;
     _cachedCounts = (
-      total: sourceTrucks.length,
+      total: totalCount,
       todayCount: todayCount,
       inTransitCount: inTransitCount,
     );
@@ -224,6 +230,7 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
     final q = _searchQuery.trim().toLowerCase();
 
     final eligible = allTrucks.where((truck) {
+      if (truck.anulowane) return false;
       final matchesScope = switch (filter) {
         _PriceBoardFilter.todayOnly => isTruckFromToday(truck, now: today),
         _PriceBoardFilter.inTransitOnly =>

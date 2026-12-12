@@ -40,6 +40,7 @@ class _CustomDataTableState extends State<CustomDataTable> {
     'id',
     'cena',
     'usun',
+    'anuluj',
     'edytuj_towary',
     'rozlicz',
     'ilosc_palet',
@@ -53,7 +54,12 @@ class _CustomDataTableState extends State<CustomDataTable> {
     'cena_opakowanie',
   };
 
-  static const Set<String> _actionColumns = {'usun', 'edytuj_towary', 'rozlicz'};
+  static const Set<String> _actionColumns = {
+    'usun',
+    'anuluj',
+    'edytuj_towary',
+    'rozlicz',
+  };
 
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
@@ -342,6 +348,73 @@ class _CustomDataTableState extends State<CustomDataTable> {
     }
   }
 
+  Future<void> _confirmAndToggleCancelled(Truck truck) async {
+    final scheme = Theme.of(context).colorScheme;
+    final nextCancelled = !truck.anulowane;
+
+    if (nextCancelled) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: ExpressiveDialogHeader(
+            icon: Icons.cancel_outlined,
+            title: 'Anulować auto ${truck.id}?',
+            subtitle:
+                'Auto zostanie wyszarzone na listach i ukryte w cenniku oraz zyskach',
+            badgeColor: TruckStatus.cancelled.containerColor(scheme),
+            badgeIconColor: TruckStatus.cancelled.onContainerColor(scheme),
+          ),
+          content: Text(
+            truck.dostawca.isNotEmpty
+                ? 'Dostawca: ${truck.dostawca}\nMożesz później przywrócić to auto w dowolnym momencie.'
+                : 'Możesz później przywrócić to auto w dowolnym momencie.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Nie'),
+            ),
+            FilledButton.tonalIcon(
+              onPressed: () => Navigator.pop(context, true),
+              icon: const Icon(Icons.cancel_outlined, size: 18),
+              label: const Text('Anuluj auto'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+
+    try {
+      await TruckRepository.instance.setTruckCancelled(truck.id, nextCancelled);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              nextCancelled
+                  ? 'Anulowano auto ${truck.id}'
+                  : 'Przywrócono auto ${truck.id}',
+            ),
+            action: SnackBarAction(
+              label: 'Cofnij',
+              onPressed: () {
+                TruckRepository.instance
+                    .setTruckCancelled(truck.id, !nextCancelled);
+              },
+            ),
+          ),
+        );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Nie udało się zmienić statusu auta: $e')),
+        );
+      }
+    }
+  }
+
   void _openEditGoods(Truck truck) {
     showDialog(
       context: context,
@@ -517,8 +590,12 @@ class _CustomDataTableState extends State<CustomDataTable> {
       );
     }
 
+    final isDark = scheme.brightness == Brightness.dark;
     final hoverTint = scheme.primary.withValues(alpha: 0.07);
     final oddHoverTint = Color.alphaBlend(hoverTint, scheme.surfaceContainerLow);
+    final cancelledBase =
+        isDark ? const Color(0xFF282A2F) : const Color(0xFFE7E9EC);
+    final cancelledHover = Color.alphaBlend(hoverTint, cancelledBase);
     final evenRowColor = WidgetStateProperty.resolveWith<Color?>(
       (states) => states.contains(WidgetState.hovered) ? hoverTint : null,
     );
@@ -526,6 +603,10 @@ class _CustomDataTableState extends State<CustomDataTable> {
       (states) => states.contains(WidgetState.hovered)
           ? oddHoverTint
           : scheme.surfaceContainerLow,
+    );
+    final cancelledRowColor = WidgetStateProperty.resolveWith<Color?>(
+      (states) =>
+          states.contains(WidgetState.hovered) ? cancelledHover : cancelledBase,
     );
     final columnKeys = widget.columnNames.keys.toList(growable: false);
 
@@ -554,8 +635,11 @@ class _CustomDataTableState extends State<CustomDataTable> {
           rows.length,
           (index) {
             final truck = rows[index];
+            final isCancelled = truck.anulowane;
             return DataRow2(
-              color: index.isOdd ? oddRowColor : evenRowColor,
+              color: isCancelled
+                  ? cancelledRowColor
+                  : (index.isOdd ? oddRowColor : evenRowColor),
               cells: [
                 for (final columnName in columnKeys)
                   if (columnName == 'usun')
@@ -565,8 +649,35 @@ class _CustomDataTableState extends State<CustomDataTable> {
                         child: Center(
                           child: IconButton(
                             tooltip: 'Usuń auto ${truck.id}',
-                            icon: Icon(Icons.delete_outline, color: scheme.error),
+                            icon: Icon(
+                              Icons.delete_outline,
+                              color: isCancelled
+                                  ? scheme.error.withValues(alpha: 0.65)
+                                  : scheme.error,
+                            ),
                             onPressed: () => _confirmAndDeleteTruck(truck),
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (columnName == 'anuluj')
+                    DataCell(
+                      Material(
+                        type: MaterialType.transparency,
+                        child: Center(
+                          child: IconButton(
+                            tooltip: isCancelled
+                                ? 'Przywróć auto ${truck.id}'
+                                : 'Anuluj auto ${truck.id}',
+                            icon: Icon(
+                              isCancelled
+                                  ? Icons.restore_rounded
+                                  : Icons.cancel_outlined,
+                              color: isCancelled
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant,
+                            ),
+                            onPressed: () => _confirmAndToggleCancelled(truck),
                           ),
                         ),
                       ),
@@ -576,10 +687,13 @@ class _CustomDataTableState extends State<CustomDataTable> {
                       Material(
                         type: MaterialType.transparency,
                         child: Center(
-                          child: IconButton(
-                            tooltip: 'Edytuj towary (${truck.id})',
-                            icon: const Icon(Icons.edit_note),
-                            onPressed: () => _openEditGoods(truck),
+                          child: Opacity(
+                            opacity: isCancelled ? 0.45 : 1.0,
+                            child: IconButton(
+                              tooltip: 'Edytuj towary (${truck.id})',
+                              icon: const Icon(Icons.edit_note),
+                              onPressed: () => _openEditGoods(truck),
+                            ),
                           ),
                         ),
                       ),
@@ -589,10 +703,13 @@ class _CustomDataTableState extends State<CustomDataTable> {
                       Material(
                         type: MaterialType.transparency,
                         child: Center(
-                          child: IconButton.filledTonal(
-                            tooltip: 'Rozlicz ceny auta ${truck.id}',
-                            icon: const Icon(Icons.calculate_outlined, size: 20),
-                            onPressed: () => _openCalculatePrice(truck),
+                          child: Opacity(
+                            opacity: isCancelled ? 0.45 : 1.0,
+                            child: IconButton.filledTonal(
+                              tooltip: 'Rozlicz ceny auta ${truck.id}',
+                              icon: const Icon(Icons.calculate_outlined, size: 20),
+                              onPressed: () => _openCalculatePrice(truck),
+                            ),
                           ),
                         ),
                       ),
@@ -614,6 +731,7 @@ class _CustomDataTableState extends State<CustomDataTable> {
                                       rowId: truck.id,
                                       useProduceIcons:
                                           widget.useProduceIconsForGoods,
+                                      isCancelled: isCancelled,
                                       onEdit: (columnName == 'cena_pl' ||
                                               columnName == 'cena_opakowanie')
                                           ? () => _openCalculatePrice(
@@ -636,6 +754,7 @@ class _CustomDataTableState extends State<CustomDataTable> {
                         data: truck.valueForColumn(columnName),
                         columnName: columnName,
                         rowId: truck.id,
+                        isCancelled: isCancelled,
                         onEdit: () => _editTruckCell(truck, columnName),
                       ),
                     ),

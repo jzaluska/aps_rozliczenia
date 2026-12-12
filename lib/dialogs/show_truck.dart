@@ -31,6 +31,7 @@ class _ShowTruckDialogState extends State<ShowTruckDialog> {
   bool _dok = false;
   bool _sad = false;
   bool _zc299291 = false;
+  bool _anulowane = false;
   Truck? _truck;
   bool _isLoading = true;
   bool _isSaving = false;
@@ -77,6 +78,7 @@ class _ShowTruckDialogState extends State<ShowTruckDialog> {
     _dok = truck.dok;
     _sad = truck.sad;
     _zc299291 = truck.zc299291;
+    _anulowane = truck.anulowane;
   }
 
   Future<void> _pickDate({
@@ -128,6 +130,7 @@ class _ShowTruckDialogState extends State<ShowTruckDialog> {
         dok: _dok,
         sad: _sad,
         zc299291: _zc299291,
+        anulowane: _anulowane,
       );
       await TruckRepository.instance.refresh();
       if (mounted) {
@@ -151,29 +154,40 @@ class _ShowTruckDialogState extends State<ShowTruckDialog> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final truck = _truck;
+    final previewStatus = truck
+        ?.copyWith(
+          dok: _dok,
+          sad: _sad,
+          zc299291: _zc299291,
+          fvZaTransport: _fvTransportController.text,
+          anulowane: _anulowane,
+        )
+        .status;
 
     return AlertDialog(
       title: ExpressiveDialogHeader(
-        icon: Icons.local_shipping_outlined,
+        icon: previewStatus == TruckStatus.cancelled
+            ? Icons.cancel_outlined
+            : Icons.local_shipping_outlined,
         title: 'Auto ${widget.truckId}',
         subtitle: truck != null
             ? '${truck.goods.length} towarów • ${truck.totalPalettes} palet łącznie'
             : null,
-        badgeColor: truck?.status.containerColor(scheme),
-        badgeIconColor: truck?.status.onContainerColor(scheme),
-        trailing: truck != null
+        badgeColor: previewStatus?.containerColor(scheme),
+        badgeIconColor: previewStatus?.onContainerColor(scheme),
+        trailing: previewStatus != null
             ? Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 decoration: BoxDecoration(
-                  color: truck.status.containerColor(scheme),
+                  color: previewStatus.containerColor(scheme),
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  truck.status.label,
+                  previewStatus.label,
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
-                    color: truck.status.onContainerColor(scheme),
+                    color: previewStatus.onContainerColor(scheme),
                   ),
                 ),
               )
@@ -195,6 +209,45 @@ class _ShowTruckDialogState extends State<ShowTruckDialog> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          if (_anulowane) ...[
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: TruckStatus.cancelled
+                                    .containerColor(scheme),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: scheme.outlineVariant,
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.cancel_outlined,
+                                    size: 20,
+                                    color: TruckStatus.cancelled
+                                        .onContainerColor(scheme),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Auto anulowane — wyszarzone na listach i ukryte w cenniku oraz zyskach.',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: TruckStatus.cancelled
+                                            .onContainerColor(scheme),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                          ],
                           const ExpressiveSectionTitle(
                             title: 'Transport i faktura',
                             icon: Icons.receipt_long_outlined,
@@ -309,6 +362,54 @@ class _ShowTruckDialogState extends State<ShowTruckDialog> {
                                 onSelected: (v) => setState(() => _zc299291 = v),
                               ),
                             ],
+                          ),
+                          const SizedBox(height: 12),
+                          Material(
+                            color: _anulowane
+                                ? TruckStatus.cancelled.containerColor(scheme)
+                                : scheme.surfaceContainerLow,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                              side: BorderSide(
+                                color: _anulowane
+                                    ? scheme.outline
+                                    : scheme.outlineVariant,
+                              ),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: SwitchListTile(
+                              dense: true,
+                              secondary: Icon(
+                                Icons.cancel_outlined,
+                                color: _anulowane
+                                    ? TruckStatus.cancelled
+                                        .onContainerColor(scheme)
+                                    : scheme.onSurfaceVariant,
+                              ),
+                              title: Text(
+                                'Auto anulowane',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: _anulowane
+                                      ? TruckStatus.cancelled
+                                          .onContainerColor(scheme)
+                                      : scheme.onSurface,
+                                ),
+                              ),
+                              subtitle: Text(
+                                _anulowane
+                                    ? 'Ukryte w cenniku i zyskach, szare na listach aut'
+                                    : 'Zaznacz, aby anulować auto (bez usuwania z bazy)',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                              value: _anulowane,
+                              onChanged: _isSaving
+                                  ? null
+                                  : (v) => setState(() => _anulowane = v),
+                            ),
                           ),
                           const SizedBox(height: 20),
                           ExpressiveSectionTitle(

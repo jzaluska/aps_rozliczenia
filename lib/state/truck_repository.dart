@@ -304,12 +304,66 @@ class TruckRepository extends ChangeNotifier {
     }
   }
 
-  /// Finds the first truck currently linked to [nrPz] (case-insensitive),
+  /// Saves a whole-truck profit correction (in PLN) and optional note to MySQL,
+  /// updating the cached truck list optimistically and rolling back on error.
+  Future<void> updateTruckCorrection({
+    required String truckId,
+    required String korekta,
+    required String notatka,
+  }) async {
+    final normalizedAmount = korekta.trim().replaceAll(',', '.');
+    final trimmedNote = notatka.trim();
+    final limitedNote =
+        trimmedNote.length > 255 ? trimmedNote.substring(0, 255) : trimmedNote;
+
+    final previous = _trucks;
+    var found = false;
+    final optimistic = [
+      for (final truck in _trucks)
+        if (truck.id == truckId) ...[
+          (() {
+            found = true;
+            return truck.copyWith(
+              korekta: normalizedAmount,
+              korektaNotatka: limitedNote,
+            );
+          })(),
+        ] else
+          truck,
+    ];
+
+    if (found) {
+      _trucks = optimistic;
+      notifyListeners();
+    }
+
+    try {
+      await _db.updateTruckCorrection(
+        truckId: truckId,
+        korekta: normalizedAmount,
+        notatka: limitedNote,
+      );
+      _lastSyncedAt = DateTime.now();
+    } catch (_) {
+      if (found) {
+        _trucks = previous;
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
+  /// Marks a truck as cancelled (`anulowane = 1`) or restores it (`anulowane = 0`).
+  Future<void> setTruckCancelled(String truckId, bool cancelled) =>
+      updateTruckField(truckId, 'anulowane', cancelled ? '1' : '0');
+
+  /// Finds the first non-cancelled truck currently linked to [nrPz] (case-insensitive),
   /// including trucks storing multiple combined PZ codes (`pz1, pz2`).
   Truck? findByPz(String nrPz) {
     final codes = parseStoredPzCodes(nrPz);
     if (codes.isEmpty) return null;
     for (final truck in _trucks) {
+      if (truck.anulowane) continue;
       if (truckMatchesAnyPz(truck, codes)) return truck;
     }
     return null;

@@ -16,7 +16,8 @@ class AppFormatters {
     'sad',
     'zc_299_291',
     'czy_kg',
-    'czy_wnt',
+    'vat_transport',
+    'anulowane',
   };
   static const Set<String> goodsColumns = {
     'towar',
@@ -208,7 +209,7 @@ class AppFormatters {
   /// Returns true when [truck] has goods and at least one good is missing a
   /// saved selling price (`cenaSprzedazy`).
   static bool isTruckUnsettled(Truck truck) {
-    if (truck.goods.isEmpty) return false;
+    if (truck.anulowane || truck.goods.isEmpty) return false;
     return truck.goods.any((g) => g.cenaSprzedazy.trim().isEmpty);
   }
 }

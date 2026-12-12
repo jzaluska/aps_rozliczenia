@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,7 @@ import 'package:aps_rozliczenia/models/truck.dart';
 import 'package:aps_rozliczenia/pages/active_prices_page.dart';
 import 'package:aps_rozliczenia/pages/profit_page.dart';
 import 'package:aps_rozliczenia/services/image_clipboard_service.dart';
+import 'package:aps_rozliczenia/services/supplier_settlement_store.dart';
 import 'package:aps_rozliczenia/state/app_settings.dart';
 import 'package:aps_rozliczenia/utils/formatters.dart';
 import 'package:aps_rozliczenia/utils/price_calculator.dart';
@@ -25,6 +27,34 @@ void main() {
       expect(ids, ['2025-20', '2025-10', '2025-2', '2025-1']);
     });
 
+    test('compareTruckIdsDesc handles letter suffixes like A-28A, A-28B, A-28C', () {
+      final ids = [
+        'A-2',
+        'A-28A',
+        'A-27',
+        'A-28C',
+        'A-29',
+        'A-28',
+        'A-28b',
+        'A-10',
+      ];
+      ids.sort(compareTruckIdsDesc);
+      expect(ids, [
+        'A-29',
+        'A-28C',
+        'A-28b',
+        'A-28A',
+        'A-28',
+        'A-27',
+        'A-10',
+        'A-2',
+      ]);
+
+      final hyphenated = ['A-28-A', 'A-29', 'A-28-C', 'A-27', 'A-28-B'];
+      hyphenated.sort(compareTruckIdsDesc);
+      expect(hyphenated, ['A-29', 'A-28-C', 'A-28-B', 'A-28-A', 'A-27']);
+    });
+
     test('Truck status resolves correctly across document states', () {
       const missingDocs = Truck(id: '1', dok: false, sad: false, zc299291: false);
       const missingFv = Truck(id: '2', dok: true, fvZaTransport: '', sad: false);
@@ -35,6 +65,20 @@ void main() {
       expect(missingFv.status, TruckStatus.missingTransportInvoice);
       expect(ready.status, TruckStatus.readyInTransit);
       expect(done.status, TruckStatus.completed);
+    });
+
+    test('Truck and SupplierSettlementPreset read vat_transport with legacy czy_wnt fallback',
+        () {
+      final fromNew = Truck.fromRow({'id': 'A-1', 'vat_transport': 1}, const []);
+      final fromLegacy = Truck.fromRow({'id': 'A-2', 'czy_wnt': 1}, const []);
+      expect(fromNew.vatTransport, isTrue);
+      expect(fromLegacy.vatTransport, isTrue);
+
+      final presetNew = SupplierSettlementPreset.fromJson({'vatTransport': true});
+      final presetLegacy = SupplierSettlementPreset.fromJson({'czyWnt': true});
+      expect(presetNew.vatTransport, isTrue);
+      expect(presetLegacy.vatTransport, isTrue);
+      expect(presetNew.includeProduceVat, isFalse);
     });
   });
 
@@ -75,7 +119,7 @@ void main() {
         transportEur: 6800,
         kosztAgencjiPln: 1000,
         kursEur: 4.5,
-        czyWnt: false,
+        vatTransport: false,
         goods: a25Goods,
       );
 
@@ -103,7 +147,7 @@ void main() {
         transportEur: 6800,
         kosztAgencjiPln: 1000,
         kursEur: 4.5,
-        czyWnt: true,
+        vatTransport: true,
         goods: a25Goods,
       );
 
@@ -123,7 +167,7 @@ void main() {
         transportEur: 1000,
         kosztAgencjiPln: 500,
         kursEur: 0,
-        czyWnt: false,
+        vatTransport: false,
         goods: a25Goods,
       );
       expect(noEur.isValid, isFalse);
@@ -133,7 +177,7 @@ void main() {
         transportEur: 1000,
         kosztAgencjiPln: 500,
         kursEur: 4.5,
-        czyWnt: false,
+        vatTransport: false,
         goods: const [
           GoodSettlementInput(
             towar: 'Papryka',
@@ -178,6 +222,104 @@ void main() {
       );
       expect(ownRate.rate, '4.50');
       expect(ownRate.isSuggested, isFalse);
+    });
+
+    test('supports PLN/op. gross prices without 5% VAT and without EUR rate', () {
+      final res = calculateTruckSettlement(
+        transportEur: 0,
+        kosztAgencjiPln: 0,
+        kursEur: 0,
+        vatTransport: false,
+        includeProduceVat: false,
+        goods: const [
+          GoodSettlementInput(
+            towar: 'Pomidor malinowy',
+            iloscPalet: 10,
+            iloscKg: 5000,
+            iloscOpakowan: 1000,
+            cenaEur: 35.0,
+            currency: SettlementPriceCurrency.pln,
+            unit: SettlementPriceUnit.perOp,
+          ),
+        ],
+      );
+
+      expect(res.isValid, isTrue);
+      expect(res.globalWarning, isNull);
+      expect(res.goods.first.cenaPlPerOp, 35.00);
+      expect(res.goods.first.cenaPlPerKg, 7.00);
+    });
+
+    test('applies 5% VAT to PLN/op. and EUR/op. prices when enabled', () {
+      final plnNet = calculateTruckSettlement(
+        transportEur: 0,
+        kosztAgencjiPln: 1000,
+        kursEur: 0,
+        vatTransport: false,
+        includeProduceVat: true,
+        goods: const [
+          GoodSettlementInput(
+            towar: 'Ogórek',
+            iloscPalet: 10,
+            iloscKg: 5000,
+            iloscOpakowan: 1000,
+            cenaEur: 30.0,
+            currency: SettlementPriceCurrency.pln,
+            unit: SettlementPriceUnit.perOp,
+          ),
+        ],
+      );
+
+      expect(plnNet.isValid, isTrue);
+      expect(plnNet.goods.first.cenaPlPerOp, 32.55);
+      expect(plnNet.goods.first.cenaPlPerKg, 6.51);
+
+      final eurPerOp = calculateTruckSettlement(
+        transportEur: 1000,
+        kosztAgencjiPln: 0,
+        kursEur: 4.5,
+        vatTransport: false,
+        includeProduceVat: true,
+        goods: const [
+          GoodSettlementInput(
+            towar: 'Sałata',
+            iloscPalet: 10,
+            iloscKg: 5000,
+            iloscOpakowan: 1000,
+            cenaEur: 10.0,
+            currency: SettlementPriceCurrency.eur,
+            unit: SettlementPriceUnit.perOp,
+          ),
+        ],
+      );
+
+      expect(eurPerOp.isValid, isTrue);
+      expect(eurPerOp.goods.first.cenaPlPerKg, 10.40);
+      expect(eurPerOp.goods.first.cenaPlPerOp, 51.98);
+    });
+
+    test('warns when per-package pricing is selected without package count', () {
+      final res = calculateTruckSettlement(
+        transportEur: 0,
+        kosztAgencjiPln: 0,
+        kursEur: 0,
+        vatTransport: false,
+        includeProduceVat: false,
+        goods: const [
+          GoodSettlementInput(
+            towar: 'Pomidor',
+            iloscPalet: 10,
+            iloscKg: 5000,
+            iloscOpakowan: 0,
+            cenaEur: 35.0,
+            currency: SettlementPriceCurrency.pln,
+            unit: SettlementPriceUnit.perOp,
+          ),
+        ],
+      );
+
+      expect(res.isValid, isFalse);
+      expect(res.goods.first.warning, contains('ilość opakowań'));
     });
   });
 
@@ -367,7 +509,7 @@ void main() {
       stawkaZaFrachtEuro: '6800',
       kosztAgencji: '',
       kursEur: '',
-      czyWnt: false,
+      vatTransport: false,
       goods: [
         GoodItem(
           id: 1,
@@ -408,16 +550,23 @@ void main() {
           find.widgetWithText(TextField, 'Agencja celna (brutto)'),
         );
 
-    // Non-WNT empty agency defaults to 1000 PLN and EUR rate is suggested from A-24 (4.50).
+    // Non-WNT empty agency defaults to 1000 PLN, both VAT toggles default OFF, and EUR rate is suggested from A-24 (4.50).
     expect(agencyField().controller?.text, '1000');
     expect(find.text('Podpowiedziano poprzedni kurs'), findsOneWidget);
+    expect(find.text('Bez VAT'), findsOneWidget);
+    expect(find.text('Brutto'), findsOneWidget);
+
+    // Enable 5% VAT on product to verify the Auto A-25 +5% VAT benchmark.
+    await tester.tap(find.text('VAT na produkt'));
+    await tester.pumpAndSettle();
+
     expect(find.text('12,50 zł'), findsOneWidget);
     expect(find.text('61,87 zł'), findsOneWidget);
     expect(find.text('7,81 zł'), findsOneWidget);
     expect(find.text('38,74 zł'), findsOneWidget);
 
-    // Toggle WNT ON: agency switches automatically to 0 PLN and +23% VAT applies to transport.
-    await tester.tap(find.text('Operacja WNT (dolicz 23% VAT do transportu)'));
+    // Toggle VAT na transport ON: agency switches automatically to 0 PLN and +23% VAT applies to transport.
+    await tester.tap(find.text('VAT na transport'));
     await tester.pumpAndSettle();
 
     expect(agencyField().controller?.text, '0');
@@ -426,15 +575,15 @@ void main() {
     expect(find.text('8,17 zł'), findsOneWidget);
     expect(find.text('40,50 zł'), findsOneWidget);
 
-    // Toggle WNT back OFF: agency switches back to 1000 PLN.
-    await tester.tap(find.text('Operacja WNT (dolicz 23% VAT do transportu)'));
+    // Toggle VAT na transport back OFF: agency switches back to 1000 PLN.
+    await tester.tap(find.text('VAT na transport'));
     await tester.pumpAndSettle();
 
     expect(agencyField().controller?.text, '1000');
     expect(find.text('12,50 zł'), findsOneWidget);
 
-    // Toggle WNT ON (-> 0), then manually enter 1000 PLN: WNT + 1000 agency.
-    await tester.tap(find.text('Operacja WNT (dolicz 23% VAT do transportu)'));
+    // Toggle VAT na transport ON (-> 0), then manually enter 1000 PLN: +23% transport VAT + 1000 agency.
+    await tester.tap(find.text('VAT na transport'));
     await tester.pumpAndSettle();
     expect(agencyField().controller?.text, '0');
 
@@ -450,17 +599,17 @@ void main() {
     expect(find.text('8,23 zł'), findsOneWidget);
     expect(find.text('40,80 zł'), findsOneWidget);
 
-    // Manually enter custom value 1250 and toggle WNT OFF/ON: custom value is preserved.
+    // Manually enter custom value 1250 and toggle VAT na transport OFF/ON: custom value is preserved.
     await tester.enterText(
       find.widgetWithText(TextField, 'Agencja celna (brutto)'),
       '1250',
     );
     await tester.pump();
-    await tester.tap(find.text('Operacja WNT (dolicz 23% VAT do transportu)'));
+    await tester.tap(find.text('VAT na transport'));
     await tester.pumpAndSettle();
     expect(agencyField().controller?.text, '1250');
 
-    await tester.tap(find.text('Operacja WNT (dolicz 23% VAT do transportu)'));
+    await tester.tap(find.text('VAT na transport'));
     await tester.pumpAndSettle();
     expect(agencyField().controller?.text, '1250');
   });
@@ -477,7 +626,7 @@ void main() {
       stawkaZaFrachtEuro: '2000',
       kosztAgencji: '',
       kursEur: '4.50',
-      czyWnt: true,
+      vatTransport: true,
       goods: [
         GoodItem(
           id: 1,
@@ -503,6 +652,229 @@ void main() {
       find.widgetWithText(TextField, 'Agencja celna (brutto)'),
     );
     expect(agencyField.controller?.text, '0');
+  });
+
+  testWidgets(
+      'CalculatePriceDialog switches €/zł, kg/op., and 5% produce VAT live without requiring EUR rate',
+      (tester) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    const plnTruck = Truck(
+      id: 'A-30',
+      dostawca: 'Dostawca Polska',
+      stawkaZaFrachtEuro: '0',
+      kosztAgencji: '0',
+      kursEur: '',
+      vatTransport: false,
+      goods: [
+        GoodItem(
+          id: 1,
+          truckId: 'A-30',
+          towar: 'Pomidor malinowy',
+          iloscPalet: '10',
+          iloscKg: '5000',
+          iloscOpakowan: '1000',
+          cena: '35',
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: CalculatePriceDialog(
+            truck: plnTruck,
+            allTrucks: [plnTruck],
+          ),
+        ),
+      ),
+    );
+
+    // Initially in €/kg without EUR rate -> prices cannot be computed yet; both VAT toggles default OFF.
+    expect(find.text('—'), findsOneWidget);
+    expect(find.text('Bez VAT'), findsOneWidget);
+    expect(find.text('Brutto'), findsOneWidget);
+
+    // Switch currency to zł and unit to op. -> computes gross (no 5% VAT) even with empty EUR rate.
+    // 35 zł/op. -> 35,00 zł/op., 35000 / 5000 = 7,00 zł/kg.
+    await tester.tap(find.widgetWithText(InkWell, 'zł'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(InkWell, 'op.'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Nie wymagany (wszystko w zł)'), findsOneWidget);
+    expect(find.text('35,00 zł'), findsOneWidget);
+    expect(find.text('7,00 zł'), findsOneWidget);
+
+    final priceField = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Cena zakupu'),
+    );
+    expect(priceField.decoration?.suffixText, 'zł/op.');
+
+    // Turn ON 5% produce VAT -> 36,75 zł/op. and 7,35 zł/kg.
+    await tester.tap(find.text('VAT na produkt'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('+5% VAT'), findsOneWidget);
+    expect(find.text('36,75 zł'), findsOneWidget);
+    expect(find.text('7,35 zł'), findsOneWidget);
+  });
+
+  test('SupplierSettlementStore persists and reloads supplier presets across restarts',
+      () async {
+    final tempDir =
+        await Directory.systemTemp.createTemp('aps_supplier_presets_');
+    addTearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    final store = SupplierSettlementStore(baseDirectory: tempDir);
+    await store.saveForSupplier(
+      'Pol-Warzywa Sp. z o.o.',
+      const SupplierSettlementPreset(
+        vatTransport: true,
+        includeProduceVat: true,
+        currency: SettlementPriceCurrency.pln,
+        unit: SettlementPriceUnit.perOp,
+        kosztAgencji: '450',
+      ),
+    );
+
+    final reloaded = SupplierSettlementStore(baseDirectory: tempDir);
+    await reloaded.load();
+
+    final savedPreset = reloaded.getForSupplier('  pol-warzywa   sp. z o.o. ');
+    expect(savedPreset, isNotNull);
+    expect(savedPreset!.vatTransport, isTrue);
+    expect(savedPreset.includeProduceVat, isTrue);
+    expect(savedPreset.currency, SettlementPriceCurrency.pln);
+    expect(savedPreset.unit, SettlementPriceUnit.perOp);
+    expect(savedPreset.kosztAgencji, '450');
+  });
+
+  testWidgets(
+      'CalculatePriceDialog remembers transport VAT, 5% VAT, currency, unit, and agency cost per supplier',
+      (tester) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = SupplierSettlementStore(persistToDisk: false);
+
+    const firstTruck = Truck(
+      id: 'A-31',
+      dostawca: 'Pol-Warzywa Sp. z o.o.',
+      stawkaZaFrachtEuro: '0',
+      kosztAgencji: '',
+      kursEur: '',
+      vatTransport: false,
+      goods: [
+        GoodItem(
+          id: 10,
+          truckId: 'A-31',
+          towar: 'Pomidor',
+          iloscPalet: '10',
+          iloscKg: '5000',
+          iloscOpakowan: '1000',
+          cena: '35',
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CalculatePriceDialog(
+            truck: firstTruck,
+            allTrucks: const [firstTruck],
+            supplierStore: store,
+            onSaveToDatabase: (_) async {},
+          ),
+        ),
+      ),
+    );
+
+    // Configure non-default supplier settings: VAT na transport ON, VAT na produkt ON, zł/op., custom agency 450.
+    await tester.tap(find.text('VAT na transport'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('VAT na produkt'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(InkWell, 'zł'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(InkWell, 'op.'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Agencja celna (brutto)'),
+      '450',
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Zapisz rozliczenie'));
+    await tester.pumpAndSettle();
+
+    final savedPreset = store.getForSupplier('  pol-warzywa   sp. z o.o. ');
+    expect(savedPreset, isNotNull);
+    expect(savedPreset!.vatTransport, isTrue);
+    expect(savedPreset.includeProduceVat, isTrue);
+    expect(savedPreset.currency, SettlementPriceCurrency.pln);
+    expect(savedPreset.unit, SettlementPriceUnit.perOp);
+    expect(savedPreset.kosztAgencji, '450');
+
+    // Open a brand new truck for the same supplier -> all 5 settings auto-applied.
+    const nextTruck = Truck(
+      id: 'A-32',
+      dostawca: 'POL-WARZYWA SP. Z O.O.',
+      stawkaZaFrachtEuro: '0',
+      kosztAgencji: '',
+      kursEur: '',
+      vatTransport: false,
+      goods: [
+        GoodItem(
+          id: 11,
+          truckId: 'A-32',
+          towar: 'Ogórek',
+          iloscPalet: '10',
+          iloscKg: '5000',
+          iloscOpakowan: '1000',
+          cena: '40',
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        key: const ValueKey('next_truck_app'),
+        home: Scaffold(
+          body: CalculatePriceDialog(
+            truck: nextTruck,
+            allTrucks: const [nextTruck],
+            supplierStore: store,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Ustawienia dostawcy'), findsOneWidget);
+    expect(find.text('+23% VAT'), findsOneWidget);
+    expect(find.text('+5% VAT'), findsOneWidget);
+
+    final agencyField = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Agencja celna (brutto)'),
+    );
+    expect(agencyField.controller?.text, '450');
+
+    final priceField = tester.widget<TextField>(
+      find.widgetWithText(TextField, 'Cena zakupu'),
+    );
+    expect(priceField.decoration?.suffixText, 'zł/op.');
+
+    // (40 * 1000 + 450) * 1.05 = 42472,50 -> / 1000 = 42,47 zł/op., / 5000 = 8,49 zł/kg.
+    expect(find.text('42,47 zł'), findsOneWidget);
+    expect(find.text('8,49 zł'), findsOneWidget);
   });
 
   testWidgets(
@@ -1077,5 +1449,349 @@ void main() {
     expect(find.text('Śr. zysk/kg'), findsNothing);
     expect(find.text('+15 000,00 zł'), findsNWidgets(2));
     expect(find.text('65,00 zł/op.'), findsOneWidget);
+  });
+
+  group('Truck profit correction (korekta)', () {
+    test('adds whole-truck korekta to truck profit and margin without modifying products',
+        () {
+      const baseTruck = Truck(
+        id: 'A-40',
+        dostawca: 'Globus',
+        kursEur: '4.25',
+        korekta: '2125.00',
+        korektaNotatka: 'Reklamacja jakości',
+        goods: [
+          GoodItem(
+            id: 301,
+            truckId: 'A-40',
+            towar: 'pomidor',
+            iloscKg: '10000',
+            cenaPl: '5.00',
+          ),
+        ],
+      );
+
+      // When selling price is entered: product profit = +10 000, truck profit = +12 125
+      final calculated = calculateTruckProfit(
+        truck: baseTruck,
+        inputs: const [
+          GoodSellingInput(rawPrice: '6.00', unit: SellingPriceUnit.perKg),
+        ],
+      );
+
+      expect(calculated.hasAnyCalculated, isTrue);
+      expect(calculated.hasCorrection, isTrue);
+      expect(calculated.korektaPln, closeTo(2125.0, 0.01));
+      expect(calculated.korektaNotatka, 'Reklamacja jakości');
+      expect(calculated.goods.single.profitPln, closeTo(10000.0, 0.01));
+      expect(calculated.totalRevenuePln, closeTo(60000.0, 0.01));
+      expect(calculated.totalCostPln, closeTo(50000.0, 0.01));
+      expect(calculated.totalProfitPln, closeTo(12125.0, 0.01));
+      expect(
+        calculated.marginPercent,
+        closeTo((12125.0 / 60000.0) * 100.0, 0.01),
+      );
+
+      // When no selling price is entered yet: does not report fake profit.
+      final emptyCalc = calculateTruckProfit(
+        truck: baseTruck,
+        inputs: const [GoodSellingInput()],
+      );
+      expect(emptyCalc.hasAnyCalculated, isFalse);
+      expect(emptyCalc.hasCorrection, isTrue);
+      expect(emptyCalc.totalProfitPln, 0.0);
+    });
+
+    test('Truck.fromRow parses korekta and korekta_notatka safely', () {
+      final truck = Truck.fromRow(
+        {
+          'id': 'A-41',
+          'korekta': 1450.5,
+          'korekta_notatka': 'Nota kredytowa 12/2026',
+        },
+        const [],
+      );
+      expect(truck.korekta, '1450.5');
+      expect(truck.korektaNotatka, 'Nota kredytowa 12/2026');
+      expect(truck.valueForColumn('korekta'), '1450.5');
+      expect(truck.valueForColumn('korekta_notatka'), 'Nota kredytowa 12/2026');
+    });
+
+    testWidgets(
+        'ProfitPage edits truck korekta in EUR/PLN, places green badge under margin, and hides edit button in screenshot',
+        (tester) async {
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final today = DateTime(2026, 12, 5);
+      final savedCorrections =
+          <({String truckId, String korekta, String notatka})>[];
+      Widget? capturedScreenshot;
+
+      final truck = Truck(
+        id: 'A-42',
+        dostawca: 'Konfrut',
+        dataRozladunku: DateTime(2026, 12, 6),
+        kursEur: '4.25',
+        goods: const [
+          GoodItem(
+            id: 401,
+            truckId: 'A-42',
+            towar: 'cytryna',
+            iloscKg: '10000',
+            cenaPl: '5.00',
+            cenaSprzedazy: '6.20',
+            cenaSprzedazyJednostka: 'kg',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ProfitPage(
+              trucksOverride: [truck],
+              todayOverride: today,
+              onSaveCorrectionOverride: (truckId, korekta, notatka) async {
+                savedCorrections.add((
+                  truckId: truckId,
+                  korekta: korekta,
+                  notatka: notatka,
+                ));
+              },
+              onCopyScreenshotOverride: (_, widget) async {
+                capturedScreenshot = widget;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Base profit: (6.20 - 5.00) * 10 000 = +12 000,00 zł on both truck and product
+      expect(find.text('+12 000,00 zł'), findsNWidgets(2));
+
+      // Open TruckCorrectionDialog via the Korekta button
+      await tester.tap(find.text('Korekta'));
+      await tester.pumpAndSettle();
+      expect(find.text('Korekta auta A-42'), findsOneWidget);
+
+      // Switch to EUR mode, enter 500 € (auto-filled rate 4.25 -> 2 125,00 zł) + note
+      await tester.tap(find.text('€'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Kwota korekty'),
+        '500',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Notatka (opcjonalnie)'),
+        'Reklamacja jakości',
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Zwiększy zysk auta o +2 125,00 zł'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Zapisz korektę'));
+      await tester.pumpAndSettle();
+
+      expect(savedCorrections.length, 1);
+      expect(savedCorrections.last.truckId, 'A-42');
+      expect(savedCorrections.last.korekta, '2125.00');
+      expect(savedCorrections.last.notatka, 'Reklamacja jakości');
+
+      // Whole-truck profit increases to +14 125,00 zł while product stays +12 000,00 zł
+      expect(find.text('+14 125,00 zł'), findsOneWidget);
+      expect(find.text('+12 000,00 zł'), findsOneWidget);
+      expect(find.text('Korekta +2 125,00 zł'), findsOneWidget);
+
+      // Korekta badge sits underneath Marża on the live card
+      final liveMarginTop = tester.getTopLeft(find.text('Marża')).dy;
+      final liveKorektaTop =
+          tester.getTopLeft(find.text('Korekta +2 125,00 zł')).dy;
+      expect(liveKorektaTop, greaterThan(liveMarginTop));
+
+      // Capture screenshot and verify edit buttons are hidden while green Korekta pill is below Marża
+      await tester.tap(find.text('Kopiuj screen'));
+      await tester.pumpAndSettle();
+      expect(capturedScreenshot, isNotNull);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('screenshot_preview_app'),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: SizedBox(
+                width: 500,
+                child: capturedScreenshot!,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('+14 125,00 zł'), findsOneWidget);
+      expect(find.text('Korekta +2 125,00 zł'), findsOneWidget);
+      expect(find.text('Korekta: Reklamacja jakości'), findsOneWidget);
+
+      // Screenshot must NOT contain any edit controls!
+      expect(find.byIcon(Icons.price_change_outlined), findsNothing);
+      expect(find.byIcon(Icons.edit_outlined), findsNothing);
+      expect(find.text('Kopiuj screen'), findsNothing);
+      expect(find.text('Rozlicz'), findsNothing);
+
+      // Korekta pill sits directly underneath the Marża pill in the screenshot
+      final shotMarginTop =
+          tester.getTopLeft(find.textContaining('Marża ')).dy;
+      final shotKorektaTop =
+          tester.getTopLeft(find.text('Korekta +2 125,00 zł')).dy;
+      expect(shotKorektaTop, greaterThan(shotMarginTop));
+    });
+  });
+
+  group('Truck cancellation (anulowane)', () {
+    test('Truck model parses anulowane, sets status to cancelled, and clears isInTransit',
+        () {
+      final cancelled = Truck.fromRow(
+        {
+          'id': 'A-90',
+          'dostawca': 'Konfrut',
+          'dok': 0,
+          'sad': 0,
+          'zc_299_291': 0,
+          'anulowane': 1,
+        },
+        const [
+          GoodItem(id: 1, truckId: 'A-90', towar: 'pomidor'),
+        ],
+      );
+
+      expect(cancelled.anulowane, isTrue);
+      expect(cancelled.isInTransit, isFalse);
+      expect(cancelled.status, TruckStatus.cancelled);
+      expect(cancelled.valueForColumn('anulowane'), '1');
+      expect(AppFormatters.isTruckUnsettled(cancelled), isFalse);
+
+      final restored = cancelled.withColumnValue('anulowane', '0');
+      expect(restored.anulowane, isFalse);
+      expect(restored.isInTransit, isTrue);
+      expect(restored.status, TruckStatus.missingDocs);
+      expect(truckDataEquals(cancelled, restored), isFalse);
+    });
+
+    testWidgets(
+        'ActivePricesPage hides cancelled trucks from Dzisiaj, W drodze, Wszystkie, and counts',
+        (tester) async {
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final today = DateTime(2026, 12, 10);
+      final activeToday = Truck(
+        id: 'A-50',
+        dostawca: 'Aktywny',
+        dataRozladunku: today,
+        goods: const [
+          GoodItem(id: 1, truckId: 'A-50', towar: 'pomidor', cenaPl: '5.50'),
+        ],
+      );
+      final cancelledToday = Truck(
+        id: 'A-51',
+        dostawca: 'Anulowany',
+        dataRozladunku: today,
+        anulowane: true,
+        goods: const [
+          GoodItem(id: 2, truckId: 'A-51', towar: 'cytryna', cenaPl: '4.50'),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ActivePricesPage(
+              trucksOverride: [activeToday, cancelledToday],
+              todayOverride: today,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Counts exclude cancelled truck
+      expect(find.text('Dzisiaj (1)'), findsOneWidget);
+      expect(find.text('W drodze (1)'), findsOneWidget);
+      expect(find.text('Wszystkie (1)'), findsOneWidget);
+      expect(find.text('A-50'), findsOneWidget);
+      expect(find.text('A-51'), findsNothing);
+
+      // Even under Wszystkie tab, cancelled truck must NOT appear
+      await tester.tap(find.text('Wszystkie (1)'));
+      await tester.pumpAndSettle();
+      expect(find.text('A-50'), findsOneWidget);
+      expect(find.text('A-51'), findsNothing);
+    });
+
+    testWidgets(
+        'ProfitPage hides cancelled trucks completely and excludes them from counts',
+        (tester) async {
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final today = DateTime(2026, 12, 10);
+      final active = Truck(
+        id: 'A-60',
+        dostawca: 'Aktywny',
+        dataRozladunku: today,
+        goods: const [
+          GoodItem(
+            id: 10,
+            truckId: 'A-60',
+            towar: 'pomidor',
+            iloscKg: '1000',
+            cenaPl: '5.00',
+            cenaSprzedazy: '6.00',
+          ),
+        ],
+      );
+      final cancelled = Truck(
+        id: 'A-61',
+        dostawca: 'Anulowany',
+        dataRozladunku: today,
+        anulowane: true,
+        goods: const [
+          GoodItem(
+            id: 11,
+            truckId: 'A-61',
+            towar: 'ogórek',
+            iloscKg: '1000',
+            cenaPl: '4.00',
+            cenaSprzedazy: '7.00',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ProfitPage(
+              trucksOverride: [active, cancelled],
+              todayOverride: today,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Wszystkie (1)'), findsOneWidget);
+      expect(find.text('A-60'), findsOneWidget);
+      expect(find.text('A-61'), findsNothing);
+      expect(find.text('Anulowany'), findsNothing);
+    });
   });
 }

@@ -89,6 +89,8 @@ class ProfitSummaryTruckEntry {
     required this.totalCostPln,
     required this.totalProfitPln,
     required this.marginPercent,
+    this.korektaPln = 0.0,
+    this.korektaNotatka = '',
   });
 
   final Truck truck;
@@ -102,8 +104,12 @@ class ProfitSummaryTruckEntry {
   final double totalCostPln;
   final double totalProfitPln;
   final double? marginPercent;
+  final double korektaPln;
+  final String korektaNotatka;
 
   bool get isProfitable => totalProfitPln >= 0;
+
+  bool get hasCorrection => korektaPln > 0;
 
   bool get isFilteredSubset => goods.length < totalCalculatedGoodsOnTruck;
 
@@ -131,6 +137,7 @@ class ProfitGroupAggregate {
     required this.avgProfitPerTruck,
     required this.profitableCount,
     required this.lossCount,
+    this.korektaPln = 0.0,
     this.monthKey,
   });
 
@@ -145,9 +152,12 @@ class ProfitGroupAggregate {
   final double avgProfitPerTruck;
   final int profitableCount;
   final int lossCount;
+  final double korektaPln;
   final ProfitMonthKey? monthKey;
 
   bool get isProfitable => profitPln >= 0;
+
+  bool get hasCorrection => korektaPln > 0;
 }
 
 /// Complete analytical report produced from the active month/supplier/product filters.
@@ -170,6 +180,7 @@ class ProfitSummaryReport {
     required this.byProduct,
     required this.byMonth,
     required this.totalTrucksWithCalculatedProfit,
+    this.totalKorektaPln = 0.0,
   });
 
   final List<ProfitSummaryTruckEntry> entries;
@@ -189,8 +200,11 @@ class ProfitSummaryReport {
   final List<ProfitGroupAggregate> byProduct;
   final List<ProfitGroupAggregate> byMonth;
   final int totalTrucksWithCalculatedProfit;
+  final double totalKorektaPln;
 
   bool get isProfitable => totalProfitPln >= 0;
+
+  bool get hasCorrection => totalKorektaPln > 0;
 }
 
 /// Resolves the analytical date for a truck (unloading date first, loading date fallback).
@@ -244,6 +258,7 @@ ProfitSummaryReport buildProfitSummaryReport({
   var totalTrucksWithProfit = 0;
 
   for (final truck in trucks) {
+    if (truck.anulowane) continue;
     final fullProfit = calculateTruckProfitFromSaved(truck);
     final calculatedGoods =
         fullProfit.goods.where((g) => g.isCalculated).toList();
@@ -302,7 +317,13 @@ ProfitSummaryReport buildProfitSummaryReport({
       truckRevenue += g.revenuePln ?? 0.0;
       truckCost += g.costPln ?? 0.0;
     }
-    final truckProfit = truckRevenue - truckCost;
+    // Corrections belong strictly to the whole truck (never individual products),
+    // so apply them whenever no product-level subset filter is active.
+    final truckKorekta =
+        selectedProductKeys.isEmpty ? resolveTruckCorrectionPln(truck) : 0.0;
+    final truckKorektaNotatka =
+        selectedProductKeys.isEmpty ? truck.korektaNotatka.trim() : '';
+    final truckProfit = (truckRevenue - truckCost) + truckKorekta;
     final truckMargin =
         truckRevenue > 0 ? (truckProfit / truckRevenue) * 100.0 : null;
 
@@ -319,6 +340,8 @@ ProfitSummaryReport buildProfitSummaryReport({
         totalCostPln: truckCost,
         totalProfitPln: truckProfit,
         marginPercent: truckMargin,
+        korektaPln: truckKorekta,
+        korektaNotatka: truckKorektaNotatka,
       ),
     );
   }
@@ -329,6 +352,7 @@ ProfitSummaryReport buildProfitSummaryReport({
   // Compute overall KPIs across filtered entries.
   var totalRevenue = 0.0;
   var totalCost = 0.0;
+  var totalKorekta = 0.0;
   var totalItems = 0;
   var profitableTrucks = 0;
   var lossTrucks = 0;
@@ -336,6 +360,7 @@ ProfitSummaryReport buildProfitSummaryReport({
   for (final e in entries) {
     totalRevenue += e.totalRevenuePln;
     totalCost += e.totalCostPln;
+    totalKorekta += e.korektaPln;
     totalItems += e.goods.length;
     if (e.isProfitable) {
       profitableTrucks++;
@@ -343,7 +368,7 @@ ProfitSummaryReport buildProfitSummaryReport({
       lossTrucks++;
     }
   }
-  final totalProfit = totalRevenue - totalCost;
+  final totalProfit = (totalRevenue - totalCost) + totalKorekta;
   final totalMargin =
       totalRevenue > 0 ? (totalProfit / totalRevenue) * 100.0 : null;
   final avgProfitPerTruck =
@@ -395,6 +420,7 @@ ProfitSummaryReport buildProfitSummaryReport({
     byProduct: byProduct,
     byMonth: byMonth,
     totalTrucksWithCalculatedProfit: totalTrucksWithProfit,
+    totalKorektaPln: totalKorekta,
   );
 }
 
@@ -453,6 +479,7 @@ List<ProfitGroupAggregate> _aggregateBySupplier(
       truckId: e.truck.id,
       revenue: e.totalRevenuePln,
       cost: e.totalCostPln,
+      korekta: e.korektaPln,
       itemCount: e.goods.length,
     );
   }
@@ -498,6 +525,7 @@ List<ProfitGroupAggregate> _aggregateByMonth(
       truckId: e.truck.id,
       revenue: e.totalRevenuePln,
       cost: e.totalCostPln,
+      korekta: e.korektaPln,
       itemCount: e.goods.length,
     );
   }
@@ -519,6 +547,7 @@ class _GroupAcc {
   final Set<String> _truckIds = {};
   double _revenue = 0.0;
   double _cost = 0.0;
+  double _korekta = 0.0;
   int _items = 0;
   int _profitable = 0;
   int _loss = 0;
@@ -527,13 +556,15 @@ class _GroupAcc {
     required String truckId,
     required double revenue,
     required double cost,
+    double korekta = 0.0,
     required int itemCount,
   }) {
     _truckIds.add(truckId);
     _revenue += revenue;
     _cost += cost;
+    _korekta += korekta;
     _items += itemCount;
-    if (revenue - cost >= 0) {
+    if ((revenue - cost) + korekta >= 0) {
       _profitable++;
     } else {
       _loss++;
@@ -557,7 +588,7 @@ class _GroupAcc {
   }
 
   ProfitGroupAggregate toAggregate(String key) {
-    final profit = _revenue - _cost;
+    final profit = (_revenue - _cost) + _korekta;
     final margin = _revenue > 0 ? (profit / _revenue) * 100.0 : null;
     final trucksCount = _truckIds.length;
     return ProfitGroupAggregate(
@@ -572,6 +603,7 @@ class _GroupAcc {
       avgProfitPerTruck: trucksCount > 0 ? profit / trucksCount : 0.0,
       profitableCount: _profitable,
       lossCount: _loss,
+      korektaPln: _korekta,
       monthKey: monthKey,
     );
   }

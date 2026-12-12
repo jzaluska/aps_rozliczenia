@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../dialogs/calculate_price.dart';
 import '../dialogs/show_truck.dart';
+import '../dialogs/truck_correction_dialog.dart';
 import '../models/truck.dart';
 import '../services/image_clipboard_service.dart';
 import '../state/app_navigation.dart';
@@ -34,6 +35,7 @@ class ProfitPage extends StatefulWidget {
     this.trucksOverride,
     this.todayOverride,
     this.onSaveSellingPriceOverride,
+    this.onSaveCorrectionOverride,
     this.onCopyScreenshotOverride,
   });
 
@@ -47,6 +49,10 @@ class ProfitPage extends StatefulWidget {
   final Future<void> Function(int goodId, String price, SellingPriceUnit unit)?
       onSaveSellingPriceOverride;
 
+  /// Optional truck correction persistence override used by widget tests.
+  final Future<void> Function(String truckId, String korektaPln, String notatka)?
+      onSaveCorrectionOverride;
+
   /// Optional screenshot copy override used by widget tests.
   final Future<void> Function(BuildContext context, Widget screenshotWidget)?
       onCopyScreenshotOverride;
@@ -59,6 +65,8 @@ class _ProfitPageState extends State<ProfitPage> {
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
   final Map<String, GoodSellingInput> _draftInputs = {};
+  final Map<String, ({String korekta, String notatka})> _correctionOverrides =
+      {};
   final Map<String, Timer> _saveTimers = {};
   final Map<String, ({int goodId, GoodSellingInput input})> _pendingSaves = {};
   final Set<String> _savingKeys = {};
@@ -71,7 +79,8 @@ class _ProfitPageState extends State<ProfitPage> {
   List<Truck>? _cachedCountsTrucks;
   int? _cachedCountsDayKey;
   int _cachedCountsDraftVersion = -1;
-  ({int unsettled, int withProfit, int ready, int active})? _cachedCounts;
+  ({int total, int unsettled, int withProfit, int ready, int active})?
+      _cachedCounts;
 
   List<Truck>? _cachedListTrucks;
   int? _cachedListDayKey;
@@ -301,10 +310,49 @@ class _ProfitPageState extends State<ProfitPage> {
     _draftInputs.removeWhere(
       (key, _) => !_pendingSaves.containsKey(key) && !_savingKeys.contains(key),
     );
+    _correctionOverrides.clear();
     if (_draftInputs.length != beforeCount) {
       _draftPresenceVersion++;
     }
     await repo.refresh();
+  }
+
+  Truck _effectiveTruck(Truck truck) {
+    final override = _correctionOverrides[truck.id];
+    if (override == null) return truck;
+    return truck.copyWith(
+      korekta: override.korekta,
+      korektaNotatka: override.notatka,
+    );
+  }
+
+  Future<void> _openCorrectionDialog(Truck truck) async {
+    final result = await showDialog<({String korekta, String notatka})>(
+      context: context,
+      builder: (_) => TruckCorrectionDialog(
+        truck: truck,
+        onSaveOverride: widget.onSaveCorrectionOverride,
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    if (widget.trucksOverride != null) {
+      setState(() {
+        _correctionOverrides[truck.id] = result;
+      });
+    }
+
+    final hasValue = result.korekta.trim().isNotEmpty;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          hasValue
+              ? 'Zapisano korektę dla auta ${truck.id}'
+              : 'Usunięto korektę z auta ${truck.id}',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
   }
 
   Future<void> _copyTruckProfitScreenshot(
@@ -363,7 +411,7 @@ class _ProfitPageState extends State<ProfitPage> {
 
   int _dayKey(DateTime d) => d.year * 10000 + d.month * 100 + d.day;
 
-  ({int unsettled, int withProfit, int ready, int active}) _computeCounts(
+  ({int total, int unsettled, int withProfit, int ready, int active}) _computeCounts(
     List<Truck> sourceTrucks,
     DateTime today,
   ) {
@@ -375,11 +423,14 @@ class _ProfitPageState extends State<ProfitPage> {
       return _cachedCounts!;
     }
 
+    var total = 0;
     var unsettled = 0;
     var withProfit = 0;
     var ready = 0;
     var active = 0;
     for (final truck in sourceTrucks) {
+      if (truck.anulowane) continue;
+      total++;
       if (_isTruckUnsettled(truck)) unsettled++;
       if (_hasAnyPriceForTruck(truck)) withProfit++;
       if (isTruckReadyForProfit(truck)) ready++;
@@ -390,6 +441,7 @@ class _ProfitPageState extends State<ProfitPage> {
     _cachedCountsDayKey = dayKey;
     _cachedCountsDraftVersion = _draftPresenceVersion;
     _cachedCounts = (
+      total: total,
       unsettled: unsettled,
       withProfit: withProfit,
       ready: ready,
@@ -411,6 +463,7 @@ class _ProfitPageState extends State<ProfitPage> {
     final q = _searchQuery.trim().toLowerCase();
 
     final filtered = allTrucks.where((truck) {
+      if (truck.anulowane) return false;
       final matchesScope = switch (_filter) {
         _ProfitBoardFilter.all => true,
         _ProfitBoardFilter.unsettled => _isTruckUnsettled(truck),
@@ -451,6 +504,7 @@ class _ProfitPageState extends State<ProfitPage> {
       builder: (context, _) {
         final sourceTrucks = widget.trucksOverride ?? repo.trucks;
         final counts = _computeCounts(sourceTrucks, today);
+        final totalCount = counts.total;
         final unsettledCount = counts.unsettled;
         final withProfitCount = counts.withProfit;
         final readyCount = counts.ready;
@@ -549,7 +603,7 @@ class _ProfitPageState extends State<ProfitPage> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       ChoiceChip(
-                        label: Text('Wszystkie (${sourceTrucks.length})'),
+                        label: Text('Wszystkie ($totalCount)'),
                         selected: _filter == _ProfitBoardFilter.all,
                         onSelected: (_) =>
                             setState(() => _filter = _ProfitBoardFilter.all),
@@ -644,7 +698,7 @@ class _ProfitPageState extends State<ProfitPage> {
       itemCount: visibleTrucks.length,
       separatorBuilder: (_, _) => const SizedBox(height: 18),
       itemBuilder: (context, index) {
-        final truck = visibleTrucks[index];
+        final truck = _effectiveTruck(visibleTrucks[index]);
         final inputs = _inputsForTruck(truck);
         final profitResult = calculateTruckProfit(truck: truck, inputs: inputs);
 
@@ -665,6 +719,7 @@ class _ProfitPageState extends State<ProfitPage> {
               immediate: immediate,
             );
           },
+          onEditCorrection: () => _openCorrectionDialog(truck),
           onCopyScreenshot: () =>
               _copyTruckProfitScreenshot(profitResult, today),
           onOpenDetails: () => showDialog(

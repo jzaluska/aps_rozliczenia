@@ -218,6 +218,7 @@ class _PanelWidgetState extends State<PanelWidget> {
           autaWDrodze++;
           gotoweWDrodze++;
         case TruckStatus.completed:
+        case TruckStatus.cancelled:
           break;
       }
     }
@@ -489,11 +490,19 @@ class _PanelWidgetState extends State<PanelWidget> {
       itemBuilder: (context, index) {
         final truck = visibleTrucks[index];
         final status = truck.status;
+        final isCancelled = truck.anulowane;
+        final isDark = scheme.brightness == Brightness.dark;
         final radius = segmentedItemRadius(index, visibleTrucks.length);
         final plate = truck.nrRejAuta.trim();
+        final mutedText = scheme.onSurfaceVariant.withValues(alpha: 0.72);
+        final rowBg = isCancelled
+            ? (isDark
+                ? const Color(0xFF26282C)
+                : const Color(0xFFECEEF1))
+            : scheme.surfaceContainerLow;
 
         return Material(
-          color: scheme.surfaceContainerLow,
+          color: rowBg,
           shape: RoundedRectangleBorder(borderRadius: radius),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
@@ -539,7 +548,14 @@ class _PanelWidgetState extends State<PanelWidget> {
                                       style: Theme.of(context)
                                           .textTheme
                                           .titleMedium
-                                          ?.copyWith(fontWeight: FontWeight.w700),
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w700,
+                                            color: isCancelled ? mutedText : null,
+                                            decoration: isCancelled
+                                                ? TextDecoration.lineThrough
+                                                : null,
+                                            decorationColor: mutedText,
+                                          ),
                                     ),
                                     if (truck.dostawca.isNotEmpty)
                                       TextSpan(
@@ -547,7 +563,12 @@ class _PanelWidgetState extends State<PanelWidget> {
                                         style: Theme.of(context)
                                             .textTheme
                                             .titleSmall
-                                            ?.copyWith(color: scheme.onSurfaceVariant),
+                                            ?.copyWith(
+                                              color: isCancelled
+                                                  ? scheme.onSurfaceVariant
+                                                      .withValues(alpha: 0.58)
+                                                  : scheme.onSurfaceVariant,
+                                            ),
                                       ),
                                   ],
                                 ),
@@ -555,6 +576,27 @@ class _PanelWidgetState extends State<PanelWidget> {
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
+                            if (isCancelled) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: status.containerColor(scheme),
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  'Anulowane',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: status.onContainerColor(scheme),
+                                  ),
+                                ),
+                              ),
+                            ],
                             if (truck.dataRozladunku != null) ...[
                               const SizedBox(width: 8),
                               Container(
@@ -563,7 +605,8 @@ class _PanelWidgetState extends State<PanelWidget> {
                                   vertical: 3,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: scheme.surfaceContainerHighest,
+                                  color: scheme.surfaceContainerHighest
+                                      .withValues(alpha: isCancelled ? 0.65 : 1),
                                   borderRadius: BorderRadius.circular(999),
                                 ),
                                 child: Text(
@@ -571,7 +614,10 @@ class _PanelWidgetState extends State<PanelWidget> {
                                   style: TextStyle(
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w600,
-                                    color: scheme.onSurfaceVariant,
+                                    color: isCancelled
+                                        ? scheme.onSurfaceVariant
+                                            .withValues(alpha: 0.65)
+                                        : scheme.onSurfaceVariant,
                                   ),
                                 ),
                               ),
@@ -579,98 +625,113 @@ class _PanelWidgetState extends State<PanelWidget> {
                           ],
                         ),
                         const SizedBox(height: 6),
-                        LayoutBuilder(
-                          builder: (context, constraints) {
-                            final maxIconsWidth =
-                                (constraints.maxWidth * 0.45).clamp(40.0, 185.0);
-                            return Row(
-                              children: [
-                                Expanded(
-                                  child: Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: plate.isNotEmpty
-                                        ? Tooltip(
-                                            message: plate,
-                                            child: Container(
-                                              padding: const EdgeInsets.symmetric(
-                                                horizontal: 8,
-                                                vertical: 3,
-                                              ),
-                                              decoration: BoxDecoration(
-                                                color: scheme.surfaceContainerHighest,
-                                                borderRadius: BorderRadius.circular(8),
-                                                border: Border.all(
-                                                  color: scheme.outlineVariant
-                                                      .withValues(alpha: 0.9),
+                        Opacity(
+                          opacity: isCancelled ? 0.5 : 1.0,
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final maxIconsWidth =
+                                  (constraints.maxWidth * 0.45).clamp(40.0, 185.0);
+                              return Row(
+                                children: [
+                                  Expanded(
+                                    child: Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: plate.isNotEmpty
+                                          ? Tooltip(
+                                              message: plate,
+                                              child: Container(
+                                                padding: const EdgeInsets.symmetric(
+                                                  horizontal: 8,
+                                                  vertical: 3,
                                                 ),
-                                              ),
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(
-                                                    Icons.directions_car_outlined,
-                                                    size: 14,
-                                                    color: scheme.primary,
+                                                decoration: BoxDecoration(
+                                                  color: scheme.surfaceContainerHighest,
+                                                  borderRadius:
+                                                      BorderRadius.circular(8),
+                                                  border: Border.all(
+                                                    color: scheme.outlineVariant
+                                                        .withValues(alpha: 0.9),
                                                   ),
-                                                  const SizedBox(width: 5),
-                                                  Flexible(
-                                                    child: Text(
-                                                      plate,
-                                                      maxLines: 1,
-                                                      overflow: TextOverflow.ellipsis,
-                                                      style: TextStyle(
-                                                        fontSize: 12.5,
-                                                        fontWeight: FontWeight.w700,
-                                                        letterSpacing: 0.25,
-                                                        color: scheme.onSurface,
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
+                                                    Icon(
+                                                      Icons.directions_car_outlined,
+                                                      size: 14,
+                                                      color: isCancelled
+                                                          ? scheme.onSurfaceVariant
+                                                          : scheme.primary,
+                                                    ),
+                                                    const SizedBox(width: 5),
+                                                    Flexible(
+                                                      child: Text(
+                                                        plate,
+                                                        maxLines: 1,
+                                                        overflow:
+                                                            TextOverflow.ellipsis,
+                                                        style: TextStyle(
+                                                          fontSize: 12.5,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                          letterSpacing: 0.25,
+                                                          color: isCancelled
+                                                              ? scheme
+                                                                  .onSurfaceVariant
+                                                              : scheme.onSurface,
+                                                        ),
                                                       ),
                                                     ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                          )
-                                        : Text(
-                                            'Brak nr rejestracyjnego',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: Theme.of(context)
-                                                .textTheme
-                                                .bodySmall
-                                                ?.copyWith(
-                                                  color: scheme.onSurfaceVariant
-                                                      .withValues(alpha: 0.7),
-                                                  fontStyle: FontStyle.italic,
+                                                  ],
                                                 ),
-                                          ),
-                                  ),
-                                ),
-                                if (truck.goods.isNotEmpty) ...[
-                                  const SizedBox(width: 8),
-                                  ConstrainedBox(
-                                    constraints:
-                                        BoxConstraints(maxWidth: maxIconsWidth),
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      alignment: Alignment.centerRight,
-                                      child: TruckProduceIconsRow(
-                                        goods: truck.goods,
-                                        iconSize: 22,
-                                        spacing: 4,
-                                        maxIcons: 4,
-                                      ),
+                                              ),
+                                            )
+                                          : Text(
+                                              'Brak nr rejestracyjnego',
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .bodySmall
+                                                  ?.copyWith(
+                                                    color: scheme.onSurfaceVariant
+                                                        .withValues(alpha: 0.7),
+                                                    fontStyle: FontStyle.italic,
+                                                  ),
+                                            ),
                                     ),
                                   ),
+                                  if (truck.goods.isNotEmpty) ...[
+                                    const SizedBox(width: 8),
+                                    ConstrainedBox(
+                                      constraints:
+                                          BoxConstraints(maxWidth: maxIconsWidth),
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        alignment: Alignment.centerRight,
+                                        child: TruckProduceIconsRow(
+                                          goods: truck.goods,
+                                          iconSize: 22,
+                                          spacing: 4,
+                                          maxIcons: 4,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ],
-                              ],
-                            );
-                          },
+                              );
+                            },
+                          ),
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(width: 6),
-                  Icon(Icons.chevron_right, color: scheme.onSurfaceVariant),
+                  Icon(
+                    Icons.chevron_right,
+                    color: scheme.onSurfaceVariant
+                        .withValues(alpha: isCancelled ? 0.45 : 1.0),
+                  ),
                 ],
               ),
             ),

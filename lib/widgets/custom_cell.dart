@@ -15,6 +15,7 @@ class CustomCellWidget extends StatefulWidget {
     required this.rowId,
     required this.onEdit,
     this.useProduceIcons = false,
+    this.isCancelled = false,
     super.key,
   });
 
@@ -23,6 +24,7 @@ class CustomCellWidget extends StatefulWidget {
   final String rowId;
   final VoidCallback onEdit;
   final bool useProduceIcons;
+  final bool isCancelled;
 
   @override
   State<CustomCellWidget> createState() => _CustomCellWidgetState();
@@ -62,17 +64,24 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
     final isPrimaryPrice = widget.columnName == 'cena_pl';
     final formatted = _formatPolishPrice(widget.data);
     final hasValue = formatted.isNotEmpty;
+    final cancelled = widget.isCancelled;
 
-    final bgColor = hasValue
-        ? (isPrimaryPrice
-            ? scheme.primaryContainer.withValues(alpha: _isHovered ? 0.95 : 0.7)
-            : scheme.secondaryContainer.withValues(alpha: _isHovered ? 0.9 : 0.6))
-        : (_isHovered
-            ? scheme.primaryContainer.withValues(alpha: 0.45)
-            : Colors.transparent);
-    final fgColor = hasValue
-        ? (isPrimaryPrice ? scheme.onPrimaryContainer : scheme.onSecondaryContainer)
-        : (_isHovered ? scheme.primary : scheme.onSurfaceVariant);
+    final bgColor = cancelled
+        ? (hasValue
+            ? scheme.surfaceContainerHighest.withValues(alpha: 0.65)
+            : Colors.transparent)
+        : hasValue
+            ? (isPrimaryPrice
+                ? scheme.primaryContainer.withValues(alpha: _isHovered ? 0.95 : 0.7)
+                : scheme.secondaryContainer.withValues(alpha: _isHovered ? 0.9 : 0.6))
+            : (_isHovered
+                ? scheme.primaryContainer.withValues(alpha: 0.45)
+                : Colors.transparent);
+    final fgColor = cancelled
+        ? scheme.onSurfaceVariant.withValues(alpha: 0.62)
+        : hasValue
+            ? (isPrimaryPrice ? scheme.onPrimaryContainer : scheme.onSecondaryContainer)
+            : (_isHovered ? scheme.primary : scheme.onSurfaceVariant);
 
     return Tooltip(
       message: hasValue
@@ -156,10 +165,11 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
   }
 
   Widget _buildInnerDisplay(ColorScheme scheme, String displayData, bool isId, bool isNotes) {
+    final cancelled = widget.isCancelled;
     if (widget.useProduceIcons && widget.columnName == 'towar') {
       final types = resolveProduceTypes(displayData);
       if (types.isNotEmpty) {
-        return FittedBox(
+        final iconsRow = FittedBox(
           fit: BoxFit.scaleDown,
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -171,20 +181,30 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
             ],
           ),
         );
+        return cancelled ? Opacity(opacity: 0.4, child: iconsRow) : iconsRow;
       }
     }
+
+    final mutedColor = scheme.onSurfaceVariant.withValues(alpha: 0.65);
 
     return Text(
       displayData,
       textAlign: TextAlign.center,
       maxLines: isNotes ? 3 : 2,
       overflow: TextOverflow.ellipsis,
-      style: isId
+      style: cancelled
           ? TextStyle(
-              fontWeight: FontWeight.w600,
-              color: scheme.primary,
+              fontWeight: isId ? FontWeight.w600 : null,
+              color: mutedColor,
+              decoration: isId ? TextDecoration.lineThrough : null,
+              decorationColor: mutedColor,
             )
-          : null,
+          : (isId
+              ? TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: scheme.primary,
+                )
+              : null),
     );
   }
 
@@ -194,16 +214,19 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
     final displayData = AppFormatters.formatCellValue(widget.columnName, widget.data);
 
     if (_isBoolColumn) {
+      final checkbox = Checkbox(
+        value: _isChecked,
+        onChanged: (bool? value) {
+          setState(() => _isChecked = value ?? false);
+          widget.onEdit();
+        },
+      );
       return Material(
         type: MaterialType.transparency,
         child: Center(
-          child: Checkbox(
-            value: _isChecked,
-            onChanged: (bool? value) {
-              setState(() => _isChecked = value ?? false);
-              widget.onEdit();
-            },
-          ),
+          child: widget.isCancelled
+              ? Opacity(opacity: 0.48, child: checkbox)
+              : checkbox,
         ),
       );
     }

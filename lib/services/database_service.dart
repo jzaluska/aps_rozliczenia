@@ -51,10 +51,13 @@ class DatabaseService {
     'zc_299_291',
     'uwagi',
     'czy_kg',
-    'czy_wnt',
+    'vat_transport',
     'ilosc_kg_auto',
     'kurs_eur',
     'nr_pz',
+    'korekta',
+    'korekta_notatka',
+    'anulowane',
   };
 
   static const Set<String> _allowedGoodColumns = {
@@ -75,6 +78,7 @@ class DatabaseService {
     'koszt_agencji',
     'ilosc_kg_auto',
     'kurs_eur',
+    'korekta',
     'cena',
     'ilosc_palet',
     'ilosc_kg_w_op',
@@ -141,8 +145,9 @@ class DatabaseService {
     }
   }
 
-  /// Idempotently adds newer pricing columns (`trucks.koszt_agencji`, `trucks.czy_wnt`,
-  /// `goods.ilosc_kg`, `goods.cena_opakowanie`) once per app session if missing.
+  /// Idempotently adds/migrates pricing columns (`trucks.koszt_agencji`,
+  /// `trucks.vat_transport` renamed from `czy_wnt` preserving existing values,
+  /// `goods.ilosc_kg`, `goods.cena_opakowanie`) once per app session.
   Future<void> _ensurePricingSchema(MySqlConnection conn) async {
     if (_pricingSchemaEnsured) return;
 
@@ -163,9 +168,20 @@ class DatabaseService {
         'ALTER TABLE trucks ADD COLUMN koszt_agencji DECIMAL(10,2) NULL',
       );
     }
-    if (!truckCols.contains('czy_wnt')) {
+    if (truckCols.contains('czy_wnt') && !truckCols.contains('vat_transport')) {
+      // Rename in place to preserve every existing 0/1 value across MySQL 5.7+/8+/MariaDB.
       await conn.query(
-        'ALTER TABLE trucks ADD COLUMN czy_wnt TINYINT(1) NOT NULL DEFAULT 0',
+        'ALTER TABLE trucks CHANGE COLUMN czy_wnt vat_transport TINYINT(1) NOT NULL DEFAULT 0',
+      );
+    } else if (truckCols.contains('czy_wnt') &&
+        truckCols.contains('vat_transport')) {
+      await conn.query(
+        'UPDATE trucks SET vat_transport = 1 WHERE czy_wnt = 1 AND vat_transport = 0',
+      );
+      await conn.query('ALTER TABLE trucks DROP COLUMN czy_wnt');
+    } else if (!truckCols.contains('vat_transport')) {
+      await conn.query(
+        'ALTER TABLE trucks ADD COLUMN vat_transport TINYINT(1) NOT NULL DEFAULT 0',
       );
     }
     if (!truckCols.contains('nr_pz')) {
@@ -181,6 +197,21 @@ class DatabaseService {
           'ALTER TABLE trucks MODIFY COLUMN nr_pz VARCHAR(255) NULL',
         );
       }
+    }
+    if (!truckCols.contains('korekta')) {
+      await conn.query(
+        'ALTER TABLE trucks ADD COLUMN korekta DECIMAL(10,2) NULL',
+      );
+    }
+    if (!truckCols.contains('korekta_notatka')) {
+      await conn.query(
+        'ALTER TABLE trucks ADD COLUMN korekta_notatka VARCHAR(255) NULL',
+      );
+    }
+    if (!truckCols.contains('anulowane')) {
+      await conn.query(
+        'ALTER TABLE trucks ADD COLUMN anulowane TINYINT(1) NOT NULL DEFAULT 0',
+      );
     }
 
     final goodColsResult = await conn.query('SHOW COLUMNS FROM goods');
@@ -326,6 +357,7 @@ class DatabaseService {
     }
 
     await _withConnection((conn) async {
+      await _ensurePricingSchema(conn);
       await conn.query(
         'UPDATE trucks SET $columnName = ? WHERE id = ?',
         [_normalizeParam(columnName, value), truckId],
@@ -361,6 +393,28 @@ class DatabaseService {
           _normalizeParam('cena_sprzedazy', cenaSprzedazy),
           normalizedUnit,
           goodId,
+        ],
+      );
+    });
+  }
+
+  /// Persists a whole-truck profit correction (`korekta` in PLN) and optional note.
+  Future<void> updateTruckCorrection({
+    required String truckId,
+    required String korekta,
+    required String notatka,
+  }) async {
+    final trimmedNote = notatka.trim();
+    final limitedNote =
+        trimmedNote.length > 255 ? trimmedNote.substring(0, 255) : trimmedNote;
+    await _withConnection((conn) async {
+      await _ensurePricingSchema(conn);
+      await conn.query(
+        'UPDATE trucks SET korekta = ?, korekta_notatka = ? WHERE id = ?',
+        [
+          _normalizeParam('korekta', korekta),
+          limitedNote.isEmpty ? null : limitedNote,
+          truckId,
         ],
       );
     });
@@ -412,12 +466,14 @@ class DatabaseService {
     required bool dok,
     required bool sad,
     required bool zc299291,
+    bool anulowane = false,
   }) async {
     await _withConnection((conn) async {
+      await _ensurePricingSchema(conn);
       await conn.query(
         'UPDATE trucks SET '
         'data_zaladunku = ?, dostawca = ?, firma_transportowa = ?, nr_rej_auta = ?, uwagi = ?, '
-        'data_rozladunku = ?, fv_za_transport = ?, dok = ?, sad = ?, zc_299_291 = ? '
+        'data_rozladunku = ?, fv_za_transport = ?, dok = ?, sad = ?, zc_299_291 = ?, anulowane = ? '
         'WHERE id = ?',
         [
           AppFormatters.toSqlDate(dataZaladunku),
@@ -430,6 +486,7 @@ class DatabaseService {
           dok ? 1 : 0,
           sad ? 1 : 0,
           zc299291 ? 1 : 0,
+          anulowane ? 1 : 0,
           truckId,
         ],
       );
@@ -492,14 +549,14 @@ class DatabaseService {
     });
   }
 
-  /// Saves shared truck costs (freight, gross customs agency, EUR rate, WNT flag)
+  /// Saves shared truck costs (freight, gross customs agency, EUR rate, transport VAT flag)
   /// and every good's inputs + calculated PLN prices in one atomic transaction.
   Future<void> saveTruckPriceCalculation({
     required String truckId,
     required String stawkaZaFrachtEuro,
     required String kosztAgencji,
     required String kursEur,
-    required bool czyWnt,
+    required bool vatTransport,
     required List<GoodPriceUpdate> goods,
   }) async {
     await _withConnection((conn) async {
@@ -507,13 +564,13 @@ class DatabaseService {
       await conn.transaction((tx) async {
         await tx.query(
           'UPDATE trucks SET '
-          'stawka_za_fracht_euro = ?, koszt_agencji = ?, kurs_eur = ?, czy_wnt = ?, czy_kg = 0 '
+          'stawka_za_fracht_euro = ?, koszt_agencji = ?, kurs_eur = ?, vat_transport = ? '
           'WHERE id = ?',
           [
             _normalizeParam('stawka_za_fracht_euro', stawkaZaFrachtEuro),
             _normalizeParam('koszt_agencji', kosztAgencji),
             _normalizeParam('kurs_eur', kursEur),
-            czyWnt ? 1 : 0,
+            vatTransport ? 1 : 0,
             truckId,
           ],
         );
@@ -566,7 +623,8 @@ class DatabaseService {
             'stawka_za_fracht_euro = ?, koszt_agencji = ?, nr_rej_auta = ?, '
             'fv_za_transport = ?, data_rozladunku = ?, agencja_celna = ?, dok = ?, '
             'fv_od_agencji = ?, sad = ?, zc_299_291 = ?, uwagi = ?, czy_kg = ?, '
-            'czy_wnt = ?, kurs_eur = ?, ilosc_kg_auto = ?, nr_pz = ? '
+            'vat_transport = ?, anulowane = ?, kurs_eur = ?, ilosc_kg_auto = ?, nr_pz = ?, '
+            'korekta = ?, korekta_notatka = ? '
             'WHERE id = ?',
             [
               AppFormatters.toSqlDate(truck.dataZaladunku),
@@ -584,10 +642,15 @@ class DatabaseService {
               truck.zc299291 ? 1 : 0,
               truck.uwagi.trim(),
               truck.czyKg ? 1 : 0,
-              truck.czyWnt ? 1 : 0,
+              truck.vatTransport ? 1 : 0,
+              truck.anulowane ? 1 : 0,
               _normalizeParam('kurs_eur', truck.kursEur),
               _normalizeParam('ilosc_kg_auto', truck.iloscKgAuto),
               truck.nrPz.trim().isEmpty ? null : truck.nrPz.trim(),
+              _normalizeParam('korekta', truck.korekta),
+              truck.korektaNotatka.trim().isEmpty
+                  ? null
+                  : truck.korektaNotatka.trim(),
               truck.id.trim(),
             ],
           );
@@ -681,8 +744,9 @@ class DatabaseService {
       'INSERT INTO trucks ('
       'id, data_zaladunku, dostawca, firma_transportowa, stawka_za_fracht_euro, '
       'koszt_agencji, nr_rej_auta, fv_za_transport, data_rozladunku, agencja_celna, '
-      'dok, fv_od_agencji, sad, zc_299_291, uwagi, czy_kg, czy_wnt, kurs_eur, ilosc_kg_auto, nr_pz'
-      ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'dok, fv_od_agencji, sad, zc_299_291, uwagi, czy_kg, vat_transport, anulowane, kurs_eur, '
+      'ilosc_kg_auto, nr_pz, korekta, korekta_notatka'
+      ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         truck.id.trim(),
         AppFormatters.toSqlDate(truck.dataZaladunku),
@@ -700,10 +764,15 @@ class DatabaseService {
         truck.zc299291 ? 1 : 0,
         truck.uwagi.trim(),
         truck.czyKg ? 1 : 0,
-        truck.czyWnt ? 1 : 0,
+        truck.vatTransport ? 1 : 0,
+        truck.anulowane ? 1 : 0,
         _normalizeParam('kurs_eur', truck.kursEur),
         _normalizeParam('ilosc_kg_auto', truck.iloscKgAuto),
         truck.nrPz.trim().isEmpty ? null : truck.nrPz.trim(),
+        _normalizeParam('korekta', truck.korekta),
+        truck.korektaNotatka.trim().isEmpty
+            ? null
+            : truck.korektaNotatka.trim(),
       ],
     );
 

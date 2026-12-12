@@ -172,6 +172,7 @@ class _CalendarWidgetState extends State<CalendarWidget> {
             appointmentBuilder: (context, details) {
               final event = details.appointments.first as CarCalendarEvent;
               final produceSummary = event.produceSummary;
+              final isCancelled = event.status == TruckStatus.cancelled;
               final bg = event.status.containerColor(scheme);
               final fg = event.status.onContainerColor(scheme);
 
@@ -193,36 +194,42 @@ class _CalendarWidgetState extends State<CalendarWidget> {
                         final maxW = constraints.maxWidth;
                         final showIcons =
                             produceSummary.icons.isNotEmpty && maxW >= 46;
-                      final maxIcons = maxW >= 104
-                          ? 3
-                          : (maxW >= 76 ? 2 : 1);
-                      final iconSize = maxW >= 104 ? 15.0 : 13.0;
-                      final hPad = maxW >= 36 ? 5.0 : 2.0;
+                        final maxIcons = maxW >= 104
+                            ? 3
+                            : (maxW >= 76 ? 2 : 1);
+                        final iconSize = maxW >= 104 ? 15.0 : 13.0;
+                        final hPad = maxW >= 36 ? 5.0 : 2.0;
 
-                      final innerW = (maxW - hPad * 2).clamp(0.0, double.infinity);
+                        final innerW =
+                            (maxW - hPad * 2).clamp(0.0, double.infinity);
 
-                      return Padding(
-                        padding: EdgeInsets.symmetric(horizontal: hPad),
-                        child: Row(
-                          children: [
-                            if (showIcons && innerW > 20) ...[
-                              ConstrainedBox(
-                                constraints: BoxConstraints(maxWidth: innerW * 0.55),
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  alignment: Alignment.centerLeft,
-                                  child: TruckProduceIconsRow(
-                                    goods: event.goodsItems,
-                                    iconSize: iconSize,
-                                    spacing: 2,
-                                    showUnknownChips: false,
-                                    enableTooltips: false,
-                                    maxIcons: maxIcons,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                            ],
+                        final iconsWidget = ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: innerW * 0.55),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: TruckProduceIconsRow(
+                              goods: event.goodsItems,
+                              iconSize: iconSize,
+                              spacing: 2,
+                              showUnknownChips: false,
+                              enableTooltips: false,
+                              maxIcons: maxIcons,
+                            ),
+                          ),
+                        );
+
+                        return Padding(
+                          padding: EdgeInsets.symmetric(horizontal: hPad),
+                          child: Row(
+                            children: [
+                              if (showIcons && innerW > 20) ...[
+                                if (isCancelled)
+                                  Opacity(opacity: 0.45, child: iconsWidget)
+                                else
+                                  iconsWidget,
+                                const SizedBox(width: 4),
+                              ],
                               Expanded(
                                 child: Text(
                                   event.compactLabel,
@@ -232,6 +239,10 @@ class _CalendarWidgetState extends State<CalendarWidget> {
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w600,
                                     color: fg,
+                                    decoration: isCancelled
+                                        ? TextDecoration.lineThrough
+                                        : null,
+                                    decorationColor: fg,
                                   ),
                                 ),
                               ),

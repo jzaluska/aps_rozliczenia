@@ -17,6 +17,7 @@ class TruckProfitCard extends StatelessWidget {
     required this.onCopyScreenshot,
     required this.onOpenDetails,
     required this.onOpenCalculator,
+    this.onEditCorrection,
     this.onOpenPz,
   });
 
@@ -33,6 +34,7 @@ class TruckProfitCard extends StatelessWidget {
   final VoidCallback onCopyScreenshot;
   final VoidCallback onOpenDetails;
   final ValueChanged<int?> onOpenCalculator;
+  final VoidCallback? onEditCorrection;
   final VoidCallback? onOpenPz;
 
   @override
@@ -134,9 +136,17 @@ class TruckProfitCard extends StatelessWidget {
           )
         : null;
 
+    final correctionColors = _correctionSemanticColors(scheme);
+    final correctionTooltip = result.hasCorrection
+        ? (result.korektaNotatka.isNotEmpty
+            ? 'Edytuj korektę (${AppFormatters.formatSignedPln(result.korektaPln)}): ${result.korektaNotatka}'
+            : 'Edytuj korektę (${AppFormatters.formatSignedPln(result.korektaPln)})')
+        : 'Dodaj korektę do auta';
+
     final actionControls = Wrap(
       spacing: 8,
       runSpacing: 8,
+      alignment: WrapAlignment.end,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         ?scheduleBanner,
@@ -157,6 +167,30 @@ class TruckProfitCard extends StatelessWidget {
             label: const Text('Kopiuj screen'),
           ),
         ),
+        if (onEditCorrection != null)
+          Tooltip(
+            message: correctionTooltip,
+            child: result.hasCorrection
+                ? OutlinedButton.icon(
+                    onPressed: onEditCorrection,
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: correctionColors.badgeBg,
+                      foregroundColor: correctionColors.foreground,
+                      side: BorderSide(color: correctionColors.border),
+                    ),
+                    icon: const Icon(Icons.price_change_outlined, size: 17),
+                    label: Text(
+                      result.hasAnyCalculated
+                          ? 'Korekta'
+                          : 'Korekta ${AppFormatters.formatSignedPln(result.korektaPln)}',
+                    ),
+                  )
+                : OutlinedButton.icon(
+                    onPressed: onEditCorrection,
+                    icon: const Icon(Icons.price_change_outlined, size: 17),
+                    label: const Text('Korekta'),
+                  ),
+          ),
         if (onOpenPz != null)
           OutlinedButton.icon(
             onPressed: onOpenPz,
@@ -213,9 +247,15 @@ class TruckProfitCard extends StatelessWidget {
                   return Row(
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Expanded(child: identityBlock),
+                      Expanded(flex: 4, child: identityBlock),
                       const SizedBox(width: 16),
-                      actionControls,
+                      Flexible(
+                        flex: 6,
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: actionControls,
+                        ),
+                      ),
                     ],
                   );
                 }
@@ -233,7 +273,10 @@ class TruckProfitCard extends StatelessWidget {
 
           // Whole-truck profit summary banner when >=1 product is calculated
           if (result.hasAnyCalculated)
-            _TruckProfitSummaryStrip(result: result),
+            _TruckProfitSummaryStrip(
+              result: result,
+              onEditCorrection: onEditCorrection,
+            ),
 
           // Goods rows
           if (truck.goods.isEmpty)
@@ -281,9 +324,13 @@ class TruckProfitCard extends StatelessWidget {
 }
 
 class _TruckProfitSummaryStrip extends StatelessWidget {
-  const _TruckProfitSummaryStrip({required this.result});
+  const _TruckProfitSummaryStrip({
+    required this.result,
+    this.onEditCorrection,
+  });
 
   final TruckProfitResult result;
+  final VoidCallback? onEditCorrection;
 
   @override
   Widget build(BuildContext context) {
@@ -377,10 +424,32 @@ class _TruckProfitSummaryStrip extends StatelessWidget {
             ],
           );
 
+          final marginAndCorrection = Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (result.marginPercent != null)
+                _SummaryStatChip(
+                  label: 'Marża',
+                  value: AppFormatters.formatSignedPercent(result.marginPercent!),
+                  foreground: colors.onContainer,
+                  background: colors.chipBg,
+                ),
+              if (result.hasCorrection) ...[
+                if (result.marginPercent != null) const SizedBox(height: 6),
+                _SummaryCorrectionBadge(
+                  amountPln: result.korektaPln,
+                  note: result.korektaNotatka,
+                  onTap: onEditCorrection,
+                ),
+              ],
+            ],
+          );
+
           final metrics = Wrap(
             spacing: 12,
             runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.start,
             children: [
               _SummaryStatChip(
                 label: 'Przychód',
@@ -394,13 +463,8 @@ class _TruckProfitSummaryStrip extends StatelessWidget {
                 foreground: colors.onContainer,
                 background: colors.chipBg,
               ),
-              if (result.marginPercent != null)
-                _SummaryStatChip(
-                  label: 'Marża',
-                  value: AppFormatters.formatSignedPercent(result.marginPercent!),
-                  foreground: colors.onContainer,
-                  background: colors.chipBg,
-                ),
+              if (result.marginPercent != null || result.hasCorrection)
+                marginAndCorrection,
             ],
           );
 
@@ -1024,99 +1088,212 @@ class TruckProfitScreenshotCard extends StatelessWidget {
                 const SizedBox(height: 12),
 
                 // Hero Truck Profit Card inside header
-                Container(
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-                  decoration: BoxDecoration(
-                    color: profitColors.container,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: profitColors.border, width: 1.5),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
+                Builder(
+                  builder: (context) {
+                    final correctionColors = _correctionSemanticColors(scheme);
+                    return Container(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                      decoration: BoxDecoration(
+                        color: profitColors.container,
+                        borderRadius: BorderRadius.circular(16),
+                        border:
+                            Border.all(color: profitColors.border, width: 1.5),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Icon(
-                            result.isProfitable
-                                ? Icons.trending_up_rounded
-                                : Icons.trending_down_rounded,
-                            size: 20,
-                            color: profitColors.onContainer,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            result.isProfitable
-                                ? 'ZYSK NA AUCIE'
-                                : 'STRATA NA AUCIE',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.5,
-                              color: profitColors.onContainer
-                                  .withValues(alpha: 0.85),
-                            ),
-                          ),
-                          const Spacer(),
-                          if (result.marginPercent != null)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: profitColors.badgeBg,
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                'Marża ${AppFormatters.formatSignedPercent(result.marginPercent!)}',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w800,
-                                  color: profitColors.onContainer,
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                flex: 5,
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Icon(
+                                          result.isProfitable
+                                              ? Icons.trending_up_rounded
+                                              : Icons.trending_down_rounded,
+                                          size: 20,
+                                          color: profitColors.onContainer,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Flexible(
+                                          child: FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            alignment: Alignment.centerLeft,
+                                            child: Text(
+                                              result.isProfitable
+                                                  ? 'ZYSK NA AUCIE'
+                                                  : 'STRATA NA AUCIE',
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w800,
+                                                letterSpacing: 0.5,
+                                                color: profitColors.onContainer
+                                                    .withValues(alpha: 0.85),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      alignment: Alignment.centerLeft,
+                                      child: Text(
+                                        AppFormatters.formatSignedPln(
+                                          result.totalProfitPln,
+                                        ),
+                                        style: TextStyle(
+                                          fontSize: 34,
+                                          fontWeight: FontWeight.w900,
+                                          height: 1.05,
+                                          color: profitColors.onContainer,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
+                              if (result.marginPercent != null ||
+                                  result.hasCorrection) ...[
+                                const SizedBox(width: 10),
+                                Flexible(
+                                  flex: 4,
+                                  child: Align(
+                                    alignment: Alignment.topRight,
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.end,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (result.marginPercent != null)
+                                          FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            alignment: Alignment.centerRight,
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 9,
+                                                vertical: 3,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: profitColors.badgeBg,
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
+                                              ),
+                                              child: Text(
+                                                'Marża ${AppFormatters.formatSignedPercent(result.marginPercent!)}',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w800,
+                                                  color:
+                                                      profitColors.onContainer,
+                                                  fontFeatures: const [
+                                                    FontFeature
+                                                        .tabularFigures(),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        if (result.hasCorrection) ...[
+                                          if (result.marginPercent != null)
+                                            const SizedBox(height: 5),
+                                          FittedBox(
+                                            fit: BoxFit.scaleDown,
+                                            alignment: Alignment.centerRight,
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 9,
+                                                vertical: 3,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: correctionColors.badgeBg,
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
+                                                border: Border.all(
+                                                  color:
+                                                      correctionColors.border,
+                                                ),
+                                              ),
+                                              child: Text(
+                                                'Korekta ${AppFormatters.formatSignedPln(result.korektaPln)}',
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: correctionColors
+                                                      .foreground,
+                                                  fontFeatures: const [
+                                                    FontFeature
+                                                        .tabularFigures(),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _ScreenshotMiniMetric(
+                                  label: 'Przychód',
+                                  value: AppFormatters.formatPln(
+                                    result.totalRevenuePln,
+                                  ),
+                                  fg: profitColors.onContainer,
+                                  bg: profitColors.chipBg,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: _ScreenshotMiniMetric(
+                                  label: 'Koszt zakupu',
+                                  value: AppFormatters.formatPln(
+                                    result.totalCostPln,
+                                  ),
+                                  fg: profitColors.onContainer,
+                                  bg: profitColors.chipBg,
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (result.hasCorrection &&
+                              result.korektaNotatka.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              'Korekta: ${result.korektaNotatka}',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: profitColors.onContainer
+                                    .withValues(alpha: 0.85),
+                              ),
                             ),
+                          ],
                         ],
                       ),
-                      const SizedBox(height: 6),
-                      FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          AppFormatters.formatSignedPln(result.totalProfitPln),
-                          style: TextStyle(
-                            fontSize: 34,
-                            fontWeight: FontWeight.w900,
-                            height: 1.05,
-                            color: profitColors.onContainer,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _ScreenshotMiniMetric(
-                              label: 'Przychód',
-                              value: AppFormatters.formatPln(result.totalRevenuePln),
-                              fg: profitColors.onContainer,
-                              bg: profitColors.chipBg,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: _ScreenshotMiniMetric(
-                              label: 'Koszt zakupu',
-                              value: AppFormatters.formatPln(result.totalCostPln),
-                              fg: profitColors.onContainer,
-                              bg: profitColors.chipBg,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+                    );
+                  },
                 ),
               ],
             ),
@@ -1687,6 +1864,111 @@ class _SummaryStatChip extends StatelessWidget {
       ),
     );
   }
+}
+
+class _SummaryCorrectionBadge extends StatelessWidget {
+  const _SummaryCorrectionBadge({
+    required this.amountPln,
+    required this.note,
+    this.onTap,
+  });
+
+  final double amountPln;
+  final String note;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final colors = _correctionSemanticColors(scheme);
+    final tooltipMessage = note.isNotEmpty
+        ? 'Korekta: $note (kliknij, aby edytować)'
+        : 'Kliknij, aby edytować korektę';
+
+    final content = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: colors.badgeBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Korekta ${AppFormatters.formatSignedPln(amountPln)}',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                  color: colors.foreground,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              if (onTap != null) ...[
+                const SizedBox(width: 5),
+                Icon(
+                  Icons.edit_outlined,
+                  size: 13,
+                  color: colors.foreground.withValues(alpha: 0.8),
+                ),
+              ],
+            ],
+          ),
+          if (note.isNotEmpty)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 220),
+              child: Text(
+                note,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: colors.foreground.withValues(alpha: 0.82),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    if (onTap == null) {
+      return note.isNotEmpty
+          ? Tooltip(message: note, child: content)
+          : content;
+    }
+
+    return Tooltip(
+      message: tooltipMessage,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: content,
+        ),
+      ),
+    );
+  }
+}
+
+({
+  Color badgeBg,
+  Color foreground,
+  Color border,
+}) _correctionSemanticColors(ColorScheme scheme) {
+  final isDark = scheme.brightness == Brightness.dark;
+  return (
+    badgeBg: isDark ? const Color(0xFF194E2B) : const Color(0xFFC5EED2),
+    foreground: isDark ? const Color(0xFFB5F0C1) : const Color(0xFF0A431B),
+    border: isDark
+        ? const Color(0xFF53C876).withValues(alpha: 0.48)
+        : const Color(0xFF1B8A3C).withValues(alpha: 0.42),
+  );
 }
 
 ({
