@@ -108,6 +108,10 @@ class _SettingsExportDialogState extends State<SettingsExportDialog> {
                 label: 'Microsoft Excel / OneDrive',
               ),
               _IncludedRow(
+                included: widget.bundle.hasSledzik,
+                label: 'Śledzik (IMAP i reguły ETA)',
+              ),
+              _IncludedRow(
                 included: widget.bundle.hasAppearance,
                 label: 'Motyw i kolor aplikacji',
               ),
@@ -386,6 +390,10 @@ class _SettingsImportDialogState extends State<SettingsImportDialog> {
                     _IncludedRow(
                       included: bundle.hasMicrosoftExcel,
                       label: 'Microsoft Excel / OneDrive',
+                    ),
+                    _IncludedRow(
+                      included: bundle.hasSledzik,
+                      label: 'Śledzik (IMAP i reguły ETA)',
                     ),
                     _IncludedRow(
                       included: bundle.hasAppearance,

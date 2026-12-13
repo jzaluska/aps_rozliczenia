@@ -591,7 +591,7 @@ void main() {
       );
     });
 
-    testWidgets('ProfitSummaryPage toggles Tylko nierozliczone view cleanly', (tester) async {
+    testWidgets('ProfitSummaryPage shows settled trucks without Tylko nierozliczone filter', (tester) async {
       await tester.binding.setSurfaceSize(const Size(1400, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -635,16 +635,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Default view shows settled truck only
+      // Default view shows settled truck only and has no Tylko nierozliczone filter button
       expect(find.text('A-50'), findsOneWidget);
       expect(find.text('A-51'), findsNothing);
-
-      // Toggle "Tylko nierozliczone (1)" -> shows A-51 with missing goods
-      await tester.tap(find.text('Tylko nierozliczone (1)'));
-      await tester.pumpAndSettle();
-      expect(find.text('A-51'), findsOneWidget);
-      expect(find.text('A-50'), findsNothing);
-      expect(find.text('Otwórz w Zysku'), findsOneWidget);
+      expect(find.textContaining('Tylko nierozliczone'), findsNothing);
     });
 
     testWidgets('MyHomePage grouped rail, sync indicator, lazy IndexedStack & Ctrl+F shortcut work', (tester) async {

@@ -900,4 +900,26 @@ class DatabaseService {
       );
     }
   }
+
+  /// Batch-updates existing `trucks.data_rozladunku` ("Planowane rozładowanie")
+  /// inside a single transaction without altering database schema or tables.
+  Future<void> updateTrucksPlannedUnloadingDates(
+    Map<String, DateTime> datesByTruckId,
+  ) async {
+    if (datesByTruckId.isEmpty) return;
+    await _withConnection((conn) async {
+      await conn.transaction((tx) async {
+        for (final entry in datesByTruckId.entries) {
+          final id = entry.key.trim();
+          if (id.isEmpty) continue;
+          final sqlDate = AppFormatters.toSqlDate(entry.value);
+          if (sqlDate == null) continue;
+          await tx.query(
+            'UPDATE trucks SET data_rozladunku = ? WHERE id = ?',
+            [sqlDate, id],
+          );
+        }
+      });
+    });
+  }
 }

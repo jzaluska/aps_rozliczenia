@@ -12,9 +12,11 @@ import 'pages/profit_page.dart';
 import 'pages/profit_summary_page.dart';
 import 'pages/pz_page.dart';
 import 'pages/settings_page.dart';
+import 'pages/sledzik_page.dart';
 import 'pages/sync_page.dart';
 import 'pages/trucks.dart';
 import 'services/database_config_store.dart';
+import 'services/sledzik_store.dart';
 import 'services/supplier_settlement_store.dart';
 import 'state/app_navigation.dart';
 import 'state/app_settings.dart';
@@ -29,6 +31,7 @@ Future<void> main() async {
   await AppSettingsController.instance.load();
   await DatabaseConfigStore.instance.load();
   await SupplierSettlementStore.instance.load();
+  await SledzikStore.instance.load();
   // Warm up MySQL shipments asynchronously and poll silently for external changes.
   unawaited(TruckRepository.instance.loadTrucks());
   TruckRepository.instance.startBackgroundSync();
@@ -202,16 +205,18 @@ class _MyHomePageState extends State<MyHomePage>
         LogicalKeyboardKey.digit2 || LogicalKeyboardKey.numpad2 =>
           AppTabIndex.trucks,
         LogicalKeyboardKey.digit3 || LogicalKeyboardKey.numpad3 =>
-          AppTabIndex.prices,
+          AppTabIndex.sledzik,
         LogicalKeyboardKey.digit4 || LogicalKeyboardKey.numpad4 =>
-          AppTabIndex.activePrices,
+          AppTabIndex.prices,
         LogicalKeyboardKey.digit5 || LogicalKeyboardKey.numpad5 =>
-          AppTabIndex.pz,
+          AppTabIndex.activePrices,
         LogicalKeyboardKey.digit6 || LogicalKeyboardKey.numpad6 =>
-          AppTabIndex.profit,
+          AppTabIndex.pz,
         LogicalKeyboardKey.digit7 || LogicalKeyboardKey.numpad7 =>
-          AppTabIndex.profitSummary,
+          AppTabIndex.profit,
         LogicalKeyboardKey.digit8 || LogicalKeyboardKey.numpad8 =>
+          AppTabIndex.profitSummary,
+        LogicalKeyboardKey.digit9 || LogicalKeyboardKey.numpad9 =>
           AppTabIndex.sync,
         _ => null,
       };
@@ -249,6 +254,7 @@ class _MyHomePageState extends State<MyHomePage>
       AppTabIndex.trucks => TrucksPage(
           settingsController: widget.settingsController,
         ),
+      AppTabIndex.sledzik => const SledzikPage(),
       AppTabIndex.prices => TruckPricesPage(
           settingsController: widget.settingsController,
         ),
@@ -369,6 +375,13 @@ const List<_RailSection> _railSections = [
         label: 'Auta',
         tooltip: 'Baza aut (Ctrl+2)',
       ),
+      _RailDestination(
+        tabIndex: AppTabIndex.sledzik,
+        icon: Icons.travel_explore_outlined,
+        selectedIcon: Icons.travel_explore,
+        label: 'Śledzik',
+        tooltip: 'Śledzik aut tureckich (Ctrl+3)',
+      ),
     ],
   ),
   _RailSection(
@@ -379,14 +392,14 @@ const List<_RailSection> _railSections = [
         icon: Icons.monetization_on_outlined,
         selectedIcon: Icons.monetization_on,
         label: 'Zakup',
-        tooltip: 'Zakup i kalkulacja cen (Ctrl+3)',
+        tooltip: 'Zakup i kalkulacja cen (Ctrl+4)',
       ),
       _RailDestination(
         tabIndex: AppTabIndex.activePrices,
         icon: Icons.sell_outlined,
         selectedIcon: Icons.sell,
         label: 'Cennik',
-        tooltip: 'Cennik bieżący (Ctrl+4)',
+        tooltip: 'Cennik bieżący (Ctrl+5)',
       ),
     ],
   ),
@@ -398,21 +411,21 @@ const List<_RailSection> _railSections = [
         icon: Icons.receipt_long_outlined,
         selectedIcon: Icons.receipt_long,
         label: 'PZ',
-        tooltip: 'Rozliczanie PZ — Symfonia (Ctrl+5)',
+        tooltip: 'Rozliczanie PZ — Symfonia (Ctrl+6)',
       ),
       _RailDestination(
         tabIndex: AppTabIndex.profit,
         icon: Icons.trending_up_outlined,
         selectedIcon: Icons.trending_up,
         label: 'Zysk',
-        tooltip: 'Kalkulator zysku (Ctrl+6)',
+        tooltip: 'Kalkulator zysku (Ctrl+7)',
       ),
       _RailDestination(
         tabIndex: AppTabIndex.profitSummary,
         icon: Icons.analytics_outlined,
         selectedIcon: Icons.analytics,
         label: 'Zestaw.',
-        tooltip: 'Zestawienie zysków (Ctrl+7)',
+        tooltip: 'Zestawienie zysków (Ctrl+8)',
       ),
     ],
   ),

@@ -459,6 +459,50 @@ class TruckRepository extends ChangeNotifier {
     }
   }
 
+  /// Optimistically updates `data_rozladunku` ("Planowane rozładowanie") for
+  /// multiple trucks in memory and persists them in one DB transaction.
+  Future<void> updateTrucksPlannedUnloadingDates(
+    Map<String, DateTime> datesByTruckId,
+  ) async {
+    final normalized = <String, DateTime>{};
+    for (final entry in datesByTruckId.entries) {
+      final id = entry.key.trim();
+      if (id.isEmpty) continue;
+      final d = entry.value;
+      normalized[id] = DateTime(d.year, d.month, d.day);
+    }
+    if (normalized.isEmpty) return;
+
+    final previous = _trucks;
+    var found = false;
+    final optimistic = <Truck>[];
+    for (final truck in _trucks) {
+      final updatedDate = normalized[truck.id];
+      if (updatedDate != null) {
+        found = true;
+        optimistic.add(truck.copyWith(dataRozladunku: updatedDate));
+      } else {
+        optimistic.add(truck);
+      }
+    }
+
+    if (found) {
+      _trucks = optimistic;
+      notifyListeners();
+    }
+
+    try {
+      await _db.updateTrucksPlannedUnloadingDates(normalized);
+      _lastSyncedAt = DateTime.now();
+    } catch (_) {
+      if (found) {
+        _trucks = previous;
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
   Future<void> deleteTruck(String truckId) async {
     await _db.deleteTruck(truckId);
     _trucks = _trucks.where((t) => t.id != truckId).toList();

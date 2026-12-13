@@ -25,6 +25,8 @@ Wszystkie ustawienia użytkownika przechowywane są w profilu bieżącego użytk
 ├── database_config.json   # MySQL (hasło szyfrowane Windows DPAPI)
 ├── symfonia_config.json   # Symfonia ODBC (hasło szyfrowane Windows DPAPI)
 ├── sync_config.json       # Google Sheets / Excel (tokeny szyfrowane Windows DPAPI)
+├── sledzik_config.json    # Śledzik IMAP i reguły ETA (hasło szyfrowane Windows DPAPI)
+├── sledzik_cache.json     # Lokalna pamięć podręczna ostatniego sprawdzenia Śledzika
 ├── app_settings.json      # Motyw jasny/ciemny i kolor przewodni
 ├── window_state.json      # Pozycja, rozmiar i stan maksymalizacji okna
 └── backups\               # Automatyczne kopie przed importem z arkuszy

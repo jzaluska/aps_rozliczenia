@@ -282,9 +282,9 @@ void main() {
 
       expect(find.text('Do ekranu'), findsOneWidget);
       expect(find.text('Do treści'), findsOneWidget);
-      expect(find.text('Szeroka'), findsOneWidget);
+      expect(find.text('Szeroki'), findsOneWidget);
 
-      await tester.tap(find.text('Szeroka'));
+      await tester.tap(find.text('Szeroki'));
       await tester.pumpAndSettle();
       expect(settings.tablePresetFor('trucks'), TableLayoutPreset.wide);
 

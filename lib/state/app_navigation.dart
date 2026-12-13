@@ -4,14 +4,15 @@ import 'package:flutter/foundation.dart';
 abstract final class AppTabIndex {
   static const int panel = 0;
   static const int trucks = 1;
-  static const int prices = 2;
-  static const int activePrices = 3;
-  static const int pz = 4;
-  static const int profit = 5;
-  static const int profitSummary = 6;
-  static const int sync = 7;
-  static const int settings = 8;
-  static const int totalCount = 9;
+  static const int sledzik = 2;
+  static const int prices = 3;
+  static const int activePrices = 4;
+  static const int pz = 5;
+  static const int profit = 6;
+  static const int profitSummary = 7;
+  static const int sync = 8;
+  static const int settings = 9;
+  static const int totalCount = 10;
 }
 
 /// Callback pair registered by mounted tab pages for global desktop shortcuts

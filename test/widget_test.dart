@@ -436,6 +436,7 @@ void main() {
 
     expect(find.text('Panel'), findsOneWidget);
     expect(find.text('Auta'), findsOneWidget);
+    expect(find.text('Śledzik'), findsOneWidget);
     expect(find.text('Zakup'), findsOneWidget);
     expect(find.text('Cennik'), findsOneWidget);
     expect(find.text('PZ'), findsOneWidget);

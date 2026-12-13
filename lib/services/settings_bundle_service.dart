@@ -6,9 +6,11 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/sledzik.dart';
 import '../state/app_settings.dart';
 import 'database_config_store.dart';
 import 'desktop_file_dialog_service.dart';
+import 'sledzik_store.dart';
 import 'symfonia_pz_service.dart';
 import 'sync_config_store.dart';
 import 'windows_odbc_helper.dart';
@@ -37,6 +39,7 @@ class SettingsBundle {
     this.database,
     this.symfonia,
     this.sync,
+    this.sledzik,
     this.themeMode,
     this.seedColorValue,
   });
@@ -45,6 +48,7 @@ class SettingsBundle {
   final DatabaseConfig? database;
   final SymfoniaOdbcConfig? symfonia;
   final SyncConfig? sync;
+  final SledzikConfig? sledzik;
   final ThemeMode? themeMode;
   final int? seedColorValue;
 
@@ -52,6 +56,7 @@ class SettingsBundle {
   bool get hasSymfonia => symfonia != null && symfonia!.isValid;
   bool get hasGoogleSheets => sync != null && sync!.isGoogleConfigured;
   bool get hasMicrosoftExcel => sync != null && sync!.isMicrosoftConfigured;
+  bool get hasSledzik => sledzik != null && sledzik!.imap.isConfigured;
   bool get hasAppearance => themeMode != null || seedColorValue != null;
 
   bool get isEmpty =>
@@ -59,6 +64,7 @@ class SettingsBundle {
       !hasSymfonia &&
       !hasGoogleSheets &&
       !hasMicrosoftExcel &&
+      !hasSledzik &&
       !hasAppearance;
 
   Map<String, dynamic> toPayloadJson() {
@@ -105,6 +111,7 @@ class SettingsBundle {
                   sync!.microsoftExcel.tokenExpiresAt?.toIso8601String(),
             },
         },
+      if (hasSledzik) 'sledzik': sledzik!.toBundleJson(),
       if (themeMode != null || seedColorValue != null)
         'appearance': {
           if (themeMode != null)
@@ -191,6 +198,15 @@ class SettingsBundle {
       }
     }
 
+    SledzikConfig? sledzik;
+    final rawSledzik = json['sledzik'];
+    if (rawSledzik is Map<String, dynamic>) {
+      final candidate = SledzikConfig.fromBundleJson(rawSledzik);
+      if (candidate.imap.isConfigured) {
+        sledzik = candidate;
+      }
+    }
+
     ThemeMode? themeMode;
     int? seedColorValue;
     final rawApp = json['appearance'];
@@ -212,6 +228,7 @@ class SettingsBundle {
       database: db,
       symfonia: sym,
       sync: sync,
+      sledzik: sledzik,
       themeMode: themeMode,
       seedColorValue: seedColorValue,
     );
@@ -226,6 +243,7 @@ class SettingsImportSummary {
     required this.importedSymfoniaDirect,
     required this.importedGoogleSheets,
     required this.importedMicrosoftExcel,
+    this.importedSledzik = false,
     required this.importedAppearance,
   });
 
@@ -234,6 +252,7 @@ class SettingsImportSummary {
   final bool importedSymfoniaDirect;
   final bool importedGoogleSheets;
   final bool importedMicrosoftExcel;
+  final bool importedSledzik;
   final bool importedAppearance;
 }
 
@@ -433,17 +452,21 @@ class SettingsBundleService {
     required SymfoniaPzService symfoniaService,
     required SyncConfigStore syncStore,
     required AppSettingsController settingsController,
+    SledzikStore? sledzikStore,
     OdbcDsnDetails? Function(String dsn)? dsnReader,
   }) async {
     final results = await Future.wait<Object>([
       databaseStore.load(),
       symfoniaService.loadConfig(),
       syncStore.loadConfig(),
+      if (sledzikStore != null) sledzikStore.load(),
     ]);
 
     final db = results[0] as DatabaseConfig;
     var sym = results[1] as SymfoniaOdbcConfig;
     final rawSync = results[2] as SyncConfig;
+    final sledzik =
+        sledzikStore != null ? results[3] as SledzikConfig : null;
 
     // Never export machine-specific local Excel file paths.
     final sanitizedMs =
@@ -464,6 +487,7 @@ class SettingsBundleService {
       database: db.isConfigured ? db : null,
       symfonia: sym.isValid ? sym : null,
       sync: sync.hasAnySourceConfigured ? sync : null,
+      sledzik: sledzik != null && sledzik.imap.isConfigured ? sledzik : null,
       themeMode: settingsController.themeMode,
       seedColorValue: settingsController.seedColor.toARGB32(),
     );
@@ -537,6 +561,7 @@ class SettingsBundleService {
         database: restored.database,
         symfonia: restored.symfonia,
         sync: restored.sync,
+        sledzik: restored.sledzik,
         themeMode: restored.themeMode,
         seedColorValue: restored.seedColorValue,
       );
@@ -640,6 +665,7 @@ class SettingsBundleService {
     required SymfoniaPzService symfoniaService,
     required SyncConfigStore syncStore,
     required AppSettingsController settingsController,
+    SledzikStore? sledzikStore,
   }) async {
     var importedDb = false;
     if (bundle.database != null && bundle.database!.isConfigured) {
@@ -681,6 +707,14 @@ class SettingsBundleService {
       importedExcel = incomingCloudExcel;
     }
 
+    var importedSledzik = false;
+    if (sledzikStore != null &&
+        bundle.sledzik != null &&
+        bundle.sledzik!.imap.isConfigured) {
+      await sledzikStore.saveConfig(bundle.sledzik!);
+      importedSledzik = true;
+    }
+
     var importedAppearance = false;
     if (bundle.themeMode != null) {
       await settingsController.setThemeMode(bundle.themeMode!);
@@ -702,6 +736,7 @@ class SettingsBundleService {
       importedSymfoniaDirect: importedSymDirect,
       importedGoogleSheets: importedGoogle,
       importedMicrosoftExcel: importedExcel,
+      importedSledzik: importedSledzik,
       importedAppearance: importedAppearance,
     );
   }

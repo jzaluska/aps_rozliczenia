@@ -9,7 +9,7 @@ import '../services/app_data_paths.dart';
 enum TableLayoutPreset {
   fitScreen('fitScreen', 'Do ekranu'),
   fitContent('fitContent', 'Do treści'),
-  wide('wide', 'Szeroka');
+  wide('wide', 'Szeroki');
 
   const TableLayoutPreset(this.storageKey, this.label);
 

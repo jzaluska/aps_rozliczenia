@@ -5,11 +5,15 @@ import 'package:material_ui/material_ui.dart';
 import '../dialogs/google_sheets_setup_wizard_dialog.dart';
 import '../dialogs/microsoft_excel_setup_wizard_dialog.dart';
 import '../dialogs/settings_transfer_dialogs.dart';
+import '../dialogs/sledzik_settings_dialog.dart';
+import '../models/sledzik.dart';
 import '../services/database_config_store.dart';
 import '../services/database_service.dart';
 import '../services/google_sheets_sync_service.dart';
+import '../services/imap_client.dart';
 import '../services/microsoft_excel_sync_service.dart';
 import '../services/settings_bundle_service.dart';
+import '../services/sledzik_store.dart';
 import '../services/symfonia_pz_service.dart';
 import '../services/sync_config_store.dart';
 import '../services/windows_odbc_helper.dart';
@@ -31,6 +35,8 @@ class SettingsPage extends StatefulWidget {
     this.microsoftService,
     this.databaseConfigStore,
     this.symfoniaService,
+    this.sledzikStore,
+    this.sledzikImapClient,
     this.dbConnectionTester,
     this.symfoniaConnectionTester,
     this.onDatabaseSaved,
@@ -45,6 +51,8 @@ class SettingsPage extends StatefulWidget {
   final MicrosoftExcelSyncService? microsoftService;
   final DatabaseConfigStore? databaseConfigStore;
   final SymfoniaPzService? symfoniaService;
+  final SledzikStore? sledzikStore;
+  final SledzikImapClient? sledzikImapClient;
   final Future<void> Function(DatabaseConfig config)? dbConnectionTester;
   final Future<void> Function(SymfoniaOdbcConfig config)?
       symfoniaConnectionTester;
@@ -69,6 +77,10 @@ class _SettingsPageState extends State<SettingsPage> {
       widget.databaseConfigStore ?? DatabaseConfigStore.instance;
   SymfoniaPzService get _symfonia =>
       widget.symfoniaService ?? SymfoniaPzService.instance;
+  SledzikStore get _sledzikStore =>
+      widget.sledzikStore ?? SledzikStore.instance;
+  SledzikImapClient get _sledzikImapClient =>
+      widget.sledzikImapClient ?? const DartImapClient();
 
   // Google Sheets form state
   final TextEditingController _urlController = TextEditingController();
@@ -120,6 +132,12 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _symfoniaTestPassed = false;
   String? _symfoniaError;
 
+  SledzikConfig _sledzikConfig = SledzikConfig.defaults();
+  bool _sledzikLoaded = false;
+  bool _isTestingSledzik = false;
+  bool _sledzikTestPassed = false;
+  String? _sledzikError;
+
   bool _isEditingConnection = false;
   bool _obscureToken = true;
   bool _isTestingConnection = false;
@@ -139,6 +157,7 @@ class _SettingsPageState extends State<SettingsPage> {
     super.initState();
     _store.addListener(_onExternalSyncConfigChanged);
     _dbStore.addListener(_onExternalDbConfigChanged);
+    _sledzikStore.addListener(_onExternalSledzikChanged);
     if (widget.symfoniaService == null) {
       PzListRepository.instance.addListener(_onExternalSymfoniaChanged);
     }
@@ -149,6 +168,7 @@ class _SettingsPageState extends State<SettingsPage> {
   void dispose() {
     _store.removeListener(_onExternalSyncConfigChanged);
     _dbStore.removeListener(_onExternalDbConfigChanged);
+    _sledzikStore.removeListener(_onExternalSledzikChanged);
     if (widget.symfoniaService == null) {
       PzListRepository.instance.removeListener(_onExternalSymfoniaChanged);
     }
@@ -205,11 +225,13 @@ class _SettingsPageState extends State<SettingsPage> {
       _store.loadConfig(),
       _dbStore.load(),
       _symfonia.loadConfig(),
+      _sledzikStore.load(),
     ]);
     if (!mounted) return;
     final loaded = results[0] as SyncConfig;
     final dbLoaded = results[1] as DatabaseConfig;
     final symLoaded = results[2] as SymfoniaOdbcConfig;
+    final sledzikLoaded = results[3] as SledzikConfig;
     setState(() {
       _config = loaded;
       _urlController.text = loaded.webAppUrl;
@@ -225,6 +247,9 @@ class _SettingsPageState extends State<SettingsPage> {
       _symfoniaConfig = symLoaded;
       _syncSymfoniaControllersFromConfig(symLoaded);
       _symfoniaLoaded = true;
+
+      _sledzikConfig = sledzikLoaded;
+      _sledzikLoaded = true;
     });
   }
 
@@ -243,6 +268,89 @@ class _SettingsPageState extends State<SettingsPage> {
         _syncMicrosoftControllersFromConfig(loaded.microsoftExcel);
       }
     });
+  }
+
+  void _onExternalSledzikChanged() {
+    if (!mounted) return;
+    final updated = _sledzikStore.config;
+    if (updated == _sledzikConfig) return;
+    setState(() {
+      _sledzikConfig = updated;
+      _sledzikLoaded = true;
+      _sledzikTestPassed = false;
+      _sledzikError = null;
+    });
+  }
+
+  Future<void> _testSavedSledzik() async {
+    if (_isTestingSledzik || !_sledzikConfig.imap.isConfigured) return;
+    setState(() {
+      _isTestingSledzik = true;
+      _sledzikError = null;
+    });
+
+    try {
+      await _sledzikImapClient.testConnection(_sledzikConfig.imap);
+      if (!mounted) return;
+      setState(() => _sledzikTestPassed = true);
+      _showSnack('Połączenie z pocztą IMAP działa poprawnie.');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _sledzikTestPassed = false;
+        _sledzikError = AppFormatters.cleanErrorMessage(e);
+      });
+    } finally {
+      if (mounted) setState(() => _isTestingSledzik = false);
+    }
+  }
+
+  Future<void> _openSledzikSettings() async {
+    final saved = await showAppDialog<bool>(
+      context: context,
+      builder: (context) => SledzikSettingsDialog(
+        storeOverride: _sledzikStore,
+        imapClientOverride: _sledzikImapClient,
+      ),
+    );
+    if (!mounted) return;
+    setState(() {
+      _sledzikConfig = _sledzikStore.config;
+      _sledzikLoaded = true;
+      if (saved == true) {
+        _sledzikTestPassed = false;
+        _sledzikError = null;
+      }
+    });
+    if (saved == true) {
+      _showSnack('Zapisano ustawienia Śledzika.');
+    }
+  }
+
+  Future<void> _clearSledzikCredentials() async {
+    final confirmed = await _confirmClearCredentials(
+      title: 'Usunąć dane połączenia IMAP Śledzika?',
+      message:
+          'Zapisane dane logowania do konta IMAP zostaną usunięte z tego komputera. Reguły nadawców i lokalizacji pozostaną zachowane.',
+      confirmLabel: 'Usuń',
+    );
+    if (!confirmed) return;
+    try {
+      await _sledzikStore.clearImapCredentials();
+      if (!mounted) return;
+      setState(() {
+        _sledzikConfig = _sledzikStore.config;
+        _sledzikLoaded = true;
+        _sledzikTestPassed = false;
+        _sledzikError = null;
+      });
+      _showSnack('Usunięto dane połączenia IMAP Śledzika.');
+    } catch (e) {
+      if (!mounted) return;
+      _showSnack(
+        'Nie udało się usunąć danych IMAP: ${AppFormatters.cleanErrorMessage(e)}',
+      );
+    }
   }
 
   void _onExternalDbConfigChanged() {
@@ -910,6 +1018,7 @@ class _SettingsPageState extends State<SettingsPage> {
         symfoniaService: _symfonia,
         syncStore: _store,
         settingsController: _settings,
+        sledzikStore: _sledzikStore,
       );
 
       if (!mounted) return;
@@ -981,6 +1090,7 @@ class _SettingsPageState extends State<SettingsPage> {
         symfoniaService: _symfonia,
         syncStore: _store,
         settingsController: _settings,
+        sledzikStore: _sledzikStore,
       );
 
       if (summary.importedDatabase) {
@@ -1105,6 +1215,10 @@ class _SettingsPageState extends State<SettingsPage> {
 
                             // Section 5: Symfonia ODBC (read-only PZ documents)
                             _buildSymfoniaSection(scheme, textTheme),
+                            const SizedBox(height: 18),
+
+                            // Section 6: Śledzik IMAP (Turkish trucks location tracker)
+                            _buildSledzikSection(scheme, textTheme),
                           ],
                         ),
                       ),
@@ -3005,6 +3119,191 @@ class _SettingsPageState extends State<SettingsPage> {
                           ],
                         ),
                   ),
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _buildSledzikSection(ColorScheme scheme, TextTheme textTheme) {
+    final sem = AppSemanticColors.of(context);
+    final configured = _sledzikConfig.imap.isConfigured;
+
+    final statusGreenBg = sem.profitContainer;
+    final statusGreenFg = sem.onProfitContainer;
+    final statusWarnBg = sem.warningContainer;
+    final statusWarnFg = sem.onWarningContainer;
+
+    final badgeBg = configured ? statusGreenBg : statusWarnBg;
+    final badgeFg = configured ? statusGreenFg : statusWarnFg;
+    final badgeText = !configured
+        ? 'Niepołączono'
+        : (_sledzikTestPassed ? 'Połączono' : 'Skonfigurowano');
+
+    return Card(
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(22),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: !_sledzikLoaded
+            ? const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.travel_explore_rounded,
+                        color: scheme.primary,
+                        size: 22,
+                      ),
+                      Text(
+                        'Śledzik (IMAP)',
+                        style: textTheme.titleMedium,
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: badgeBg,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          badgeText,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: badgeFg,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.surface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: scheme.outlineVariant.withValues(alpha: 0.65),
+                      ),
+                    ),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final leading = Row(
+                          children: [
+                            Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: configured
+                                    ? statusGreenBg.withValues(alpha: 0.65)
+                                    : statusWarnBg.withValues(alpha: 0.75),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Icon(
+                                configured
+                                    ? Icons.check_circle_outline
+                                    : Icons.mail_outline_rounded,
+                                color:
+                                    configured ? statusGreenFg : statusWarnFg,
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    configured
+                                        ? (_sledzikTestPassed
+                                            ? 'Połączono z pocztą IMAP'
+                                            : 'Śledzik (IMAP) jest skonfigurowany')
+                                        : 'Brak połączenia z pocztą IMAP',
+                                    style: textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    configured
+                                        ? 'Kliknij „Zmień”, aby podejrzeć lub edytować ustawienia IMAP.'
+                                        : 'Skonfiguruj pocztę IMAP, aby sprawdzać lokalizacje aut.',
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: scheme.onSurfaceVariant,
+                                    ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        );
+                        final actions = _buildCollapsedConnectionActions(
+                          scheme: scheme,
+                          isConfigured: configured,
+                          busy: _isTestingSledzik,
+                          isTesting: _isTestingSledzik,
+                          onTest: _testSavedSledzik,
+                          onEdit: _openSledzikSettings,
+                          onClear: _clearSledzikCredentials,
+                          clearLabel: 'Wyczyść',
+                          clearIcon: Icons.delete_outline_rounded,
+                          connectLabel: 'Konfiguruj IMAP',
+                          connectIcon: Icons.link,
+                        );
+
+                        if (constraints.maxWidth >= 660) {
+                          return Row(
+                            children: [
+                              Expanded(child: leading),
+                              const SizedBox(width: 12),
+                              actions,
+                            ],
+                          );
+                        }
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            leading,
+                            const SizedBox(height: 12),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: actions,
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                  if (_sledzikError != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      _sledzikError!,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.error,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                 ],
               ),
       ),

@@ -4,12 +4,10 @@ import 'package:material_ui/material_ui.dart';
 import '../models/truck.dart';
 import '../state/app_navigation.dart';
 import '../state/app_settings.dart';
-import '../state/pz_list_repository.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
 import '../utils/profit_calculator.dart';
 import '../utils/profit_summary.dart';
-import '../utils/pz_calculator.dart';
 import '../widgets/expressive.dart';
 import '../widgets/produce_icon.dart';
 import '../widgets/state_views.dart';
@@ -21,8 +19,7 @@ enum _SummaryViewMode { trucks, bySupplier, byProduct, byMonth }
 /// Focuses strictly on profit figures per truck, product, supplier, and month
 /// without distracting operational fields (weight, packages, plates) or action
 /// buttons ("Rozlicz", "Szczegóły auta"). Month, supplier, and product filters
-/// can be toggled independently or combined freely, and an optional
-/// "Tylko nierozliczone" toggle highlights trucks still missing selling prices.
+/// can be toggled independently or combined freely.
 class ProfitSummaryPage extends StatefulWidget {
   const ProfitSummaryPage({
     super.key,
@@ -43,16 +40,14 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
 
   ProfitSummarySort _sort = ProfitSummarySort.truckDesc;
   _SummaryViewMode _viewMode = _SummaryViewMode.trucks;
-  bool _onlyUnsettled = false;
 
-  // Memoization cache for buildProfitSummaryReport + unsettled truck list.
+  // Memoization cache for buildProfitSummaryReport.
   List<Truck>? _memoTrucks;
   Set<ProfitMonthKey> _memoMonths = const {};
   Set<String> _memoSuppliers = const {};
   Set<String> _memoProducts = const {};
   ProfitSummarySort? _memoSort;
   ProfitSummaryReport? _memoReport;
-  List<Truck> _memoUnsettledTrucks = const [];
 
   @override
   void initState() {
@@ -80,21 +75,17 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
   bool get _hasActiveFilters =>
       _selectedMonths.isNotEmpty ||
       _selectedSuppliers.isNotEmpty ||
-      _selectedProducts.isNotEmpty ||
-      _onlyUnsettled;
+      _selectedProducts.isNotEmpty;
 
   void _clearAllFilters() {
     setState(() {
       _selectedMonths.clear();
       _selectedSuppliers.clear();
       _selectedProducts.clear();
-      _onlyUnsettled = false;
     });
   }
 
-  ({ProfitSummaryReport report, List<Truck> unsettledTrucks}) _computeMemoized(
-    List<Truck> sourceTrucks,
-  ) {
+  ProfitSummaryReport _computeMemoized(List<Truck> sourceTrucks) {
     final cacheHit = _memoReport != null &&
         identical(_memoTrucks, sourceTrucks) &&
         _memoSort == _sort &&
@@ -103,7 +94,7 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
         setEquals(_memoProducts, _selectedProducts);
 
     if (cacheHit) {
-      return (report: _memoReport!, unsettledTrucks: _memoUnsettledTrucks);
+      return _memoReport!;
     }
 
     final report = buildProfitSummaryReport(
@@ -114,48 +105,14 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
       sort: _sort,
     );
 
-    final unsettled = <Truck>[];
-    for (final truck in sourceTrucks) {
-      if (truck.anulowane || !AppFormatters.isTruckUnsettled(truck)) continue;
-
-      if (_selectedMonths.isNotEmpty) {
-        final date = resolveTruckProfitDate(truck)?.toLocal();
-        final mk =
-            date != null ? ProfitMonthKey(date.year, date.month) : null;
-        if (mk == null || !_selectedMonths.contains(mk)) continue;
-      }
-
-      if (_selectedSuppliers.isNotEmpty) {
-        final supLabel =
-            formatProfitFilterLabel(truck.dostawca, fallback: 'Brak dostawcy');
-        if (!_selectedSuppliers.contains(normalizeProfitFilterKey(supLabel))) {
-          continue;
-        }
-      }
-
-      if (_selectedProducts.isNotEmpty) {
-        final matchesAnyProduct = truck.goods.any((g) {
-          final prodLabel =
-              formatProfitFilterLabel(g.towar, fallback: 'Inny towar');
-          return _selectedProducts
-              .contains(normalizeProfitFilterKey(prodLabel));
-        });
-        if (!matchesAnyProduct) continue;
-      }
-
-      unsettled.add(truck);
-    }
-    unsettled.sort((a, b) => compareTruckIdsDesc(a.id, b.id));
-
     _memoTrucks = sourceTrucks;
     _memoMonths = Set<ProfitMonthKey>.of(_selectedMonths);
     _memoSuppliers = Set<String>.of(_selectedSuppliers);
     _memoProducts = Set<String>.of(_selectedProducts);
     _memoSort = _sort;
     _memoReport = report;
-    _memoUnsettledTrucks = unsettled;
 
-    return (report: report, unsettledTrucks: unsettled);
+    return report;
   }
 
   Future<void> _openMultiSelectDialog<T>({
@@ -201,9 +158,7 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
       listenable: repo,
       builder: (context, _) {
         final sourceTrucks = widget.trucksOverride ?? repo.trucks;
-        final computed = _computeMemoized(sourceTrucks);
-        final report = computed.report;
-        final unsettledTrucks = computed.unsettledTrucks;
+        final report = _computeMemoized(sourceTrucks);
 
         final supplierLabelByKey = {
           for (final o in report.availableSuppliers) o.key: o.label,
@@ -219,7 +174,6 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
               scheme: scheme,
               repo: repo,
               report: report,
-              unsettledCount: unsettledTrucks.length,
               supplierLabelByKey: supplierLabelByKey,
               productLabelByKey: productLabelByKey,
             ),
@@ -231,17 +185,16 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
                 switchOutCurve: Curves.easeOutCubic,
                 child: KeyedSubtree(
                   key: ValueKey(
-                    '$_onlyUnsettled:${_viewMode.name}:'
+                    '${_viewMode.name}:'
                     '${widget.trucksOverride == null && repo.isLoading && !repo.hasLoadedOnce}:'
                     '${widget.trucksOverride == null && repo.error != null && repo.trucks.isEmpty}:'
-                    '${_onlyUnsettled ? unsettledTrucks.isEmpty : report.entries.isEmpty}',
+                    '${report.entries.isEmpty}',
                   ),
                   child: _buildBody(
                     context: context,
                     scheme: scheme,
                     repo: repo,
                     report: report,
-                    unsettledTrucks: unsettledTrucks,
                   ),
                 ),
               ),
@@ -257,7 +210,6 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
     required ColorScheme scheme,
     required TruckRepository repo,
     required ProfitSummaryReport report,
-    required int unsettledCount,
     required Map<String, String> supplierLabelByKey,
     required Map<String, String> productLabelByKey,
   }) {
@@ -383,22 +335,8 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
                         ),
               ),
 
-              FilterChip(
-                avatar: Icon(
-                  Icons.pending_actions_outlined,
-                  size: 16,
-                  color: _onlyUnsettled
-                      ? scheme.onSecondaryContainer
-                      : scheme.onSurfaceVariant,
-                ),
-                label: Text('Tylko nierozliczone ($unsettledCount)'),
-                selected: _onlyUnsettled,
-                onSelected: (selected) =>
-                    setState(() => _onlyUnsettled = selected),
-              ),
-
               // Sort dropdown (only relevant for the per-truck profit view)
-              if (!_onlyUnsettled && _viewMode == _SummaryViewMode.trucks)
+              if (_viewMode == _SummaryViewMode.trucks)
                 Container(
                   height: 40,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -435,8 +373,7 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
                 ),
 
               // Analysis grouping mode selector
-              if (!_onlyUnsettled)
-                SegmentedButton<_SummaryViewMode>(
+              SegmentedButton<_SummaryViewMode>(
                   showSelectedIcon: false,
                   style: ButtonStyle(
                     visualDensity: VisualDensity.compact,
@@ -482,13 +419,6 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (_onlyUnsettled)
-                  InputChip(
-                    avatar:
-                        const Icon(Icons.pending_actions_outlined, size: 16),
-                    label: const Text('Tylko nierozliczone'),
-                    onDeleted: () => setState(() => _onlyUnsettled = false),
-                  ),
                 for (final month in _selectedMonths.toList()..sort())
                   InputChip(
                     avatar: const Icon(Icons.calendar_month_outlined, size: 16),
@@ -523,31 +453,11 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
     );
   }
 
-  void _openTruckInPz(Truck truck) {
-    final codes = parseStoredPzCodes(truck.nrPz).isNotEmpty
-        ? parseStoredPzCodes(truck.nrPz)
-        : PzListRepository.instance.findPzCodesForTruckId(truck.id);
-    if (codes.isEmpty) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(
-              'Nie znaleziono numeru PZ dla auta ${truck.id}.',
-            ),
-          ),
-        );
-      return;
-    }
-    AppNavigationController.instance.openPzForCodes(codes);
-  }
-
   Widget _buildBody({
     required BuildContext context,
     required ColorScheme scheme,
     required TruckRepository repo,
     required ProfitSummaryReport report,
-    required List<Truck> unsettledTrucks,
   }) {
     if (widget.trucksOverride == null && repo.isLoading && !repo.hasLoadedOnce) {
       return const Center(child: CircularProgressIndicator());
@@ -559,82 +469,6 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
       return DatabaseErrorView(
         message: repo.error!,
         onRetry: () => repo.refresh(),
-      );
-    }
-
-    if (_onlyUnsettled) {
-      if (unsettledTrucks.isEmpty) {
-        return EmptyStateView(
-          icon: Icons.check_circle_outline_rounded,
-          title: 'Brak nierozliczonych aut dla wybranych filtrów.',
-          subtitle:
-              'Wszystkie pasujące auta mają uzupełnione ceny sprzedaży.',
-          action: FilledButton.tonalIcon(
-            onPressed: () => setState(() => _onlyUnsettled = false),
-            icon: const Icon(Icons.analytics_outlined),
-            label: const Text('Wróć do zestawienia zysków'),
-          ),
-        );
-      }
-
-      return CustomScrollView(
-        scrollCacheExtent: const ScrollCacheExtent.pixels(800),
-        slivers: [
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(24, 18, 24, 12),
-            sliver: SliverToBoxAdapter(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 12,
-                ),
-                decoration: BoxDecoration(
-                  color: scheme.secondaryContainer.withValues(alpha: 0.55),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: 0.7),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.pending_actions_outlined,
-                      size: 20,
-                      color: scheme.onSecondaryContainer,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        '${unsettledTrucks.length} ${AppFormatters.pluralizePl(unsettledTrucks.length, one: 'auto wymaga', few: 'auta wymagają', many: 'aut wymaga')} uzupełnienia cen sprzedaży.',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: scheme.onSecondaryContainer,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 28),
-            sliver: SliverList.separated(
-              itemCount: unsettledTrucks.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 10),
-              itemBuilder: (context, index) {
-                final truck = unsettledTrucks[index];
-                return _UnsettledSummaryCard(
-                  key: ValueKey('summary_unsettled_${truck.id}'),
-                  truck: truck,
-                  onOpenProfit: () => AppNavigationController.instance
-                      .openProfitForTruck(truck.id),
-                  onOpenPz: () => _openTruckInPz(truck),
-                );
-              },
-            ),
-          ),
-        ],
       );
     }
 
@@ -1703,146 +1537,6 @@ class _GroupAggregateCard extends StatelessWidget {
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _UnsettledSummaryCard extends StatelessWidget {
-  const _UnsettledSummaryCard({
-    super.key,
-    required this.truck,
-    required this.onOpenProfit,
-    required this.onOpenPz,
-  });
-
-  final Truck truck;
-  final VoidCallback onOpenProfit;
-  final VoidCallback onOpenPz;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final date = resolveTruckProfitDate(truck);
-    final supplier =
-        formatProfitFilterLabel(truck.dostawca, fallback: 'Brak dostawcy');
-    final missingGoods =
-        truck.goods.where((g) => g.cenaSprzedazy.trim().isEmpty).toList();
-    final totalGoods = truck.goods.length;
-
-    return Card(
-      margin: EdgeInsets.zero,
-      elevation: 0.5,
-      color: scheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.8)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: scheme.primary,
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: Text(
-                    truck.id,
-                    style: textTheme.titleSmall?.copyWith(
-                      color: scheme.onPrimary,
-                      fontWeight: FontWeight.w900,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        supplier,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${date != null ? '${AppFormatters.formatDotDate(date)} • ' : ''}'
-                        'Brak ceny dla ${missingGoods.length} z $totalGoods '
-                        '${AppFormatters.pluralizePl(totalGoods, one: 'towaru', few: 'towarów', many: 'towarów')}',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: onOpenPz,
-                      icon: const Icon(Icons.receipt_long_outlined, size: 16),
-                      label: const Text('Otwórz w PZ'),
-                    ),
-                    FilledButton.tonalIcon(
-                      onPressed: onOpenProfit,
-                      icon: const Icon(Icons.trending_up_rounded, size: 16),
-                      label: const Text('Otwórz w Zysku'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            if (missingGoods.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  for (final good in missingGoods)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.errorContainer.withValues(alpha: 0.55),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: scheme.error.withValues(alpha: 0.35),
-                        ),
-                      ),
-                      child: Text(
-                        formatProfitFilterLabel(
-                          good.towar,
-                          fallback: 'Inny towar',
-                        ),
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: scheme.onErrorContainer,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ],
-          ],
         ),
       ),
     );
