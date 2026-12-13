@@ -3,12 +3,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/truck.dart';
 import '../state/app_navigation.dart';
+import '../state/app_settings.dart';
 import '../state/pz_list_repository.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
 import '../utils/profit_calculator.dart';
 import '../utils/profit_summary.dart';
 import '../utils/pz_calculator.dart';
+import '../widgets/expressive.dart';
 import '../widgets/produce_icon.dart';
 import '../widgets/state_views.dart';
 
@@ -163,7 +165,7 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
     required Set<T> currentSelection,
     required ValueChanged<Set<T>> onApply,
   }) async {
-    final result = await showDialog<Set<T>>(
+    final result = await showAppDialog<Set<T>>(
       context: context,
       builder: (context) => _MultiSelectFilterDialog<T>(
         title: title,
@@ -223,12 +225,25 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
             ),
             Divider(height: 1, color: scheme.outlineVariant),
             Expanded(
-              child: _buildBody(
-                context: context,
-                scheme: scheme,
-                repo: repo,
-                report: report,
-                unsettledTrucks: unsettledTrucks,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeOutCubic,
+                child: KeyedSubtree(
+                  key: ValueKey(
+                    '$_onlyUnsettled:${_viewMode.name}:'
+                    '${widget.trucksOverride == null && repo.isLoading && !repo.hasLoadedOnce}:'
+                    '${widget.trucksOverride == null && repo.error != null && repo.trucks.isEmpty}:'
+                    '${_onlyUnsettled ? unsettledTrucks.isEmpty : report.entries.isEmpty}',
+                  ),
+                  child: _buildBody(
+                    context: context,
+                    scheme: scheme,
+                    repo: repo,
+                    report: report,
+                    unsettledTrucks: unsettledTrucks,
+                  ),
+                ),
               ),
             ),
           ],
@@ -255,66 +270,29 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
         ? productLabelByKey[_selectedProducts.first]
         : null;
 
-    return Padding(
+    return ExpressivePageHeader(
+      icon: Icons.analytics_rounded,
+      title: 'Zestawienie zysków',
+      subtitle:
+          'Przegląd i analiza zysków na autach, dostawcach, towarach i miesiącach',
       padding: const EdgeInsets.fromLTRB(24, 18, 24, 14),
-      child: Column(
+      trailing: IconButton.filledTonal(
+        tooltip: 'Odśwież (F5)',
+        onPressed:
+            widget.trucksOverride != null || repo.isLoading
+                ? null
+                : () => repo.refresh(),
+        icon: repo.isLoading && widget.trucksOverride == null
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.refresh),
+      ),
+      bottom: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Top title bar
-          Row(
-            children: [
-              Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  color: scheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Icon(
-                  Icons.analytics_rounded,
-                  color: scheme.onPrimaryContainer,
-                  size: 24,
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Zestawienie zysków',
-                      style: Theme.of(context)
-                          .textTheme
-                          .headlineSmall
-                          ?.copyWith(fontWeight: FontWeight.w800),
-                    ),
-                    Text(
-                      'Przegląd i analiza zysków na autach, dostawcach, towarach i miesiącach',
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodyMedium
-                          ?.copyWith(color: scheme.onSurfaceVariant),
-                    ),
-                  ],
-                ),
-              ),
-              IconButton.filledTonal(
-                tooltip: 'Odśwież (F5)',
-                onPressed: widget.trucksOverride != null || repo.isLoading
-                    ? null
-                    : () => repo.refresh(),
-                icon: repo.isLoading && widget.trucksOverride == null
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.refresh),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-
           // Filter & view bar
           Wrap(
             spacing: 10,
@@ -550,13 +528,15 @@ class _ProfitSummaryPageState extends State<ProfitSummaryPage> {
         ? parseStoredPzCodes(truck.nrPz)
         : PzListRepository.instance.findPzCodesForTruckId(truck.id);
     if (codes.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Nie znaleziono numeru PZ dla auta ${truck.id}.',
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Nie znaleziono numeru PZ dla auta ${truck.id}.',
+            ),
           ),
-        ),
-      );
+        );
       return;
     }
     AppNavigationController.instance.openPzForCodes(codes);
@@ -979,7 +959,7 @@ class _SummaryKpiBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final colors = _summarySemanticColors(scheme, report.isProfitable);
+    final colors = _summarySemanticColors(context, scheme, report.isProfitable);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1208,7 +1188,7 @@ class _TruckSummaryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final colors = _summarySemanticColors(scheme, entry.isProfitable);
+    final colors = _summarySemanticColors(context, scheme, entry.isProfitable);
 
     return Card(
       margin: EdgeInsets.zero,
@@ -1441,7 +1421,7 @@ class _ProductSummaryRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final colors = _summarySemanticColors(scheme, goodResult.isProfitable);
+    final colors = _summarySemanticColors(context, scheme, goodResult.isProfitable);
     final good = goodResult.good;
     final title =
         formatProfitFilterLabel(good.towar, fallback: 'Inny towar');
@@ -1578,7 +1558,7 @@ class _GroupAggregateCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final colors = _summarySemanticColors(scheme, group.isProfitable);
+    final colors = _summarySemanticColors(context, scheme, group.isProfitable);
     final barRatio = maxAbsProfit > 0
         ? (group.profitPln.abs() / maxAbsProfit).clamp(0.04, 1.0)
         : 0.0;
@@ -1708,12 +1688,17 @@ class _GroupAggregateCard extends StatelessWidget {
               const SizedBox(height: 10),
               ClipRRect(
                 borderRadius: BorderRadius.circular(999),
-                child: LinearProgressIndicator(
-                  value: barRatio,
-                  minHeight: 6,
-                  backgroundColor:
-                      scheme.surfaceContainerHighest.withValues(alpha: 0.7),
-                  valueColor: AlwaysStoppedAnimation<Color>(colors.barColor),
+                child: TweenAnimationBuilder<double>(
+                  tween: Tween<double>(begin: 0, end: barRatio),
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  builder: (context, animatedRatio, _) => LinearProgressIndicator(
+                    value: animatedRatio,
+                    minHeight: 6,
+                    backgroundColor:
+                        scheme.surfaceContainerHighest.withValues(alpha: 0.7),
+                    valueColor: AlwaysStoppedAnimation<Color>(colors.barColor),
+                  ),
                 ),
               ),
             ],
@@ -1870,28 +1855,22 @@ class _UnsettledSummaryCard extends StatelessWidget {
   Color border,
   Color badgeBg,
   Color barColor,
-}) _summarySemanticColors(ColorScheme scheme, bool isProfitable) {
+}) _summarySemanticColors(
+  BuildContext context,
+  ColorScheme scheme,
+  bool isProfitable,
+) {
   final isDark = scheme.brightness == Brightness.dark;
-  if (isProfitable) {
-    final container =
-        isDark ? const Color(0xFF143D22) : const Color(0xFFDDF5E4);
-    final onContainer =
-        isDark ? const Color(0xFFB5F0C1) : const Color(0xFF0A431B);
-    return (
-      container: container,
-      onContainer: onContainer,
-      border: onContainer.withValues(alpha: isDark ? 0.30 : 0.25),
-      badgeBg: onContainer.withValues(alpha: isDark ? 0.16 : 0.11),
-      barColor: isDark ? const Color(0xFF53C876) : const Color(0xFF1B8A3C),
-    );
-  }
-
+  final sem = AppSemanticColors.of(context);
+  final container = isProfitable ? sem.profitContainer : sem.lossContainer;
+  final onContainer =
+      isProfitable ? sem.onProfitContainer : sem.onLossContainer;
   return (
-    container: scheme.errorContainer,
-    onContainer: scheme.onErrorContainer,
-    border: scheme.error.withValues(alpha: 0.35),
-    badgeBg: scheme.onErrorContainer.withValues(alpha: 0.12),
-    barColor: scheme.error,
+    container: container,
+    onContainer: onContainer,
+    border: onContainer.withValues(alpha: isDark ? 0.30 : 0.25),
+    badgeBg: onContainer.withValues(alpha: isDark ? 0.16 : 0.11),
+    barColor: isProfitable ? sem.profitBar : sem.lossBar,
   );
 }
 
@@ -1906,12 +1885,10 @@ class _SummaryCorrectionPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).colorScheme.brightness == Brightness.dark;
-    final bg = isDark ? const Color(0xFF194E2B) : const Color(0xFFC5EED2);
-    final fg = isDark ? const Color(0xFFB5F0C1) : const Color(0xFF0A431B);
-    final border = isDark
-        ? const Color(0xFF53C876).withValues(alpha: 0.48)
-        : const Color(0xFF1B8A3C).withValues(alpha: 0.42);
+    final sem = AppSemanticColors.of(context);
+    final bg = sem.correctionContainer;
+    final fg = sem.onCorrectionContainer;
+    final border = sem.correctionBorder;
 
     final pill = Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),

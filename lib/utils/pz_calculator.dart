@@ -1,4 +1,5 @@
 import '../models/truck.dart';
+import 'formatters.dart';
 
 /// Controls which quantity column is multiplied by unit price to compute
 /// a row's `Wartość PZ`.
@@ -310,13 +311,14 @@ double parsePzNumber(dynamic value) {
   return double.tryParse(cleaned) ?? 0.0;
 }
 
-/// Formats numeric quantities cleanly without unnecessary trailing zeros.
+/// Formats numeric quantities cleanly with Polish thousands spacing and
+/// without unnecessary trailing zeros.
 String formatPzQuantity(double value) {
   final rounded = (value * 100).round() / 100;
   if ((rounded - rounded.roundToDouble()).abs() < 0.001) {
-    return rounded.round().toString();
+    return AppFormatters.formatGroupedInt(rounded.round());
   }
-  return rounded.toStringAsFixed(2).replaceAll('.', ',');
+  return AppFormatters.formatDecimal(rounded, decimals: 2);
 }
 
 /// Formats a decimal string without fractional digits when it represents a whole
@@ -339,9 +341,10 @@ String formatCompactDecimalText(String raw) {
   return clean.replaceAll('.', ',');
 }
 
-/// Formats PLN prices/amounts using Polish comma decimal notation.
+/// Formats PLN prices/amounts using Polish comma decimal notation and space
+/// thousands separators.
 String formatPzPln(double value) {
-  return value.toStringAsFixed(2).replaceAll('.', ',');
+  return AppFormatters.formatDecimal(value, decimals: 2);
 }
 
 /// Extracts the integer sequence number before the first `/` of a PZ code
@@ -412,13 +415,17 @@ String? stepPzCode(
 /// Maximum number of PZ documents that can be combined into a single settlement.
 const int maxCombinedPzCount = 5;
 
+final RegExp _storedPzSeparatorRegex = RegExp(r'[,;+]');
+final RegExp _pzBaseCodeRegex = RegExp(r'(?:^|[^A-Z0-9])([A-Z]+-\d+)');
+final RegExp _pzWhitespaceRegex = RegExp(r'\s+');
+
 /// Splits a stored `trucks.nr_pz` string (single or comma/semicolon/plus-separated)
 /// into unique, trimmed PZ codes preserving original order.
 List<String> parseStoredPzCodes(String raw) {
   if (raw.trim().isEmpty) return const [];
   final seen = <String>{};
   final result = <String>[];
-  for (final part in raw.split(RegExp(r'[,;+]'))) {
+  for (final part in raw.split(_storedPzSeparatorRegex)) {
     final trimmed = part.trim();
     if (trimmed.isEmpty) continue;
     final key = trimmed.toLowerCase();
@@ -501,7 +508,7 @@ int? suggestTruckIndexForPzOpis(List<Truck> trucks, String pzOpis) {
   if (bestIndex != null) return bestIndex;
 
   // Fallback: extract base code like `A-28` from `A-28A` when DB stores `A-28`.
-  final baseMatch = RegExp(r'(?:^|[^A-Z0-9])([A-Z]+-\d+)').firstMatch(normOpis);
+  final baseMatch = _pzBaseCodeRegex.firstMatch(normOpis);
   if (baseMatch != null) {
     final baseCode = baseMatch.group(1)!;
     for (var i = 0; i < trucks.length; i++) {
@@ -614,5 +621,5 @@ String _normalizeMatchText(String input) {
         (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
     buffer.write(isAlphaNum ? mapped : ' ');
   }
-  return buffer.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+  return buffer.toString().replaceAll(_pzWhitespaceRegex, ' ').trim();
 }

@@ -69,8 +69,10 @@ class SupplierSettlementStore {
   final bool persistToDisk;
   final Map<String, SupplierSettlementPreset> _presets = {};
 
+  static final RegExp _whitespaceRegex = RegExp(r'\s+');
+
   static String normalizeSupplierKey(String supplier) =>
-      supplier.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
+      supplier.trim().replaceAll(_whitespaceRegex, ' ').toLowerCase();
 
   File get _file =>
       AppDataPaths.configFile(_fileName, overrideBaseDir: _overrideBaseDir);

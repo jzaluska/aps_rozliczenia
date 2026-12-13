@@ -134,9 +134,14 @@ class TruckProduceSummary {
   /// Raw names of goods that did not match any known produce icon.
   final List<String> unknownNames;
 
+  static final Expando<TruckProduceSummary> _summaryCache =
+      Expando<TruckProduceSummary>();
+
   bool get isEmpty => icons.isEmpty && unknownNames.isEmpty;
 
   factory TruckProduceSummary.fromGoods(List<GoodItem> goods) {
+    final cached = _summaryCache[goods];
+    if (cached != null) return cached;
     final tooltipPartsByType = <ProduceType, List<String>>{};
     final orderedTypes = <ProduceType>[];
     final unknownNames = <String>[];
@@ -163,7 +168,7 @@ class TruckProduceSummary {
       }
     }
 
-    return TruckProduceSummary(
+    final summary = TruckProduceSummary(
       icons: orderedTypes
           .map(
             (type) => (
@@ -174,6 +179,8 @@ class TruckProduceSummary {
           .toList(),
       unknownNames: unknownNames,
     );
+    _summaryCache[goods] = summary;
+    return summary;
   }
 }
 
@@ -192,11 +199,14 @@ class ProduceIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final widget = SizedBox(
-      width: size,
-      height: size,
-      child: CustomPaint(
-        painter: _ProduceIconPainter(type),
+    final widget = RepaintBoundary(
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: CustomPaint(
+          isComplex: true,
+          painter: _ProduceIconPainter(type),
+        ),
       ),
     );
 
@@ -260,26 +270,29 @@ class TruckProduceIconsRow extends StatelessWidget {
         ],
         if (showUnknownChips && summary.unknownNames.isNotEmpty) ...[
           if (icons.isNotEmpty) SizedBox(width: spacing + 2),
-          Tooltip(
-            message: summary.unknownNames.join(', '),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 110),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  summary.unknownNames.length == 1
-                      ? summary.unknownNames.first
-                      : '${summary.unknownNames.first} +${summary.unknownNames.length - 1}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: scheme.onSurfaceVariant,
+          Flexible(
+            child: Tooltip(
+              message: summary.unknownNames.join(', '),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 110),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    summary.unknownNames.length == 1
+                        ? summary.unknownNames.first
+                        : '${summary.unknownNames.first} +${summary.unknownNames.length - 1}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ),

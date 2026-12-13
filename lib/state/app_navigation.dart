@@ -6,13 +6,12 @@ abstract final class AppTabIndex {
   static const int trucks = 1;
   static const int prices = 2;
   static const int activePrices = 3;
-  static const int profit = 4;
-  static const int profitSummary = 5;
-  static const int pz = 6;
-  static const int calendar = 7;
-  static const int sync = 8;
-  static const int settings = 9;
-  static const int totalCount = 10;
+  static const int pz = 4;
+  static const int profit = 5;
+  static const int profitSummary = 6;
+  static const int sync = 7;
+  static const int settings = 8;
+  static const int totalCount = 9;
 }
 
 /// Callback pair registered by mounted tab pages for global desktop shortcuts
@@ -37,6 +36,10 @@ class AppNavigationController extends ChangeNotifier {
   String? _pendingProfitTruckId;
   List<String>? _pendingPzCodes;
 
+  int _profitHighlightSeq = 0;
+  String? _highlightedProfitTruckId;
+  int _pzHighlightSeq = 0;
+
   final Map<int, TabShortcutActions> _tabActions = {};
 
   int get selectedIndex => _selectedIndex;
@@ -46,6 +49,10 @@ class AppNavigationController extends ChangeNotifier {
 
   String? get pendingProfitTruckId => _pendingProfitTruckId;
   List<String>? get pendingPzCodes => _pendingPzCodes;
+
+  int get profitHighlightSeq => _profitHighlightSeq;
+  String? get highlightedProfitTruckId => _highlightedProfitTruckId;
+  int get pzHighlightSeq => _pzHighlightSeq;
 
   void selectTab(int index) {
     if (index == AppTabIndex.settings) {
@@ -64,18 +71,24 @@ class AppNavigationController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Switches to the Profit (`Zysk`) tab and pre-filters for [truckId].
+  void openSync() => selectTab(AppTabIndex.sync);
+
+  /// Switches to the Profit (`Zysk`) tab and pre-filters for [truckId],
+  /// triggering a subtle arrival highlight on the target card.
   void openProfitForTruck(String truckId) {
     final trimmed = truckId.trim();
     if (trimmed.isNotEmpty) {
       _pendingProfitTruckId = trimmed;
+      _highlightedProfitTruckId = trimmed;
+      _profitHighlightSeq++;
     }
     _showingSettings = false;
     _selectedIndex = AppTabIndex.profit;
     notifyListeners();
   }
 
-  /// Switches to the `PZ` tab and queues [pzCodes] to load automatically.
+  /// Switches to the `PZ` tab and queues [pzCodes] to load automatically,
+  /// triggering a subtle arrival highlight on the PZ workspace.
   void openPzForCodes(List<String> pzCodes) {
     final cleaned = pzCodes
         .map((c) => c.trim())
@@ -83,6 +96,7 @@ class AppNavigationController extends ChangeNotifier {
         .toList();
     if (cleaned.isNotEmpty) {
       _pendingPzCodes = cleaned;
+      _pzHighlightSeq++;
     }
     _showingSettings = false;
     _selectedIndex = AppTabIndex.pz;
@@ -139,6 +153,9 @@ class AppNavigationController extends ChangeNotifier {
     _showingSettings = false;
     _pendingProfitTruckId = null;
     _pendingPzCodes = null;
+    _profitHighlightSeq = 0;
+    _highlightedProfitTruckId = null;
+    _pzHighlightSeq = 0;
     _tabActions.clear();
   }
 }

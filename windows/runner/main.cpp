@@ -2,8 +2,11 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <optional>
+
 #include "flutter_window.h"
 #include "utils.h"
+#include "window_state_store.h"
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
@@ -25,9 +28,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
-  Win32Window::Point origin(10, 10);
-  Win32Window::Size size(2002, 1120);
-  if (!window.Create(L"APS Rozliczenia", origin, size)) {
+  const std::optional<WindowBoundsState> saved_state = LoadWindowBoundsState();
+  const WindowBoundsState initial_state =
+      saved_state.has_value()
+          ? SanitizeWindowBoundsState(*saved_state)
+          : ComputeDefaultWindowBoundsState();
+  const bool state_unchanged =
+      saved_state.has_value() && initial_state == *saved_state;
+  if (!window.CreateWithPlacement(L"APS Rozliczenia", initial_state,
+                                  state_unchanged)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

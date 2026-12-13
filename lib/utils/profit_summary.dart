@@ -77,7 +77,7 @@ class ProfitFilterOption {
 
 /// Filtered, profit-only view of a single truck and its matching calculated goods.
 class ProfitSummaryTruckEntry {
-  const ProfitSummaryTruckEntry({
+  ProfitSummaryTruckEntry({
     required this.truck,
     required this.date,
     required this.monthKey,
@@ -91,7 +91,7 @@ class ProfitSummaryTruckEntry {
     required this.marginPercent,
     this.korektaPln = 0.0,
     this.korektaNotatka = '',
-  });
+  }) : primaryProductSortKey = _computePrimaryProductSortKey(goods);
 
   final Truck truck;
   final DateTime? date;
@@ -106,6 +106,7 @@ class ProfitSummaryTruckEntry {
   final double? marginPercent;
   final double korektaPln;
   final String korektaNotatka;
+  final String primaryProductSortKey;
 
   bool get isProfitable => totalProfitPln >= 0;
 
@@ -113,13 +114,16 @@ class ProfitSummaryTruckEntry {
 
   bool get isFilteredSubset => goods.length < totalCalculatedGoodsOnTruck;
 
-  String get primaryProductSortKey {
+  static String _computePrimaryProductSortKey(List<GoodProfitResult> goods) {
     if (goods.isEmpty) return '';
-    final names = goods
-        .map((g) => normalizeProfitFilterKey(g.good.towar))
-        .toList()
-      ..sort();
-    return names.first;
+    var best = normalizeProfitFilterKey(goods.first.good.towar);
+    for (var i = 1; i < goods.length; i++) {
+      final candidate = normalizeProfitFilterKey(goods[i].good.towar);
+      if (candidate.compareTo(best) < 0) {
+        best = candidate;
+      }
+    }
+    return best;
   }
 }
 
@@ -207,19 +211,21 @@ class ProfitSummaryReport {
   bool get hasCorrection => totalKorektaPln > 0;
 }
 
+final RegExp _profitWhitespaceRegex = RegExp(r'\s+');
+
 /// Resolves the analytical date for a truck (unloading date first, loading date fallback).
 DateTime? resolveTruckProfitDate(Truck truck) =>
     truck.dataRozladunku ?? truck.dataZaladunku;
 
 /// Canonical case-insensitive filter key for supplier and product names.
 String normalizeProfitFilterKey(String raw) {
-  final collapsed = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
+  final collapsed = raw.trim().replaceAll(_profitWhitespaceRegex, ' ');
   return collapsed.toLowerCase();
 }
 
 /// Formats a display label for a supplier or product name.
 String formatProfitFilterLabel(String raw, {required String fallback}) {
-  final collapsed = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
+  final collapsed = raw.trim().replaceAll(_profitWhitespaceRegex, ' ');
   if (collapsed.isEmpty) return fallback;
   return collapsed[0].toUpperCase() + collapsed.substring(1);
 }

@@ -4,6 +4,7 @@ import 'package:syncfusion_flutter_calendar/calendar.dart';
 import '../dialogs/show_truck.dart';
 import '../models/truck.dart';
 import '../state/truck_repository.dart';
+import 'expressive.dart';
 import 'produce_icon.dart';
 
 /// DataSource adapter bridging [Truck] shipments into Syncfusion's [SfCalendar].
@@ -68,13 +69,50 @@ class CalendarWidget extends StatefulWidget {
 }
 
 class _CalendarWidgetState extends State<CalendarWidget> {
+  static const List<String> _polishMonths = [
+    'Styczeń',
+    'Luty',
+    'Marzec',
+    'Kwiecień',
+    'Maj',
+    'Czerwiec',
+    'Lipiec',
+    'Sierpień',
+    'Wrzesień',
+    'Październik',
+    'Listopad',
+    'Grudzień',
+  ];
+
+  final CalendarController _calendarController = CalendarController();
   List<Truck>? _cachedTrucks;
   _TruckCalendarDataSource? _cachedDataSource;
+  DateTime _displayedMonth = DateTime.now();
 
   @override
   void initState() {
     super.initState();
+    _calendarController.displayDate = _displayedMonth;
     TruckRepository.instance.loadTrucks();
+  }
+
+  @override
+  void dispose() {
+    _calendarController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openMonthYearPicker() async {
+    final picked = await showAppDialog<DateTime>(
+      context: context,
+      builder: (_) => _MonthYearPickerDialog(
+        initialMonth: _displayedMonth,
+        monthNames: _polishMonths,
+      ),
+    );
+    if (picked == null || !mounted) return;
+    _calendarController.displayDate = picked;
+    setState(() => _displayedMonth = picked);
   }
 
   _TruckCalendarDataSource _dataSourceFor(List<Truck> trucks) {
@@ -127,6 +165,26 @@ class _CalendarWidgetState extends State<CalendarWidget> {
     return _cachedDataSource!;
   }
 
+  Widget _monthNavArrow({
+    required String tooltip,
+    required IconData icon,
+    required Color foreground,
+    required VoidCallback onPressed,
+  }) {
+    return IconButton(
+      tooltip: tooltip,
+      style: IconButton.styleFrom(
+        fixedSize: const Size(32, 32),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: EdgeInsets.zero,
+        foregroundColor: foreground,
+      ),
+      onPressed: onPressed,
+      icon: Icon(icon, size: 22),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -139,44 +197,114 @@ class _CalendarWidgetState extends State<CalendarWidget> {
           return const Center(child: CircularProgressIndicator());
         }
 
+        final isDark = scheme.brightness == Brightness.dark;
         final dataSource = _dataSourceFor(repo.trucks);
+        final monthLabel =
+            '${_polishMonths[_displayedMonth.month - 1]} ${_displayedMonth.year}';
 
         return RepaintBoundary(
-          child: SfCalendar(
-            view: CalendarView.month,
-            dataSource: dataSource,
-            headerHeight: 40,
-            firstDayOfWeek: 1,
-            showNavigationArrow: true,
-            todayHighlightColor: scheme.primary,
-            selectionDecoration: BoxDecoration(
-              border: Border.all(color: scheme.primary, width: 1.5),
-              borderRadius: BorderRadius.circular(6),
-            ),
-            headerStyle: CalendarHeaderStyle(
-              backgroundColor: scheme.primaryContainer,
-              textStyle: TextStyle(
-                color: scheme.onPrimaryContainer,
-                fontWeight: FontWeight.w600,
-                fontSize: 15,
+          child: Column(
+            children: [
+              Container(
+                height: 46,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer,
+                  border: Border(
+                    bottom: BorderSide(
+                      color: scheme.outlineVariant.withValues(alpha: 0.45),
+                    ),
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    _monthNavArrow(
+                      tooltip: 'Poprzedni miesiąc',
+                      icon: Icons.chevron_left_rounded,
+                      foreground: scheme.onPrimaryContainer,
+                      onPressed: () => _calendarController.backward?.call(),
+                    ),
+                    const SizedBox(width: 4),
+                    Material(
+                      color: Colors.transparent,
+                      borderRadius: BorderRadius.circular(10),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: const ValueKey('calendar_month_picker_button'),
+                        onTap: _openMonthYearPicker,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          child: Text(
+                            monthLabel,
+                            style: TextStyle(
+                              color: scheme.onPrimaryContainer,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 15,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    _monthNavArrow(
+                      tooltip: 'Następny miesiąc',
+                      icon: Icons.chevron_right_rounded,
+                      foreground: scheme.onPrimaryContainer,
+                      onPressed: () => _calendarController.forward?.call(),
+                    ),
+                  ],
+                ),
               ),
-              textAlign: TextAlign.center,
-            ),
-            viewHeaderStyle: ViewHeaderStyle(
-              dayTextStyle: TextStyle(
-                color: scheme.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
-                fontSize: 12,
-              ),
-            ),
+              Expanded(
+                child: SfCalendar(
+                  controller: _calendarController,
+                  view: CalendarView.month,
+                  dataSource: dataSource,
+                  headerHeight: 0,
+                  firstDayOfWeek: 1,
+                  showNavigationArrow: false,
+                  showTodayButton: false,
+                  showDatePickerButton: false,
+                  todayHighlightColor: scheme.primary,
+                  onViewChanged: (details) {
+                    if (details.visibleDates.isEmpty) return;
+                    final midDate =
+                        details.visibleDates[details.visibleDates.length ~/ 2];
+                    if (midDate.year != _displayedMonth.year ||
+                        midDate.month != _displayedMonth.month) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) {
+                          setState(() => _displayedMonth = midDate);
+                        }
+                      });
+                    }
+                  },
+                  selectionDecoration: BoxDecoration(
+                    border: Border.all(color: scheme.primary, width: 1.5),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  viewHeaderStyle: ViewHeaderStyle(
+                    dayTextStyle: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 12,
+                    ),
+                  ),
             appointmentBuilder: (context, details) {
               final event = details.appointments.first as CarCalendarEvent;
               final produceSummary = event.produceSummary;
               final isCancelled = event.status == TruckStatus.cancelled;
+              final isOutsideMonth =
+                  event.unloadingDate.year != _displayedMonth.year ||
+                      event.unloadingDate.month != _displayedMonth.month;
               final bg = event.status.containerColor(scheme);
               final fg = event.status.onContainerColor(scheme);
 
-              return Tooltip(
+              final tile = Tooltip(
                 message: event.tooltipMessage,
                 child: Material(
                   color: bg,
@@ -184,7 +312,7 @@ class _CalendarWidgetState extends State<CalendarWidget> {
                   child: InkWell(
                     borderRadius: BorderRadius.circular(6),
                     onTap: () {
-                      showDialog(
+                      showAppDialog(
                         context: context,
                         builder: (_) => ShowTruckDialog(truckId: event.truckId),
                       );
@@ -254,25 +382,151 @@ class _CalendarWidgetState extends State<CalendarWidget> {
                   ),
                 ),
               );
+
+              if (isOutsideMonth) {
+                return Opacity(opacity: 0.45, child: tile);
+              }
+              return tile;
             },
             monthViewSettings: MonthViewSettings(
               appointmentDisplayMode: MonthAppointmentDisplayMode.appointment,
               appointmentDisplayCount: widget.appointmentDisplayCount,
               monthCellStyle: MonthCellStyle(
-                textStyle: TextStyle(fontSize: 13, color: scheme.onSurface),
-                trailingDatesTextStyle: TextStyle(
-                  fontSize: 12,
-                  color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+                textStyle: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.onSurface,
                 ),
-                leadingDatesTextStyle: TextStyle(
-                  fontSize: 12,
-                  color: scheme.onSurfaceVariant.withValues(alpha: 0.6),
+                todayBackgroundColor: scheme.primaryContainer.withValues(
+                  alpha: isDark ? 0.24 : 0.32,
+                ),
+                leadingDatesBackgroundColor: scheme.surfaceContainerHighest
+                    .withValues(alpha: isDark ? 0.36 : 0.56),
+                trailingDatesBackgroundColor: scheme.surfaceContainerHighest
+                    .withValues(alpha: isDark ? 0.36 : 0.56),
+                  trailingDatesTextStyle: TextStyle(
+                    fontSize: 12,
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.38),
+                  ),
+                  leadingDatesTextStyle: TextStyle(
+                    fontSize: 12,
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.38),
+                  ),
                 ),
               ),
             ),
           ),
+            ],
+          ),
         );
       },
+    );
+  }
+}
+
+class _MonthYearPickerDialog extends StatefulWidget {
+  const _MonthYearPickerDialog({
+    required this.initialMonth,
+    required this.monthNames,
+  });
+
+  final DateTime initialMonth;
+  final List<String> monthNames;
+
+  @override
+  State<_MonthYearPickerDialog> createState() => _MonthYearPickerDialogState();
+}
+
+class _MonthYearPickerDialogState extends State<_MonthYearPickerDialog> {
+  late int _year = widget.initialMonth.year;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final now = DateTime.now();
+
+    return AlertDialog(
+      title: Row(
+        children: [
+          Text(
+            'Wybierz miesiąc',
+            style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const Spacer(),
+          IconButton(
+            tooltip: 'Poprzedni rok',
+            onPressed: () => setState(() => _year--),
+            icon: const Icon(Icons.chevron_left_rounded),
+          ),
+          Text(
+            '$_year',
+            style: textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w800,
+              color: scheme.primary,
+            ),
+          ),
+          IconButton(
+            tooltip: 'Następny rok',
+            onPressed: () => setState(() => _year++),
+            icon: const Icon(Icons.chevron_right_rounded),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 340,
+        child: GridView.builder(
+          shrinkWrap: true,
+          itemCount: 12,
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 3,
+            mainAxisSpacing: 8,
+            crossAxisSpacing: 8,
+            childAspectRatio: 2.35,
+          ),
+          itemBuilder: (context, index) {
+            final month = index + 1;
+            final isSelected = _year == widget.initialMonth.year &&
+                month == widget.initialMonth.month;
+            final isCurrent = _year == now.year && month == now.month;
+
+            return Material(
+              color: isSelected
+                  ? scheme.primary
+                  : (isCurrent
+                      ? scheme.primaryContainer
+                      : scheme.surfaceContainerLow),
+              borderRadius: BorderRadius.circular(10),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () => Navigator.of(context).pop(DateTime(_year, month)),
+                child: Center(
+                  child: Text(
+                    widget.monthNames[index],
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: isSelected || isCurrent
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      color: isSelected
+                          ? scheme.onPrimary
+                          : (isCurrent
+                              ? scheme.onPrimaryContainer
+                              : scheme.onSurface),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Anuluj'),
+        ),
+      ],
     );
   }
 }

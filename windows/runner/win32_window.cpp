@@ -125,6 +125,16 @@ bool Win32Window::Create(const std::wstring& title,
                          const Size& size) {
   Destroy();
 
+  remember_placement_ = false;
+  initial_maximized_ = false;
+  is_shown_ = false;
+  in_size_move_ = false;
+  applying_initial_placement_ = false;
+  was_maximized_ = false;
+  has_last_normal_rect_ = false;
+  last_normal_rect_ = {};
+  last_saved_state_.reset();
+
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
 
@@ -149,8 +159,75 @@ bool Win32Window::Create(const std::wstring& title,
   return OnCreate();
 }
 
+bool Win32Window::CreateWithPlacement(const std::wstring& title,
+                                      const WindowBoundsState& placement,
+                                      bool mark_as_already_saved) {
+  Destroy();
+
+  remember_placement_ = true;
+  initial_maximized_ = placement.maximized;
+  was_maximized_ = placement.maximized;
+  last_normal_rect_ = RECT{placement.left, placement.top,
+                           placement.left + placement.width,
+                           placement.top + placement.height};
+  has_last_normal_rect_ = true;
+  is_shown_ = false;
+  in_size_move_ = false;
+  if (mark_as_already_saved) {
+    last_saved_state_ = placement;
+  } else {
+    last_saved_state_.reset();
+  }
+
+  const wchar_t* window_class =
+      WindowClassRegistrar::GetInstance()->GetWindowClass();
+
+  applying_initial_placement_ = true;
+  HWND window = CreateWindow(
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
+      placement.left, placement.top, placement.width, placement.height,
+      nullptr, nullptr, GetModuleHandle(nullptr), this);
+  if (window != nullptr) {
+    SetWindowPos(window, nullptr, placement.left, placement.top,
+                 placement.width, placement.height,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  }
+  applying_initial_placement_ = false;
+
+  if (!window) {
+    remember_placement_ = false;
+    return false;
+  }
+
+  UpdateTheme(window);
+
+  return OnCreate();
+}
+
 bool Win32Window::Show() {
-  return ShowWindow(window_handle_, SW_SHOWNORMAL);
+  const int show_cmd =
+      (!is_shown_ && initial_maximized_) ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+  const BOOL was_visible = ShowWindow(window_handle_, show_cmd);
+  if (!is_shown_) {
+    is_shown_ = true;
+    if (remember_placement_) {
+      was_maximized_ = (IsZoomed(window_handle_) != FALSE);
+      if (!was_maximized_ && IsIconic(window_handle_) == FALSE) {
+        RECT current{};
+        if (GetWindowRect(window_handle_, &current) != FALSE &&
+            current.left > -31000 && current.top > -31000 &&
+            (current.right - current.left) >= 100 &&
+            (current.bottom - current.top) >= 100) {
+          last_normal_rect_ = current;
+          has_last_normal_rect_ = true;
+        }
+      }
+      if (!last_saved_state_.has_value()) {
+        CaptureAndSaveWindowState();
+      }
+    }
+  }
+  return was_visible != FALSE;
 }
 
 // static
@@ -179,7 +256,18 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
+    case WM_CLOSE:
+      CaptureAndSaveWindowState();
+      break;
+
+    case WM_ENDSESSION:
+      if (wparam != 0) {
+        CaptureAndSaveWindowState();
+      }
+      break;
+
     case WM_DESTROY:
+      CaptureAndSaveWindowState();
       window_handle_ = nullptr;
       Destroy();
       if (quit_on_close_) {
@@ -188,6 +276,9 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_DPICHANGED: {
+      if (applying_initial_placement_) {
+        return 0;
+      }
       auto newRectSize = reinterpret_cast<RECT*>(lparam);
       LONG newWidth = newRectSize->right - newRectSize->left;
       LONG newHeight = newRectSize->bottom - newRectSize->top;
@@ -197,12 +288,32 @@ Win32Window::MessageHandler(HWND hwnd,
 
       return 0;
     }
+
+    case WM_ENTERSIZEMOVE:
+      in_size_move_ = true;
+      break;
+
+    case WM_EXITSIZEMOVE:
+      in_size_move_ = false;
+      CaptureAndSaveWindowState();
+      break;
+
+    case WM_MOVE:
+      if (!in_size_move_) {
+        CaptureAndSaveWindowState();
+      }
+      break;
+
     case WM_SIZE: {
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {
         // Size and position the child window.
         MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
                    rect.bottom - rect.top, TRUE);
+      }
+      if (!in_size_move_ &&
+          (wparam == SIZE_RESTORED || wparam == SIZE_MAXIMIZED)) {
+        CaptureAndSaveWindowState();
       }
       return 0;
     }
@@ -284,5 +395,74 @@ void Win32Window::UpdateTheme(HWND const window) {
     BOOL enable_dark_mode = light_mode == 0;
     DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
                           &enable_dark_mode, sizeof(enable_dark_mode));
+  }
+}
+
+void Win32Window::CaptureAndSaveWindowState() {
+  if (!remember_placement_ || !is_shown_ || window_handle_ == nullptr) {
+    return;
+  }
+
+  RECT normal_rect = last_normal_rect_;
+  bool maximized = was_maximized_;
+
+  if (IsIconic(window_handle_) != FALSE) {
+    WINDOWPLACEMENT wp{};
+    wp.length = sizeof(wp);
+    if (GetWindowPlacement(window_handle_, &wp) != FALSE) {
+      maximized = (wp.flags & WPF_RESTORETOMAXIMIZED) != 0;
+    }
+  } else if (IsZoomed(window_handle_) != FALSE) {
+    maximized = true;
+    was_maximized_ = true;
+
+    HMONITOR cur_mon =
+        MonitorFromWindow(window_handle_, MONITOR_DEFAULTTONEAREST);
+    if (cur_mon != nullptr &&
+        (!has_last_normal_rect_ ||
+         MonitorFromRect(&last_normal_rect_, MONITOR_DEFAULTTONEAREST) !=
+             cur_mon)) {
+      MONITORINFO mi{};
+      mi.cbSize = sizeof(mi);
+      if (GetMonitorInfoW(cur_mon, &mi) != FALSE) {
+        last_normal_rect_ = RelocateRectToWorkArea(last_normal_rect_, mi.rcWork);
+        has_last_normal_rect_ = true;
+      }
+    }
+    normal_rect = last_normal_rect_;
+  } else {
+    maximized = false;
+    was_maximized_ = false;
+    RECT current{};
+    if (GetWindowRect(window_handle_, &current) != FALSE &&
+        current.left > -31000 && current.top > -31000 &&
+        (current.right - current.left) >= 100 &&
+        (current.bottom - current.top) >= 100) {
+      last_normal_rect_ = current;
+      has_last_normal_rect_ = true;
+      normal_rect = current;
+    }
+  }
+
+  if (!has_last_normal_rect_) {
+    return;
+  }
+
+  const WindowBoundsState state{
+      normal_rect.left,
+      normal_rect.top,
+      normal_rect.right - normal_rect.left,
+      normal_rect.bottom - normal_rect.top,
+      maximized,
+  };
+  if (state.width <= 0 || state.height <= 0) {
+    return;
+  }
+  if (last_saved_state_.has_value() && *last_saved_state_ == state) {
+    return;
+  }
+
+  if (SaveWindowBoundsState(state)) {
+    last_saved_state_ = state;
   }
 }

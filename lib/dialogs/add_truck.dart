@@ -25,8 +25,17 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
   final _uwagiController = TextEditingController();
 
   DateTime? _dataZaladunku;
+  DateTime? _dataRozladunku;
   final List<GoodItem> _towary = [];
   bool _isSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _idController.addListener(() {
+      if (mounted) setState(() {});
+    });
+  }
 
   @override
   void dispose() {
@@ -39,7 +48,7 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
   }
 
   Future<void> _addGood() async {
-    final result = await showDialog<Map<String, String>>(
+    final result = await showAppDialog<Map<String, String>>(
       context: context,
       builder: (_) => const AddOrEditGoodDialog(),
     );
@@ -58,15 +67,41 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
     }
   }
 
-  Future<void> _selectDate() async {
+  Future<void> _editGood(int index) async {
+    final current = _towary[index];
+    final result = await showAppDialog<Map<String, String>>(
+      context: context,
+      builder: (_) => AddOrEditGoodDialog(
+        name: current.towar,
+        price: current.cena,
+        paletteCount: current.iloscPalet,
+      ),
+    );
+    if (result != null &&
+        (result['towar']?.trim().isNotEmpty ?? false) &&
+        mounted) {
+      setState(() {
+        _towary[index] = current.copyWith(
+          towar: result['towar']!.trim(),
+          cena: result['cena']?.trim() ?? '',
+          iloscPalet: result['ilosc_palet']?.trim() ?? '',
+        );
+      });
+    }
+  }
+
+  Future<void> _pickDate({
+    required DateTime? current,
+    required ValueChanged<DateTime?> onSelected,
+  }) async {
     final picked = await showDatePicker(
       context: context,
-      initialDate: _dataZaladunku ?? DateTime.now(),
+      initialDate: current ?? DateTime.now(),
       firstDate: DateTime(2000),
       lastDate: DateTime(2101),
     );
-    if (picked != null) {
-      setState(() => _dataZaladunku = picked);
+    if (picked != null && mounted) {
+      setState(() => onSelected(picked));
     }
   }
 
@@ -78,6 +113,7 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
       await DatabaseService.instance.insertTruck(
         id: _idController.text,
         dataZaladunku: _dataZaladunku,
+        dataRozladunku: _dataRozladunku,
         dostawca: _dostawcaController.text,
         firmaTransportowa: _firmaController.text,
         nrRejAuta: _nrRejController.text,
@@ -86,16 +122,24 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
       );
       await TruckRepository.instance.refresh();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Dodano auto ${_idController.text.trim()}')),
-        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(content: Text('Dodano auto ${_idController.text.trim()}')),
+          );
         Navigator.pop(context, true);
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Nie udało się dodać auta: $e')),
-        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                'Nie udało się dodać auta: ${AppFormatters.cleanErrorMessage(e)}',
+              ),
+            ),
+          );
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -105,203 +149,359 @@ class _AddTruckDialogState extends State<AddTruckDialog> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final trucks = TruckRepository.instance.trucks;
+    final suggestedId = suggestNextTruckId(trucks);
+    final normalizedId = _idController.text.trim().toLowerCase();
+    final isDuplicateId = normalizedId.isNotEmpty &&
+        trucks.any((t) => t.id.trim().toLowerCase() == normalizedId);
 
-    return AlertDialog(
-      title: const ExpressiveDialogHeader(
-        icon: Icons.local_shipping_outlined,
-        title: 'Dodaj nowe auto',
-        subtitle: 'Wpisz dane transportu i dodaj przewożone towary',
-      ),
-      content: SizedBox(
-        width: 540,
-        child: Form(
-          key: _formKey,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const ExpressiveSectionTitle(
-                  title: 'Dane podstawowe',
-                  icon: Icons.badge_outlined,
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
-                        controller: _idController,
-                        autofocus: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Numer / ID auta *',
-                          hintText: 'np. A-125',
-                        ),
-                        validator: (value) {
-                          if (value == null || value.trim().isEmpty) {
-                            return 'Podaj numer auta';
-                          }
-                          return null;
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: TextFormField(
+    return PopScope(
+      canPop: !_isSaving,
+      child: AlertDialog(
+        title: const ExpressiveDialogHeader(
+          icon: Icons.local_shipping_outlined,
+          title: 'Dodaj nowe auto',
+          subtitle: 'Wpisz dane transportu i dodaj przewożone towary',
+        ),
+        content: ResponsiveDialogContent(
+          preferredWidth: 560,
+          child: Form(
+            key: _formKey,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const ExpressiveSectionTitle(
+                    title: 'Dane podstawowe',
+                    icon: Icons.badge_outlined,
+                  ),
+                  const SizedBox(height: 10),
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final idField = Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          TextFormField(
+                            controller: _idController,
+                            autofocus: true,
+                            textInputAction: TextInputAction.next,
+                            decoration: InputDecoration(
+                              labelText: 'Numer / ID auta *',
+                              hintText: 'np. $suggestedId',
+                            ),
+                            validator: (value) {
+                              if (value == null || value.trim().isEmpty) {
+                                return 'Podaj numer auta';
+                              }
+                              return null;
+                            },
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (_idController.text.trim() != suggestedId)
+                                ActionChip(
+                                  visualDensity: VisualDensity.compact,
+                                  avatar: const Icon(
+                                    Icons.auto_fix_high_rounded,
+                                    size: 15,
+                                  ),
+                                  label: Text('Podpowiedź: $suggestedId'),
+                                  onPressed: _isSaving
+                                      ? null
+                                      : () {
+                                          _idController.value =
+                                              TextEditingValue(
+                                            text: suggestedId,
+                                            selection: TextSelection.collapsed(
+                                              offset: suggestedId.length,
+                                            ),
+                                          );
+                                        },
+                                ),
+                              if (isDuplicateId)
+                                Text(
+                                  'Auto o ID „${_idController.text.trim()}” już istnieje',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: scheme.error,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      );
+                      final supplierField = TextFormField(
                         controller: _dostawcaController,
-                        decoration: const InputDecoration(labelText: 'Dostawca'),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextFormField(
+                        textInputAction: TextInputAction.next,
+                        decoration:
+                            const InputDecoration(labelText: 'Dostawca'),
+                      );
+
+                      if (constraints.maxWidth >= 440) {
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(child: idField),
+                            const SizedBox(width: 12),
+                            Expanded(child: supplierField),
+                          ],
+                        );
+                      }
+                      return Column(
+                        children: [
+                          idField,
+                          const SizedBox(height: 12),
+                          supplierField,
+                        ],
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final firmaField = TextFormField(
                         controller: _firmaController,
-                        decoration: const InputDecoration(labelText: 'Firma transportowa'),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: TextFormField(
+                        textInputAction: TextInputAction.next,
+                        decoration: const InputDecoration(
+                          labelText: 'Firma transportowa',
+                        ),
+                      );
+                      final regField = TextFormField(
                         controller: _nrRejController,
+                        textInputAction: TextInputAction.next,
                         decoration: const InputDecoration(
                           labelText: 'Nr rejestracyjny auta',
                           hintText: 'Opcjonalnie, np. WZ 12345 / WZ 67890',
                         ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _uwagiController,
-                  decoration: const InputDecoration(
-                    labelText: 'Uwagi',
-                    hintText: 'Opcjonalne notatki',
+                      );
+                      if (constraints.maxWidth >= 440) {
+                        return Row(
+                          children: [
+                            Expanded(child: firmaField),
+                            const SizedBox(width: 12),
+                            Expanded(child: regField),
+                          ],
+                        );
+                      }
+                      return Column(
+                        children: [
+                          firmaField,
+                          const SizedBox(height: 12),
+                          regField,
+                        ],
+                      );
+                    },
                   ),
-                  maxLines: 2,
-                ),
-                const SizedBox(height: 12),
-                Card(
-                  margin: EdgeInsets.zero,
-                  color: scheme.surfaceContainerLow,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: scheme.outlineVariant),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: ListTile(
-                    leading: Icon(Icons.calendar_today_outlined, color: scheme.primary),
-                    title: const Text('Data załadunku'),
-                    subtitle: Text(
-                      _dataZaladunku == null
-                          ? 'Kliknij, aby wybrać datę'
-                          : AppFormatters.formatDate(_dataZaladunku),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _uwagiController,
+                    decoration: const InputDecoration(
+                      labelText: 'Uwagi',
+                      hintText: 'Opcjonalne notatki',
                     ),
-                    trailing: _dataZaladunku != null
-                        ? IconButton(
-                            tooltip: 'Wyczyść datę',
-                            icon: const Icon(Icons.close),
-                            onPressed: () => setState(() => _dataZaladunku = null),
-                          )
-                        : const Icon(Icons.chevron_right),
-                    onTap: _selectDate,
+                    maxLines: 2,
                   ),
-                ),
-                const SizedBox(height: 20),
-                ExpressiveSectionTitle(
-                  title: 'Towary na aucie (${_towary.length})',
-                  icon: Icons.inventory_2_outlined,
-                  trailing: FilledButton.tonalIcon(
-                    onPressed: _isSaving ? null : _addGood,
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('Dodaj towar'),
+                  const SizedBox(height: 12),
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final loadingTile = _buildDateCard(
+                        scheme: scheme,
+                        label: 'Data załadunku',
+                        date: _dataZaladunku,
+                        onTap: () => _pickDate(
+                          current: _dataZaladunku,
+                          onSelected: (d) => _dataZaladunku = d,
+                        ),
+                        onClear: _dataZaladunku != null
+                            ? () => setState(() => _dataZaladunku = null)
+                            : null,
+                      );
+                      final unloadingTile = _buildDateCard(
+                        scheme: scheme,
+                        label: 'Data rozładunku',
+                        date: _dataRozladunku,
+                        onTap: () => _pickDate(
+                          current: _dataRozladunku,
+                          onSelected: (d) => _dataRozladunku = d,
+                        ),
+                        onClear: _dataRozladunku != null
+                            ? () => setState(() => _dataRozladunku = null)
+                            : null,
+                      );
+                      if (constraints.maxWidth >= 440) {
+                        return Row(
+                          children: [
+                            Expanded(child: loadingTile),
+                            const SizedBox(width: 12),
+                            Expanded(child: unloadingTile),
+                          ],
+                        );
+                      }
+                      return Column(
+                        children: [
+                          loadingTile,
+                          const SizedBox(height: 10),
+                          unloadingTile,
+                        ],
+                      );
+                    },
                   ),
-                ),
-                const SizedBox(height: 10),
-                if (_towary.isEmpty)
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: scheme.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: scheme.outlineVariant),
+                  const SizedBox(height: 20),
+                  ExpressiveSectionTitle(
+                    title: 'Towary na aucie (${_towary.length})',
+                    icon: Icons.inventory_2_outlined,
+                    trailing: FilledButton.tonalIcon(
+                      onPressed: _isSaving ? null : _addGood,
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('Dodaj towar'),
                     ),
-                    child: Text(
-                      'Brak dodanych towarów. Możesz dodać je teraz lub później.',
-                      style: TextStyle(color: scheme.onSurfaceVariant),
-                      textAlign: TextAlign.center,
-                    ),
-                  )
-                else
-                  ..._towary.asMap().entries.map((entry) {
-                    final index = entry.key;
-                    final good = entry.value;
-                    final radius = segmentedItemRadius(index, _towary.length);
-                    final produceTypes = resolveProduceTypes(good.towar);
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 3),
-                      child: Material(
+                  ),
+                  const SizedBox(height: 10),
+                  if (_towary.isEmpty)
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
                         color: scheme.surfaceContainerLow,
-                        shape: RoundedRectangleBorder(borderRadius: radius),
-                        clipBehavior: Clip.antiAlias,
-                        child: ListTile(
-                          dense: true,
-                          leading: produceTypes.isNotEmpty
-                              ? ProduceIcon(type: produceTypes.first, size: 24)
-                              : CircleAvatar(
-                                  radius: 16,
-                                  backgroundColor: scheme.secondaryContainer,
-                                  foregroundColor: scheme.onSecondaryContainer,
-                                  child: Text(
-                                    '${index + 1}',
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.bold,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: scheme.outlineVariant),
+                      ),
+                      child: Text(
+                        'Brak dodanych towarów. Możesz dodać je teraz lub później.',
+                        style: TextStyle(color: scheme.onSurfaceVariant),
+                        textAlign: TextAlign.center,
+                      ),
+                    )
+                  else
+                    ..._towary.asMap().entries.map((entry) {
+                      final index = entry.key;
+                      final good = entry.value;
+                      final radius = segmentedItemRadius(index, _towary.length);
+                      final produceTypes = resolveProduceTypes(good.towar);
+                      final palCount =
+                          int.tryParse(good.iloscPalet.trim()) ?? 0;
+                      final palLabel = good.iloscPalet.isEmpty
+                          ? '0 palet'
+                          : '${good.iloscPalet} ${AppFormatters.pluralizePl(palCount, one: 'paleta', few: 'palety', many: 'palet')}';
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 3),
+                        child: Material(
+                          color: scheme.surfaceContainerLow,
+                          shape: RoundedRectangleBorder(borderRadius: radius),
+                          clipBehavior: Clip.antiAlias,
+                          child: ListTile(
+                            dense: true,
+                            onTap: _isSaving ? null : () => _editGood(index),
+                            leading: produceTypes.isNotEmpty
+                                ? ProduceIcon(
+                                    type: produceTypes.first,
+                                    size: 24,
+                                  )
+                                : CircleAvatar(
+                                    radius: 16,
+                                    backgroundColor: scheme.secondaryContainer,
+                                    foregroundColor:
+                                        scheme.onSecondaryContainer,
+                                    child: Text(
+                                      '${index + 1}',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                      ),
                                     ),
                                   ),
-                                ),
-                          title: Text(
-                            good.towar,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
-                          ),
-                          subtitle: Text(
-                            '${good.iloscPalet.isEmpty ? '0' : good.iloscPalet} palet'
-                            '${good.cena.isNotEmpty ? ' • Cena: ${good.cena} €' : ''}',
-                          ),
-                          trailing: IconButton(
-                            tooltip: 'Usuń pozycję',
-                            icon: Icon(Icons.delete_outline, color: scheme.error),
-                            onPressed: () => setState(() => _towary.removeAt(index)),
+                            title: Text(
+                              good.towar,
+                              style:
+                                  const TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                            subtitle: Text(
+                              '$palLabel'
+                              '${good.cena.isNotEmpty ? ' • Cena: ${good.cena} €' : ''}',
+                            ),
+                            trailing: IconButton(
+                              tooltip: 'Usuń pozycję',
+                              icon: Icon(
+                                Icons.delete_outline,
+                                color: scheme.error,
+                              ),
+                              onPressed: _isSaving
+                                  ? null
+                                  : () =>
+                                      setState(() => _towary.removeAt(index)),
+                            ),
                           ),
                         ),
-                      ),
-                    );
-                  }),
-              ],
+                      );
+                    }),
+                ],
+              ),
             ),
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: _isSaving ? null : () => Navigator.pop(context, false),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton.icon(
+            onPressed: _isSaving ? null : _submit,
+            icon: _isSaving
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.check),
+            label: const Text('Dodaj auto'),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: _isSaving ? null : () => Navigator.pop(context, false),
-          child: const Text('Anuluj'),
+    );
+  }
+
+  Widget _buildDateCard({
+    required ColorScheme scheme,
+    required String label,
+    required DateTime? date,
+    required VoidCallback onTap,
+    required VoidCallback? onClear,
+  }) {
+    return Card(
+      margin: EdgeInsets.zero,
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        dense: true,
+        leading: Icon(Icons.calendar_today_outlined, color: scheme.primary),
+        title: Text(label, style: const TextStyle(fontSize: 12)),
+        subtitle: Text(
+          date == null
+              ? 'Kliknij, aby wybrać datę'
+              : AppFormatters.formatDate(date),
+          style: TextStyle(
+            fontWeight: FontWeight.w600,
+            color: date == null ? scheme.onSurfaceVariant : scheme.onSurface,
+          ),
         ),
-        FilledButton.icon(
-          onPressed: _isSaving ? null : _submit,
-          icon: _isSaving
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.check),
-          label: const Text('Dodaj auto'),
-        ),
-      ],
+        trailing: onClear != null
+            ? IconButton(
+                tooltip: 'Wyczyść datę',
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: onClear,
+              )
+            : const Icon(Icons.chevron_right),
+        onTap: onTap,
+      ),
     );
   }
 }

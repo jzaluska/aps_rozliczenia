@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -450,25 +451,30 @@ try {
   Future<({ExcelPingResult ping, MicrosoftExcelConfig updatedConfig})>
       testConnection(MicrosoftExcelConfig config) async {
     final loaded = await _loadWorkbookBytes(config);
-    final table = ExcelReaderService.readWorkbook(
-      loaded.bytes,
-      preferredSheetName: config.sheetName,
-    );
-    // Validate headers contain NR AUTA right away so misconfigured sheets fail fast.
-    final parsed = GoogleSheetsSyncService.parseSheetRows(
-      headers: table.headers,
-      rows: table.rows,
-      rowNumbers: table.rowNumbers,
-    );
-    return (
-      ping: ExcelPingResult(
+    final bytes = loaded.bytes;
+    final sheetName = config.sheetName;
+    final ping = await Isolate.run(() {
+      final table = ExcelReaderService.readWorkbook(
+        bytes,
+        preferredSheetName: sheetName,
+      );
+      // Validate headers contain NR AUTA right away so misconfigured sheets fail fast.
+      final parsed = GoogleSheetsSyncService.parseSheetRows(
+        headers: table.headers,
+        rows: table.rows,
+        rowNumbers: table.rowNumbers,
+      );
+      return ExcelPingResult(
         sheetName: table.sheetName,
         availableSheets: table.availableSheets,
         rowCount: parsed.trucks.fold<int>(
           0,
           (sum, t) => sum + (t.goods.isEmpty ? 1 : t.goods.length),
         ),
-      ),
+      );
+    });
+    return (
+      ping: ping,
       updatedConfig: loaded.updatedConfig,
     );
   }
@@ -477,23 +483,28 @@ try {
   Future<({ParsedSheetResult parsed, MicrosoftExcelConfig updatedConfig})>
       fetchExcel(MicrosoftExcelConfig config) async {
     final loaded = await _loadWorkbookBytes(config);
-    final table = ExcelReaderService.readWorkbook(
-      loaded.bytes,
-      preferredSheetName: config.sheetName,
-    );
-    final parsed = GoogleSheetsSyncService.parseSheetRows(
-      headers: table.headers,
-      rows: table.rows,
-      rowNumbers: table.rowNumbers,
-    );
-    return (
-      parsed: ParsedSheetResult(
+    final bytes = loaded.bytes;
+    final sheetName = config.sheetName;
+    final parsedResult = await Isolate.run(() {
+      final table = ExcelReaderService.readWorkbook(
+        bytes,
+        preferredSheetName: sheetName,
+      );
+      final parsed = GoogleSheetsSyncService.parseSheetRows(
+        headers: table.headers,
+        rows: table.rows,
+        rowNumbers: table.rowNumbers,
+      );
+      return ParsedSheetResult(
         sheetName: table.sheetName,
         gid: 0,
         fetchedAt: DateTime.now(),
         trucks: parsed.trucks,
         warnings: parsed.warnings,
-      ),
+      );
+    });
+    return (
+      parsed: parsedResult,
       updatedConfig: loaded.updatedConfig,
     );
   }

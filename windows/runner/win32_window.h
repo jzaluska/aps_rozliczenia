@@ -5,7 +5,10 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+
+#include "window_state_store.h"
 
 // A class abstraction for a high DPI-aware Win32 Window. Intended to be
 // inherited from by classes that wish to specialize with custom
@@ -35,6 +38,12 @@ class Win32Window {
   // as appropriate for the default monitor. The window is invisible until
   // |Show| is called. Returns true if the window was created successfully.
   bool Create(const std::wstring& title, const Point& origin, const Size& size);
+
+  // Creates a win32 window using physical screen coordinates and maximized
+  // state from |placement|, and persists subsequent moves/resizes/closes.
+  bool CreateWithPlacement(const std::wstring& title,
+                           const WindowBoundsState& placement,
+                           bool mark_as_already_saved = false);
 
   // Show the current window. Returns true if the window was successfully shown.
   bool Show();
@@ -90,7 +99,19 @@ class Win32Window {
   // Update the window frame's theme to match the system theme.
   static void UpdateTheme(HWND const window);
 
+  // Captures current normal bounds and maximized state and persists if changed.
+  void CaptureAndSaveWindowState();
+
   bool quit_on_close_ = false;
+  bool remember_placement_ = false;
+  bool initial_maximized_ = false;
+  bool is_shown_ = false;
+  bool in_size_move_ = false;
+  bool applying_initial_placement_ = false;
+  bool was_maximized_ = false;
+  bool has_last_normal_rect_ = false;
+  RECT last_normal_rect_{};
+  std::optional<WindowBoundsState> last_saved_state_;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

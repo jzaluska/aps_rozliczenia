@@ -182,12 +182,14 @@ void main() {
       String id = 'A-10',
       String dostawca = 'Akan',
       String cenaSprzedazy = '10.00',
+      bool dojechalo = false,
     }) {
       return Truck(
         id: id,
         dataZaladunku: DateTime(2026, 12, 1),
         dostawca: dostawca,
         dok: true,
+        dojechalo: dojechalo,
         goods: [
           GoodItem(
             id: 1,
@@ -209,6 +211,13 @@ void main() {
         trucksDataEquals(
           [buildTruck(dostawca: 'Akan')],
           [buildTruck(dostawca: 'Konfrut')],
+        ),
+        isFalse,
+      );
+      expect(
+        trucksDataEquals(
+          [buildTruck(dojechalo: false)],
+          [buildTruck(dojechalo: true)],
         ),
         isFalse,
       );
@@ -328,6 +337,15 @@ void main() {
       await truckFuture;
       expect(db.updateTruckCount, 1);
       expect(repo.findById('A-5')?.dok, isTrue);
+
+      final arrivedGate = Completer<void>();
+      db.updateGate = arrivedGate;
+      final arrivedFuture = repo.updateTruckField('A-5', 'dojechalo', '1');
+      expect(repo.findById('A-5')?.dojechalo, isTrue);
+      arrivedGate.complete();
+      await arrivedFuture;
+      expect(db.updateTruckCount, 2);
+      expect(repo.findById('A-5')?.dojechalo, isTrue);
 
       // 2. Optimistic good field update takes effect immediately before DB completes
       final goodGate = Completer<void>();
@@ -634,6 +652,13 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
       addTearDown(AppNavigationController.instance.reset);
+      TruckRepository.instance.setTestState(trucks: const [], hasLoadedOnce: true);
+      addTearDown(
+        () => TruckRepository.instance.setTestState(
+          trucks: const [],
+          hasLoadedOnce: false,
+        ),
+      );
 
       await tester.pumpWidget(
         MyApp(settingsController: AppSettingsController(persistToDisk: false)),
@@ -646,8 +671,18 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('OPERACJE'), findsOneWidget);
-      expect(find.text('ROZLICZENIA'), findsOneWidget);
-      expect(find.text('NARZĘDZIA'), findsOneWidget);
+      expect(find.text('CENY'), findsOneWidget);
+      expect(find.text('WYNIK'), findsOneWidget);
+      expect(find.text('NARZĘDZIA'), findsNothing);
+      final syncButtonFinder =
+          find.byKey(const ValueKey('sidebar_sync_page_button'));
+      final settingsButtonFinder = find.byTooltip('Ustawienia');
+      expect(syncButtonFinder, findsOneWidget);
+      expect(settingsButtonFinder, findsOneWidget);
+      expect(
+        tester.getBottomLeft(syncButtonFinder).dy,
+        lessThanOrEqualTo(tester.getTopLeft(settingsButtonFinder).dy),
+      );
       expect(
         find.byKey(const ValueKey('sidebar_sync_indicator')),
         findsOneWidget,
@@ -718,6 +753,13 @@ void main() {
       tester.view.physicalSize = const Size(1400, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
+      TruckRepository.instance.setTestState(trucks: const [], hasLoadedOnce: true);
+      addTearDown(
+        () => TruckRepository.instance.setTestState(
+          trucks: const [],
+          hasLoadedOnce: false,
+        ),
+      );
 
       final nav = AppNavigationController();
       addTearDown(nav.dispose);

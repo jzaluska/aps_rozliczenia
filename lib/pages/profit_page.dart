@@ -10,11 +10,13 @@ import '../services/image_clipboard_service.dart';
 import '../state/app_navigation.dart';
 import '../state/pz_list_repository.dart';
 import '../state/truck_repository.dart';
+import '../utils/formatters.dart';
 import '../utils/profit_calculator.dart';
 import '../utils/pz_calculator.dart';
+import '../widgets/expressive.dart';
 import '../widgets/profit_truck_card.dart';
 import '../widgets/state_views.dart';
-import 'active_prices_page.dart';
+import '../widgets/unloading_schedule_banner.dart';
 
 enum _ProfitBoardFilter {
   all,
@@ -70,6 +72,9 @@ class _ProfitPageState extends State<ProfitPage> {
   final Map<String, Timer> _saveTimers = {};
   final Map<String, ({int goodId, GoodSellingInput input})> _pendingSaves = {};
   final Set<String> _savingKeys = {};
+  final Set<String> _recentlySavedKeys = {};
+  final Map<String, Timer> _savedBadgeTimers = {};
+  Timer? _searchDebounce;
 
   String _searchQuery = '';
   _ProfitBoardFilter _filter = _ProfitBoardFilter.all;
@@ -119,6 +124,11 @@ class _ProfitPageState extends State<ProfitPage> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
+    for (final timer in _savedBadgeTimers.values) {
+      timer.cancel();
+    }
+    _savedBadgeTimers.clear();
     AppNavigationController.instance.removeListener(_onNavigationChanged);
     AppNavigationController.instance.unregisterTabActions(AppTabIndex.profit);
     for (final timer in _saveTimers.values) {
@@ -266,6 +276,37 @@ class _ProfitPageState extends State<ProfitPage> {
     }
   }
 
+  void _onSearchInputChanged(String value, int sourceCount) {
+    _searchDebounce?.cancel();
+    if (value.trim().isEmpty || sourceCount <= 60) {
+      if (_searchQuery != value) {
+        setState(() => _searchQuery = value);
+      }
+      return;
+    }
+    _searchDebounce = Timer(const Duration(milliseconds: 140), () {
+      if (!mounted) return;
+      if (_searchQuery != value) {
+        setState(() => _searchQuery = value);
+      }
+    });
+  }
+
+  void _markRecentlySaved(String storageKey) {
+    if (!mounted) return;
+    _savedBadgeTimers.remove(storageKey)?.cancel();
+    setState(() => _recentlySavedKeys.add(storageKey));
+    if (widget.onSaveSellingPriceOverride != null) return;
+    _savedBadgeTimers[storageKey] = Timer(
+      const Duration(milliseconds: 1200),
+      () {
+        _savedBadgeTimers.remove(storageKey);
+        if (!mounted) return;
+        setState(() => _recentlySavedKeys.remove(storageKey));
+      },
+    );
+  }
+
   Future<void> _flushSave(String storageKey) async {
     _saveTimers.remove(storageKey)?.cancel();
     final pending = _pendingSaves.remove(storageKey);
@@ -289,13 +330,18 @@ class _ProfitPageState extends State<ProfitPage> {
           jednostka: pending.input.unit.storageKey,
         );
       }
+      _markRecentlySaved(storageKey);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Nie udało się zapisać ceny sprzedaży: $e'),
-          ),
-        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                'Nie udało się zapisać ceny sprzedaży: ${AppFormatters.cleanErrorMessage(e)}',
+              ),
+            ),
+          );
       }
     } finally {
       if (mounted) {
@@ -327,7 +373,7 @@ class _ProfitPageState extends State<ProfitPage> {
   }
 
   Future<void> _openCorrectionDialog(Truck truck) async {
-    final result = await showDialog<({String korekta, String notatka})>(
+    final result = await showAppDialog<({String korekta, String notatka})>(
       context: context,
       builder: (_) => TruckCorrectionDialog(
         truck: truck,
@@ -343,16 +389,18 @@ class _ProfitPageState extends State<ProfitPage> {
     }
 
     final hasValue = result.korekta.trim().isNotEmpty;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          hasValue
-              ? 'Zapisano korektę dla auta ${truck.id}'
-              : 'Usunięto korektę z auta ${truck.id}',
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            hasValue
+                ? 'Zapisano korektę dla auta ${truck.id}'
+                : 'Usunięto korektę z auta ${truck.id}',
+          ),
+          duration: const Duration(seconds: 2),
         ),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+      );
   }
 
   Future<void> _copyTruckProfitScreenshot(
@@ -387,21 +435,27 @@ class _ProfitPageState extends State<ProfitPage> {
       }
 
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Skopiowano screen zysku auta ${result.truck.id} do schowka',
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Skopiowano screen zysku auta ${result.truck.id} do schowka',
+            ),
+            duration: const Duration(seconds: 2),
           ),
-          duration: const Duration(seconds: 2),
-        ),
-      );
+        );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Nie udało się skopiować screena: $e'),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Nie udało się skopiować screena: ${AppFormatters.cleanErrorMessage(e)}',
+            ),
+          ),
+        );
     } finally {
       if (mounted) {
         setState(() => _copyingTruckId = null);
@@ -514,136 +568,116 @@ class _ProfitPageState extends State<ProfitPage> {
 
         return Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 18, 24, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+            ExpressivePageHeader(
+              icon: Icons.trending_up_rounded,
+              title: 'Kalkulator zysku',
+              subtitle:
+                  'Zysk na aucie i produkcie ze średniej ceny sprzedaży (brutto)',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 46,
-                        height: 46,
-                        decoration: BoxDecoration(
-                          color: scheme.primaryContainer,
-                          borderRadius: BorderRadius.circular(14),
+                  SizedBox(
+                    width: 290,
+                    child: ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _searchController,
+                      builder: (context, searchVal, _) => TextField(
+                        controller: _searchController,
+                        focusNode: _searchFocusNode,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: 'Szukaj auta, dostawcy, towaru...',
+                          prefixIcon: const Icon(Icons.search, size: 20),
+                          suffixIcon: searchVal.text.isNotEmpty
+                              ? IconButton(
+                                  tooltip: 'Wyczyść',
+                                  icon: const Icon(Icons.close, size: 18),
+                                  onPressed: () {
+                                    _searchController.clear();
+                                    _onSearchInputChanged(
+                                      '',
+                                      sourceTrucks.length,
+                                    );
+                                  },
+                                )
+                              : null,
                         ),
-                        child: Icon(
-                          Icons.trending_up_rounded,
-                          color: scheme.onPrimaryContainer,
-                          size: 24,
-                        ),
+                        onChanged: (v) =>
+                            _onSearchInputChanged(v, sourceTrucks.length),
                       ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Kalkulator zysku',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .headlineSmall
-                                  ?.copyWith(fontWeight: FontWeight.w800),
-                            ),
-                            Text(
-                              'Zysk na aucie i produkcie ze średniej ceny sprzedaży (brutto)',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodyMedium
-                                  ?.copyWith(color: scheme.onSurfaceVariant),
-                            ),
-                          ],
-                        ),
-                      ),
-                      SizedBox(
-                        width: 300,
-                        child: TextField(
-                          controller: _searchController,
-                          focusNode: _searchFocusNode,
-                          decoration: InputDecoration(
-                            isDense: true,
-                            hintText: 'Szukaj auta, dostawcy, towaru...',
-                            prefixIcon: const Icon(Icons.search, size: 20),
-                            suffixIcon: _searchQuery.isNotEmpty
-                                ? IconButton(
-                                    tooltip: 'Wyczyść',
-                                    icon: const Icon(Icons.close, size: 18),
-                                    onPressed: () {
-                                      _searchController.clear();
-                                      setState(() => _searchQuery = '');
-                                    },
-                                  )
-                                : null,
-                          ),
-                          onChanged: (v) => setState(() => _searchQuery = v),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      IconButton.filledTonal(
-                        tooltip: 'Odśwież (F5)',
-                        onPressed:
-                            widget.trucksOverride != null || repo.isLoading
-                                ? null
-                                : () => _refreshFromDatabase(repo),
-                        icon: repo.isLoading && widget.trucksOverride == null
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.refresh),
-                      ),
-                    ],
+                    ),
                   ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      ChoiceChip(
-                        label: Text('Wszystkie ($totalCount)'),
-                        selected: _filter == _ProfitBoardFilter.all,
-                        onSelected: (_) =>
-                            setState(() => _filter = _ProfitBoardFilter.all),
-                      ),
-                      ChoiceChip(
-                        label: Text('Tylko nierozliczone ($unsettledCount)'),
-                        selected: _filter == _ProfitBoardFilter.unsettled,
-                        onSelected: (_) => setState(
-                          () => _filter = _ProfitBoardFilter.unsettled,
-                        ),
-                      ),
-                      ChoiceChip(
-                        label: Text('Z wyliczonym zyskiem ($withProfitCount)'),
-                        selected: _filter == _ProfitBoardFilter.withProfit,
-                        onSelected: (_) => setState(
-                          () => _filter = _ProfitBoardFilter.withProfit,
-                        ),
-                      ),
-                      ChoiceChip(
-                        label: Text('Rozliczone ($readyCount)'),
-                        selected: _filter == _ProfitBoardFilter.readyOnly,
-                        onSelected: (_) => setState(
-                          () => _filter = _ProfitBoardFilter.readyOnly,
-                        ),
-                      ),
-                      ChoiceChip(
-                        label: Text('W drodze / dzisiaj ($activeCount)'),
-                        selected: _filter == _ProfitBoardFilter.activeOrToday,
-                        onSelected: (_) => setState(
-                          () => _filter = _ProfitBoardFilter.activeOrToday,
-                        ),
-                      ),
-                    ],
+                  const SizedBox(width: 10),
+                  IconButton.filledTonal(
+                    tooltip: 'Odśwież (F5)',
+                    onPressed:
+                        widget.trucksOverride != null || repo.isLoading
+                            ? null
+                            : () => _refreshFromDatabase(repo),
+                    icon: repo.isLoading && widget.trucksOverride == null
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh),
+                  ),
+                ],
+              ),
+              bottom: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ChoiceChip(
+                    label: Text('Wszystkie ($totalCount)'),
+                    selected: _filter == _ProfitBoardFilter.all,
+                    onSelected: (_) =>
+                        setState(() => _filter = _ProfitBoardFilter.all),
+                  ),
+                  ChoiceChip(
+                    label: Text('Tylko nierozliczone ($unsettledCount)'),
+                    selected: _filter == _ProfitBoardFilter.unsettled,
+                    onSelected: (_) => setState(
+                      () => _filter = _ProfitBoardFilter.unsettled,
+                    ),
+                  ),
+                  ChoiceChip(
+                    label: Text('Z wyliczonym zyskiem ($withProfitCount)'),
+                    selected: _filter == _ProfitBoardFilter.withProfit,
+                    onSelected: (_) => setState(
+                      () => _filter = _ProfitBoardFilter.withProfit,
+                    ),
+                  ),
+                  ChoiceChip(
+                    label: Text('Rozliczone ($readyCount)'),
+                    selected: _filter == _ProfitBoardFilter.readyOnly,
+                    onSelected: (_) => setState(
+                      () => _filter = _ProfitBoardFilter.readyOnly,
+                    ),
+                  ),
+                  ChoiceChip(
+                    label: Text('W drodze / dzisiaj ($activeCount)'),
+                    selected: _filter == _ProfitBoardFilter.activeOrToday,
+                    onSelected: (_) => setState(
+                      () => _filter = _ProfitBoardFilter.activeOrToday,
+                    ),
                   ),
                 ],
               ),
             ),
             Divider(height: 1, color: scheme.outlineVariant),
             Expanded(
-              child: _buildBody(context, scheme, repo, visibleTrucks, today),
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeOutCubic,
+                child: KeyedSubtree(
+                  key: ValueKey(
+                    '${_filter.name}:${visibleTrucks.isEmpty}:${widget.trucksOverride == null && repo.isLoading && !repo.hasLoadedOnce}:${repo.error != null && repo.trucks.isEmpty}',
+                  ),
+                  child: _buildBody(context, scheme, repo, visibleTrucks, today),
+                ),
+              ),
             ),
           ],
         );
@@ -701,12 +735,16 @@ class _ProfitPageState extends State<ProfitPage> {
         final truck = _effectiveTruck(visibleTrucks[index]);
         final inputs = _inputsForTruck(truck);
         final profitResult = calculateTruckProfit(truck: truck, inputs: inputs);
+        final nav = AppNavigationController.instance;
 
         return TruckProfitCard(
           key: ValueKey('profit_truck_${truck.id}'),
           result: profitResult,
           inputs: inputs,
           savingKeys: _savingKeys,
+          recentlySavedKeys: _recentlySavedKeys,
+          highlightToken: nav.profitHighlightSeq,
+          isArrivalHighlighted: nav.highlightedProfitTruckId == truck.id,
           today: today,
           isCopying: _copyingTruckId == truck.id,
           onGoodInputChanged: (goodIndex, updated, {bool immediate = false}) {
@@ -722,11 +760,11 @@ class _ProfitPageState extends State<ProfitPage> {
           onEditCorrection: () => _openCorrectionDialog(truck),
           onCopyScreenshot: () =>
               _copyTruckProfitScreenshot(profitResult, today),
-          onOpenDetails: () => showDialog(
+          onOpenDetails: () => showAppDialog(
             context: context,
             builder: (_) => ShowTruckDialog(truckId: truck.id),
           ),
-          onOpenCalculator: (goodIndex) => showDialog(
+          onOpenCalculator: (goodIndex) => showAppDialog(
             context: context,
             builder: (_) => CalculatePriceDialog(
               truck: truck,

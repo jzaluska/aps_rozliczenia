@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 /// Semantic delivery & customs status of a truck, used for dashboard counters,
 /// calendar color-coding, and table filtering.
 enum TruckStatus {
-  /// Both SAD and ZC 299/291 customs documents are completed.
+  /// SAD, ZC 299/291 customs documents, and truck arrival (`dojechalo`) are all completed.
   completed,
 
   /// In transit, but base shipping documents (`dok`) have not been sent yet.
@@ -144,6 +144,7 @@ class Truck {
     this.dok = false,
     this.sad = false,
     this.zc299291 = false,
+    this.dojechalo = false,
     this.czyKg = false,
     this.vatTransport = false,
     this.anulowane = false,
@@ -170,6 +171,7 @@ class Truck {
   final bool dok;
   final bool sad;
   final bool zc299291;
+  final bool dojechalo;
   final bool czyKg;
   final bool vatTransport;
   final bool anulowane;
@@ -189,7 +191,10 @@ class Truck {
   final String korektaNotatka;
   final List<GoodItem> goods;
 
-  bool get isInTransit => !anulowane && (!sad || !zc299291);
+  static final Expando<String> _goodsSummaryCache = Expando<String>();
+  static final Expando<String> _searchTextCache = Expando<String>();
+
+  bool get isInTransit => !anulowane && (!sad || !zc299291 || !dojechalo);
 
   bool get hasTransportInvoice => fvZaTransport.trim().isNotEmpty;
 
@@ -201,8 +206,43 @@ class Truck {
     return TruckStatus.readyInTransit;
   }
 
-  String get goodsSummary =>
+  String get goodsSummary => _goodsSummaryCache[this] ??=
       goods.map((g) => g.towar).where((t) => t.isNotEmpty).join(', ');
+
+  String get _searchText => _searchTextCache[this] ??=
+      '${id.toLowerCase()}\u0000'
+      '${nrRejAuta.toLowerCase()}\u0000'
+      '${dostawca.toLowerCase()}\u0000'
+      '${firmaTransportowa.toLowerCase()}\u0000'
+      '${uwagi.toLowerCase()}\u0000'
+      '${nrPz.toLowerCase()}\u0000'
+      '${goodsSummary.toLowerCase()}';
+
+  bool matchesSearch(
+    String lowerTrimmedQuery, {
+    bool includeTransportAndNotes = false,
+    bool includePz = false,
+  }) {
+    if (lowerTrimmedQuery.isEmpty) return true;
+    if (includeTransportAndNotes && includePz) {
+      return _searchText.contains(lowerTrimmedQuery);
+    }
+    if (id.toLowerCase().contains(lowerTrimmedQuery) ||
+        nrRejAuta.toLowerCase().contains(lowerTrimmedQuery) ||
+        dostawca.toLowerCase().contains(lowerTrimmedQuery) ||
+        goodsSummary.toLowerCase().contains(lowerTrimmedQuery)) {
+      return true;
+    }
+    if (includeTransportAndNotes &&
+        (firmaTransportowa.toLowerCase().contains(lowerTrimmedQuery) ||
+            uwagi.toLowerCase().contains(lowerTrimmedQuery))) {
+      return true;
+    }
+    if (includePz && nrPz.toLowerCase().contains(lowerTrimmedQuery)) {
+      return true;
+    }
+    return false;
+  }
 
   int get totalPalettes => goods.fold<int>(
         0,
@@ -217,6 +257,7 @@ class Truck {
       dok: parseBool(row['dok']),
       sad: parseBool(row['sad']),
       zc299291: parseBool(row['zc_299_291']),
+      dojechalo: parseBool(row['dojechalo']),
       czyKg: parseBool(row['czy_kg']),
       vatTransport: parseBool(row['vat_transport'] ?? row['czy_wnt']),
       anulowane: parseBool(row['anulowane']),
@@ -249,6 +290,7 @@ class Truck {
       'dok' => dok ? '1' : '0',
       'sad' => sad ? '1' : '0',
       'zc_299_291' => zc299291 ? '1' : '0',
+      'dojechalo' => dojechalo ? '1' : '0',
       'czy_kg' => czyKg ? '1' : '0',
       'vat_transport' || 'czy_wnt' => vatTransport ? '1' : '0',
       'anulowane' => anulowane ? '1' : '0',
@@ -279,6 +321,7 @@ class Truck {
     bool? dok,
     bool? sad,
     bool? zc299291,
+    bool? dojechalo,
     bool? czyKg,
     bool? vatTransport,
     bool? anulowane,
@@ -305,6 +348,7 @@ class Truck {
       dok: dok ?? this.dok,
       sad: sad ?? this.sad,
       zc299291: zc299291 ?? this.zc299291,
+      dojechalo: dojechalo ?? this.dojechalo,
       czyKg: czyKg ?? this.czyKg,
       vatTransport: vatTransport ?? this.vatTransport,
       anulowane: anulowane ?? this.anulowane,
@@ -345,6 +389,7 @@ class Truck {
       'dok' => copyWith(dok: parseBool(value)),
       'sad' => copyWith(sad: parseBool(value)),
       'zc_299_291' => copyWith(zc299291: parseBool(value)),
+      'dojechalo' => copyWith(dojechalo: parseBool(value)),
       'czy_kg' => copyWith(czyKg: parseBool(value)),
       'vat_transport' || 'czy_wnt' => copyWith(vatTransport: parseBool(value)),
       'anulowane' => copyWith(anulowane: parseBool(value)),
@@ -393,6 +438,7 @@ bool truckDataEquals(Truck a, Truck b) {
       a.dok != b.dok ||
       a.sad != b.sad ||
       a.zc299291 != b.zc299291 ||
+      a.dojechalo != b.dojechalo ||
       a.czyKg != b.czyKg ||
       a.vatTransport != b.vatTransport ||
       a.anulowane != b.anulowane ||
@@ -455,12 +501,49 @@ DateTime? parseNullableDate(dynamic value) {
 
 final RegExp _truckIdLeadingDigitsRegex = RegExp(r'^(\d+)(.*)$');
 final RegExp _truckIdFallbackDigitsRegex = RegExp(r'(\d+)([^\d]*)$');
+final RegExp _truckIdWhitespaceRegex = RegExp(r'\s+');
+final RegExp _nextTruckIdRegex = RegExp(r'^(.*?)(\d+)$');
 
-({int number, String suffix, String prefix}) _parseTruckIdSortKey(String raw) {
+/// Pre-parsed numeric sort key for a truck identifier.
+class TruckIdSortKey implements Comparable<TruckIdSortKey> {
+  const TruckIdSortKey({
+    required this.number,
+    required this.suffix,
+    required this.prefix,
+    required this.rawLower,
+    required this.raw,
+  });
+
+  final int number;
+  final String suffix;
+  final String prefix;
+  final String rawLower;
+  final String raw;
+
+  @override
+  int compareTo(TruckIdSortKey other) {
+    if (number != other.number) return other.number.compareTo(number);
+    if (suffix != other.suffix) return other.suffix.compareTo(suffix);
+    if (prefix != other.prefix) return other.prefix.compareTo(prefix);
+    final lowerCmp = other.rawLower.compareTo(rawLower);
+    if (lowerCmp != 0) return lowerCmp;
+    return other.raw.compareTo(raw);
+  }
+}
+
+TruckIdSortKey parseTruckIdSortKey(String raw) {
   final trimmed = raw.trim();
-  if (trimmed.isEmpty) return (number: -1, suffix: '', prefix: '');
+  if (trimmed.isEmpty) {
+    return TruckIdSortKey(
+      number: -1,
+      suffix: '',
+      prefix: '',
+      rawLower: '',
+      raw: raw,
+    );
+  }
 
-  final firstToken = trimmed.split(RegExp(r'\s+')).first;
+  final firstToken = trimmed.split(_truckIdWhitespaceRegex).first;
   final segments = firstToken.split('-');
 
   // Scan hyphen-separated segments from right to left so IDs with letter
@@ -479,10 +562,12 @@ final RegExp _truckIdFallbackDigitsRegex = RegExp(r'(\d+)([^\d]*)$');
               ? extraSegments
               : '$trailingInSegment-$extraSegments');
       final prefix = i > 0 ? segments.sublist(0, i).join('-') : '';
-      return (
+      return TruckIdSortKey(
         number: number,
         suffix: suffix.toLowerCase(),
         prefix: prefix.toLowerCase(),
+        rawLower: trimmed.toLowerCase(),
+        raw: raw,
       );
     }
   }
@@ -493,33 +578,87 @@ final RegExp _truckIdFallbackDigitsRegex = RegExp(r'(\d+)([^\d]*)$');
     final number = int.tryParse(fallback.group(1)!) ?? -1;
     final suffix = (fallback.group(2) ?? '').toLowerCase();
     final prefix = firstToken.substring(0, fallback.start).toLowerCase();
-    return (number: number, suffix: suffix, prefix: prefix);
+    return TruckIdSortKey(
+      number: number,
+      suffix: suffix,
+      prefix: prefix,
+      rawLower: trimmed.toLowerCase(),
+      raw: raw,
+    );
   }
 
-  return (number: -1, suffix: '', prefix: firstToken.toLowerCase());
+  return TruckIdSortKey(
+    number: -1,
+    suffix: '',
+    prefix: firstToken.toLowerCase(),
+    rawLower: trimmed.toLowerCase(),
+    raw: raw,
+  );
+}
+
+/// Sorts [trucks] in place numerically descending by ID using a Schwarzian
+/// transform so sort keys are parsed once per truck (`O(N)` instead of `O(N log N)`).
+void sortTrucksByIdDesc(List<Truck> trucks) {
+  if (trucks.length <= 1) return;
+  final keyed = [
+    for (final truck in trucks)
+      (truck: truck, key: parseTruckIdSortKey(truck.id)),
+  ]..sort((a, b) => a.key.compareTo(b.key));
+  for (var i = 0; i < keyed.length; i++) {
+    trucks[i] = keyed[i].truck;
+  }
+}
+
+/// Suggests the next unused sequential truck ID (e.g. `A-142` -> `A-143`).
+String suggestNextTruckId(List<Truck> trucks) {
+  if (trucks.isEmpty) return 'A-1';
+  final existingLower = <String>{};
+  String? bestPrefix;
+  var bestNumber = -1;
+  var bestPadWidth = 0;
+
+  for (final truck in trucks) {
+    final id = truck.id.trim();
+    if (id.isEmpty) continue;
+    existingLower.add(id.toLowerCase());
+
+    final key = parseTruckIdSortKey(id);
+    if (key.number < 0) continue;
+
+    final match = _nextTruckIdRegex.firstMatch(id);
+    final rawPrefix = match?.group(1) ??
+        (key.prefix.isNotEmpty ? '${key.prefix.toUpperCase()}-' : 'A-');
+    final digitsRaw = match?.group(2) ?? '';
+    final padWidth =
+        digitsRaw.length > 1 && digitsRaw.startsWith('0') ? digitsRaw.length : 0;
+
+    if (key.number > bestNumber) {
+      bestNumber = key.number;
+      bestPrefix = rawPrefix;
+      bestPadWidth = padWidth;
+    }
+  }
+
+  if (bestNumber < 0) return 'A-1';
+  final prefix = bestPrefix ?? 'A-';
+  var nextNum = bestNumber + 1;
+  while (true) {
+    final numText = bestPadWidth > 0
+        ? nextNum.toString().padLeft(bestPadWidth, '0')
+        : nextNum.toString();
+    final candidate = '$prefix$numText';
+    if (!existingLower.contains(candidate.toLowerCase())) {
+      return candidate;
+    }
+    nextNum++;
+  }
 }
 
 /// Sorts truck IDs numerically by their sequence number (e.g. `A-29` > `A-28C` >
 /// `A-28B` > `A-28A` > `A-28` > `A-27` and `2025-12` > `2025-2`) so newest
 /// shipments appear first instead of lexicographical order.
-int compareTruckIdsDesc(String a, String b) {
-  final keyA = _parseTruckIdSortKey(a);
-  final keyB = _parseTruckIdSortKey(b);
-
-  if (keyA.number != keyB.number) {
-    return keyB.number.compareTo(keyA.number);
-  }
-  if (keyA.suffix != keyB.suffix) {
-    return keyB.suffix.compareTo(keyA.suffix);
-  }
-  if (keyA.prefix != keyB.prefix) {
-    return keyB.prefix.compareTo(keyA.prefix);
-  }
-
-  final lowerCmp = b.toLowerCase().compareTo(a.toLowerCase());
-  if (lowerCmp != 0) return lowerCmp;
-  return b.compareTo(a);
-}
+int compareTruckIdsDesc(String a, String b) =>
+    parseTruckIdSortKey(a).compareTo(parseTruckIdSortKey(b));
 
 /// Material You friendly status palette used across dashboard, calendar, and badges.
 extension TruckStatusUi on TruckStatus {

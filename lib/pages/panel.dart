@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../dialogs/add_truck.dart';
 import '../dialogs/show_truck.dart';
 import '../models/truck.dart';
 import '../state/app_navigation.dart';
+import '../state/app_settings.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
 import '../widgets/calendar_widget.dart';
@@ -55,8 +58,8 @@ class InfoCard extends StatelessWidget {
 
     return Expanded(
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutBack,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
         decoration: BoxDecoration(
           color: containerColor,
           borderRadius: radius,
@@ -141,7 +144,12 @@ enum _DashboardFilter {
 
 /// Main desktop dashboard showing active shipments, status KPI cards, and calendar.
 class PanelWidget extends StatefulWidget {
-  const PanelWidget({super.key});
+  const PanelWidget({
+    super.key,
+    this.settingsController,
+  });
+
+  final AppSettingsController? settingsController;
 
   @override
   State<PanelWidget> createState() => _PanelWidgetState();
@@ -150,8 +158,12 @@ class PanelWidget extends StatefulWidget {
 class _PanelWidgetState extends State<PanelWidget> {
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
+  Timer? _searchDebounce;
   String _searchQuery = '';
   _DashboardFilter _filter = _DashboardFilter.all;
+  double? _dragSplitRatio;
+  bool _isDividerHovered = false;
+  bool _isDraggingDivider = false;
 
   List<Truck>? _cachedKpiTrucks;
   ({int autaWDrodze, int brakDokumentow, int brakFvZaTransport, int gotoweWDrodze})?
@@ -184,10 +196,29 @@ class _PanelWidgetState extends State<PanelWidget> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     AppNavigationController.instance.unregisterTabActions(AppTabIndex.panel);
     _searchFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onSearchInputChanged(String value) {
+    _searchDebounce?.cancel();
+    if (value.isEmpty || TruckRepository.instance.trucks.length <= 60) {
+      if (_searchQuery != value) {
+        setState(() => _searchQuery = value);
+      } else {
+        setState(() {});
+      }
+      return;
+    }
+    setState(() {});
+    _searchDebounce = Timer(const Duration(milliseconds: 140), () {
+      if (mounted && _searchQuery != value) {
+        setState(() => _searchQuery = value);
+      }
+    });
   }
 
   void _toggleFilter(_DashboardFilter target) {
@@ -253,10 +284,7 @@ class _PanelWidgetState extends State<PanelWidget> {
       if (!matchesStatus) return false;
       if (q.isEmpty) return true;
 
-      return t.id.toLowerCase().contains(q) ||
-          t.nrRejAuta.toLowerCase().contains(q) ||
-          t.dostawca.toLowerCase().contains(q) ||
-          t.goodsSummary.toLowerCase().contains(q);
+      return t.matchesSearch(q);
     }).toList();
 
     _cachedFilterTrucks = trucks;
@@ -270,9 +298,10 @@ class _PanelWidgetState extends State<PanelWidget> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final repo = TruckRepository.instance;
+    final settings = widget.settingsController ?? AppSettingsController.instance;
 
     return ListenableBuilder(
-      listenable: repo,
+      listenable: Listenable.merge([repo, settings]),
       builder: (context, _) {
         final trucks = repo.trucks;
         final kpis = _computeKpis(trucks);
@@ -282,162 +311,227 @@ class _PanelWidgetState extends State<PanelWidget> {
         final gotoweWDrodze = kpis.gotoweWDrodze;
 
         final visibleTrucks = _applyFilters(trucks);
+        final splitRatio = _dragSplitRatio ?? settings.panelSplitRatio;
 
-        return Padding(
-          padding: const EdgeInsets.all(20),
-          child: Row(
-            children: [
-              // Left column: searchable shipment list
-              Expanded(
-                flex: 5,
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _searchController,
-                            focusNode: _searchFocusNode,
-                            decoration: InputDecoration(
-                              isDense: true,
-                              hintText: 'Szukaj auta, nr rej., dostawcy lub towaru...',
-                              prefixIcon: const Icon(Icons.search, size: 20),
-                              suffixIcon: _searchQuery.isNotEmpty
-                                  ? IconButton(
-                                      tooltip: 'Wyczyść',
-                                      icon: const Icon(Icons.close, size: 18),
-                                      onPressed: () {
-                                        _searchController.clear();
-                                        setState(() => _searchQuery = '');
-                                      },
-                                    )
-                                  : null,
-                            ),
-                            onChanged: (v) => setState(() => _searchQuery = v),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        IconButton.filledTonal(
-                          tooltip: 'Odśwież (F5)',
-                          onPressed: repo.isLoading ? null : () => repo.refresh(),
-                          icon: repo.isLoading
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : const Icon(Icons.refresh),
-                        ),
-                        const SizedBox(width: 8),
-                        FilledButton.icon(
-                          onPressed: () {
-                            showDialog(
-                              context: context,
-                              builder: (_) => const AddTruckDialog(),
-                            );
-                          },
-                          icon: const Icon(Icons.add),
-                          label: const Text('Dodaj'),
-                        ),
-                      ],
+        final leftColumn = Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _searchController,
+                    focusNode: _searchFocusNode,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText:
+                          'Szukaj auta, nr rej., dostawcy lub towaru...',
+                      prefixIcon: const Icon(Icons.search, size: 20),
+                      suffixIcon: _searchController.text.isNotEmpty
+                          ? IconButton(
+                              tooltip: 'Wyczyść',
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () {
+                                _searchDebounce?.cancel();
+                                _searchController.clear();
+                                setState(() => _searchQuery = '');
+                              },
+                            )
+                          : null,
                     ),
-                    if (_filter != _DashboardFilter.all) ...[
-                      const SizedBox(height: 8),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: InputChip(
-                          label: Text('Filtr aktywny (${visibleTrucks.length})'),
-                          onDeleted: () => setState(() => _filter = _DashboardFilter.all),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 12),
-                    Expanded(
-                      child: _buildTruckList(context, scheme, repo, visibleTrucks),
-                    ),
-                  ],
+                    onChanged: _onSearchInputChanged,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 20),
-              // Right column: KPI cards + unloading calendar
-              Expanded(
-                flex: 6,
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        InfoCard(
-                          title: 'Auta w drodze',
-                          count: autaWDrodze,
-                          icon: Icons.local_shipping_outlined,
-                          containerColor: scheme.primaryContainer,
-                          onContainerColor: scheme.onPrimaryContainer,
-                          isSelected: _filter == _DashboardFilter.inTransit,
-                          inlineLayout: true,
-                          onTap: () => _toggleFilter(_DashboardFilter.inTransit),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    IntrinsicHeight(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          InfoCard(
-                            title: 'Brak FV za transport',
-                            count: brakFvZaTransport,
-                            icon: TruckStatus.missingTransportInvoice.icon,
-                            containerColor:
-                                TruckStatus.missingTransportInvoice.containerColor(scheme),
-                            onContainerColor:
-                                TruckStatus.missingTransportInvoice.onContainerColor(scheme),
-                            isSelected:
-                                _filter == _DashboardFilter.missingTransportInvoice,
-                            onTap: () =>
-                                _toggleFilter(_DashboardFilter.missingTransportInvoice),
-                          ),
-                          const SizedBox(width: 10),
-                          InfoCard(
-                            title: 'Niewysłane dokumenty',
-                            count: brakDokumentow,
-                            icon: TruckStatus.missingDocs.icon,
-                            containerColor: TruckStatus.missingDocs.containerColor(scheme),
-                            onContainerColor:
-                                TruckStatus.missingDocs.onContainerColor(scheme),
-                            isSelected: _filter == _DashboardFilter.missingDocs,
-                            onTap: () => _toggleFilter(_DashboardFilter.missingDocs),
-                          ),
-                          const SizedBox(width: 10),
-                          InfoCard(
-                            title: 'Gotowe, w drodze',
-                            count: gotoweWDrodze,
-                            icon: TruckStatus.readyInTransit.icon,
-                            containerColor:
-                                TruckStatus.readyInTransit.containerColor(scheme),
-                            onContainerColor:
-                                TruckStatus.readyInTransit.onContainerColor(scheme),
-                            isSelected: _filter == _DashboardFilter.readyInTransit,
-                            onTap: () => _toggleFilter(_DashboardFilter.readyInTransit),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    const Expanded(
-                      child: Card(
-                        clipBehavior: Clip.antiAlias,
-                        elevation: 2,
-                        margin: EdgeInsets.zero,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.all(Radius.circular(20)),
-                        ),
-                        child: CalendarWidget(appointmentDisplayCount: 3),
-                      ),
-                    ),
-                  ],
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  tooltip: 'Odśwież (F5)',
+                  onPressed: repo.isLoading ? null : () => repo.refresh(),
+                  icon: repo.isLoading
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.refresh),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: () {
+                    showAppDialog(
+                      context: context,
+                      builder: (_) => const AddTruckDialog(),
+                    );
+                  },
+                  icon: const Icon(Icons.add),
+                  label: const Text('Dodaj'),
+                ),
+              ],
+            ),
+            if (_filter != _DashboardFilter.all) ...[
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: InputChip(
+                  label: Text('Filtr aktywny (${visibleTrucks.length})'),
+                  onDeleted: () =>
+                      setState(() => _filter = _DashboardFilter.all),
                 ),
               ),
             ],
+            const SizedBox(height: 12),
+            Expanded(
+              child: _buildTruckList(context, scheme, repo, visibleTrucks),
+            ),
+          ],
+        );
+
+        return Padding(
+          padding: const EdgeInsets.all(20),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              const handleWidth = 18.0;
+              final totalWidth = constraints.maxWidth;
+              final totalHeight = constraints.maxHeight;
+              final displayAppointments = totalHeight >= 860 ? 4 : 3;
+
+              final rightColumn = Column(
+                children: [
+                  Row(
+                    children: [
+                      InfoCard(
+                        title: 'Auta w drodze',
+                        count: autaWDrodze,
+                        icon: Icons.local_shipping_outlined,
+                        containerColor: scheme.primaryContainer,
+                        onContainerColor: scheme.onPrimaryContainer,
+                        isSelected: _filter == _DashboardFilter.inTransit,
+                        inlineLayout: true,
+                        onTap: () => _toggleFilter(_DashboardFilter.inTransit),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        InfoCard(
+                          title: 'Brak FV za transport',
+                          count: brakFvZaTransport,
+                          icon: TruckStatus.missingTransportInvoice.icon,
+                          containerColor: TruckStatus.missingTransportInvoice
+                              .containerColor(scheme),
+                          onContainerColor: TruckStatus.missingTransportInvoice
+                              .onContainerColor(scheme),
+                          isSelected:
+                              _filter == _DashboardFilter.missingTransportInvoice,
+                          onTap: () => _toggleFilter(
+                            _DashboardFilter.missingTransportInvoice,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        InfoCard(
+                          title: 'Niewysłane dokumenty',
+                          count: brakDokumentow,
+                          icon: TruckStatus.missingDocs.icon,
+                          containerColor:
+                              TruckStatus.missingDocs.containerColor(scheme),
+                          onContainerColor:
+                              TruckStatus.missingDocs.onContainerColor(scheme),
+                          isSelected: _filter == _DashboardFilter.missingDocs,
+                          onTap: () =>
+                              _toggleFilter(_DashboardFilter.missingDocs),
+                        ),
+                        const SizedBox(width: 10),
+                        InfoCard(
+                          title: 'Gotowe, w drodze',
+                          count: gotoweWDrodze,
+                          icon: TruckStatus.readyInTransit.icon,
+                          containerColor:
+                              TruckStatus.readyInTransit.containerColor(scheme),
+                          onContainerColor: TruckStatus.readyInTransit
+                              .onContainerColor(scheme),
+                          isSelected:
+                              _filter == _DashboardFilter.readyInTransit,
+                          onTap: () =>
+                              _toggleFilter(_DashboardFilter.readyInTransit),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: Card(
+                      clipBehavior: Clip.antiAlias,
+                      elevation: 2,
+                      margin: EdgeInsets.zero,
+                      shape: const RoundedRectangleBorder(
+                        borderRadius: BorderRadius.all(Radius.circular(20)),
+                      ),
+                      child: CalendarWidget(
+                        appointmentDisplayCount: displayAppointments,
+                      ),
+                    ),
+                  ),
+                ],
+              );
+
+              final usableWidth =
+                  (totalWidth - handleWidth).clamp(200.0, double.infinity);
+              final leftWidth = usableWidth * splitRatio;
+              final rightWidth = usableWidth - leftWidth;
+
+              return Row(
+                children: [
+                  SizedBox(width: leftWidth, child: leftColumn),
+                  _PanelSplitHandle(
+                    key: const ValueKey('panel_split_handle'),
+                    width: handleWidth,
+                    isActive: _isDividerHovered || _isDraggingDivider,
+                    onHoverChanged: (hovered) {
+                      if (_isDividerHovered != hovered) {
+                        setState(() => _isDividerHovered = hovered);
+                      }
+                    },
+                    onDragStart: () {
+                      setState(() {
+                        _isDraggingDivider = true;
+                        _dragSplitRatio = settings.panelSplitRatio;
+                      });
+                    },
+                    onDragUpdate: (dx) {
+                      if (usableWidth <= 0) return;
+                      final current =
+                          _dragSplitRatio ?? settings.panelSplitRatio;
+                      final next = (current + dx / usableWidth).clamp(
+                        AppSettingsController.minPanelSplitRatio,
+                        AppSettingsController.maxPanelSplitRatio,
+                      );
+                      setState(() => _dragSplitRatio = next);
+                    },
+                    onDragEnd: () {
+                      final finalRatio = _dragSplitRatio;
+                      setState(() {
+                        _isDraggingDivider = false;
+                        _dragSplitRatio = null;
+                      });
+                      if (finalRatio != null) {
+                        settings.setPanelSplitRatio(finalRatio);
+                      }
+                    },
+                    onReset: () {
+                      setState(() {
+                        _isDraggingDivider = false;
+                        _dragSplitRatio = null;
+                      });
+                      settings.setPanelSplitRatio(
+                        AppSettingsController.defaultPanelSplitRatio,
+                      );
+                    },
+                  ),
+                  SizedBox(width: rightWidth, child: rightColumn),
+                ],
+              );
+            },
           ),
         );
       },
@@ -507,7 +601,7 @@ class _PanelWidgetState extends State<PanelWidget> {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: () {
-              showDialog(
+              showAppDialog(
                 context: context,
                 builder: (_) => ShowTruckDialog(truckId: truck.id),
               );
@@ -738,6 +832,67 @@ class _PanelWidgetState extends State<PanelWidget> {
           ),
         );
       },
+    );
+  }
+}
+
+class _PanelSplitHandle extends StatelessWidget {
+  const _PanelSplitHandle({
+    super.key,
+    required this.width,
+    required this.isActive,
+    required this.onHoverChanged,
+    required this.onDragStart,
+    required this.onDragUpdate,
+    required this.onDragEnd,
+    required this.onReset,
+  });
+
+  final double width;
+  final bool isActive;
+  final ValueChanged<bool> onHoverChanged;
+  final VoidCallback onDragStart;
+  final ValueChanged<double> onDragUpdate;
+  final VoidCallback onDragEnd;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: 'Przeciągnij, aby zmienić szerokość (dwuklik resetuje)',
+      waitDuration: const Duration(milliseconds: 500),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.resizeColumn,
+        onEnter: (_) => onHoverChanged(true),
+        onExit: (_) => onHoverChanged(false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragStart: (_) => onDragStart(),
+          onHorizontalDragUpdate: (details) => onDragUpdate(details.delta.dx),
+          onHorizontalDragEnd: (_) => onDragEnd(),
+          onHorizontalDragCancel: onDragEnd,
+          onDoubleTap: onReset,
+          child: SizedBox(
+            width: width,
+            height: double.infinity,
+            child: Center(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                curve: Curves.easeOutCubic,
+                width: isActive ? 4 : 3,
+                height: isActive ? 54 : 34,
+                decoration: BoxDecoration(
+                  color: isActive
+                      ? scheme.primary.withValues(alpha: 0.72)
+                      : scheme.outlineVariant.withValues(alpha: 0.75),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

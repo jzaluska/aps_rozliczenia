@@ -33,6 +33,7 @@ class TruckRepository extends ChangeNotifier {
   DateTime? _lastSyncedAt;
   Future<void>? _inFlightLoad;
   Timer? _backgroundSyncTimer;
+  bool _backgroundSyncPaused = false;
 
   List<Truck> get trucks => _trucks;
   bool get isLoading => _isLoading;
@@ -165,8 +166,22 @@ class TruckRepository extends ChangeNotifier {
   }) {
     _backgroundSyncTimer?.cancel();
     _backgroundSyncTimer = Timer.periodic(interval, (_) {
+      if (_backgroundSyncPaused) return;
       unawaited(checkForUpdatesInBackground());
     });
+  }
+
+  /// Pauses/resumes background sync polling (e.g. when desktop window is minimized).
+  void setBackgroundSyncPaused(bool paused) {
+    if (_backgroundSyncPaused == paused) return;
+    _backgroundSyncPaused = paused;
+    if (!paused && _backgroundSyncTimer != null) {
+      final last = _lastSyncedAt;
+      if (last == null ||
+          DateTime.now().difference(last) >= const Duration(seconds: 15)) {
+        unawaited(checkForUpdatesInBackground());
+      }
+    }
   }
 
   /// Stops periodic background synchronization.
@@ -261,8 +276,8 @@ class TruckRepository extends ChangeNotifier {
     }
   }
 
-  /// Saves a good's average gross selling price and unit to MySQL and updates
-  /// the cached truck list in place without triggering a full reload.
+  /// Optimistically saves a good's average gross selling price and unit to MySQL
+  /// and updates the cached truck list immediately (rolling back on error).
   Future<void> updateGoodSellingPrice({
     required int goodId,
     required String cenaSprzedazy,
@@ -270,14 +285,10 @@ class TruckRepository extends ChangeNotifier {
   }) async {
     final normalizedUnit = jednostka == 'op' ? 'op' : 'kg';
     final normalizedPrice = cenaSprzedazy.trim();
-    await _db.updateGoodSellingPrice(
-      goodId: goodId,
-      cenaSprzedazy: normalizedPrice,
-      jednostka: normalizedUnit,
-    );
 
+    final previous = _trucks;
     var changed = false;
-    final nextTrucks = <Truck>[];
+    final optimistic = <Truck>[];
     for (final truck in _trucks) {
       var truckChanged = false;
       final nextGoods = <GoodItem>[];
@@ -295,12 +306,27 @@ class TruckRepository extends ChangeNotifier {
           nextGoods.add(good);
         }
       }
-      nextTrucks.add(truckChanged ? truck.copyWith(goods: nextGoods) : truck);
+      optimistic.add(truckChanged ? truck.copyWith(goods: nextGoods) : truck);
     }
 
     if (changed) {
-      _trucks = nextTrucks;
+      _trucks = optimistic;
       notifyListeners();
+    }
+
+    try {
+      await _db.updateGoodSellingPrice(
+        goodId: goodId,
+        cenaSprzedazy: normalizedPrice,
+        jednostka: normalizedUnit,
+      );
+      _lastSyncedAt = DateTime.now();
+    } catch (_) {
+      if (changed) {
+        _trucks = previous;
+        notifyListeners();
+      }
+      rethrow;
     }
   }
 
@@ -370,7 +396,8 @@ class TruckRepository extends ChangeNotifier {
   }
 
   /// Atomically saves a PZ-derived average gross selling price on [goodId]
-  /// and optionally links [nrPz] to [truckId], updating in-memory state immediately.
+  /// and optionally links [nrPz] to [truckId], updating in-memory state
+  /// optimistically and rolling back on DB failure.
   Future<void> savePzSellingPrice({
     required String truckId,
     required int goodId,
@@ -382,19 +409,12 @@ class TruckRepository extends ChangeNotifier {
     final normalizedPrice = cenaSprzedazy.trim();
     final normalizedPz = nrPz?.trim();
 
-    await _db.savePzSellingPrice(
-      truckId: truckId,
-      goodId: goodId,
-      cenaSprzedazy: normalizedPrice,
-      jednostka: normalizedUnit,
-      nrPz: normalizedPz,
-    );
-
+    final previous = _trucks;
     var changed = false;
-    final nextTrucks = <Truck>[];
+    final optimistic = <Truck>[];
     for (final truck in _trucks) {
       if (truck.id != truckId) {
-        nextTrucks.add(truck);
+        optimistic.add(truck);
         continue;
       }
       changed = true;
@@ -408,7 +428,7 @@ class TruckRepository extends ChangeNotifier {
           else
             good,
       ];
-      nextTrucks.add(
+      optimistic.add(
         truck.copyWith(
           nrPz: normalizedPz ?? truck.nrPz,
           goods: nextGoods,
@@ -417,14 +437,50 @@ class TruckRepository extends ChangeNotifier {
     }
 
     if (changed) {
-      _trucks = nextTrucks;
+      _trucks = optimistic;
       notifyListeners();
+    }
+
+    try {
+      await _db.savePzSellingPrice(
+        truckId: truckId,
+        goodId: goodId,
+        cenaSprzedazy: normalizedPrice,
+        jednostka: normalizedUnit,
+        nrPz: normalizedPz,
+      );
+      _lastSyncedAt = DateTime.now();
+    } catch (_) {
+      if (changed) {
+        _trucks = previous;
+        notifyListeners();
+      }
+      rethrow;
     }
   }
 
   Future<void> deleteTruck(String truckId) async {
     await _db.deleteTruck(truckId);
     _trucks = _trucks.where((t) => t.id != truckId).toList();
+    notifyListeners();
+  }
+
+  /// Replaces in-memory repository state cleanly for deterministic widget tests
+  /// without opening real MySQL TCP sockets against `%APPDATA%`.
+  @visibleForTesting
+  void setTestState({
+    List<Truck> trucks = const [],
+    bool hasLoadedOnce = true,
+    bool isLoading = false,
+    String? error,
+  }) {
+    stopBackgroundSync();
+    _inFlightLoad = null;
+    _trucks = trucks;
+    _hasLoadedOnce = hasLoadedOnce;
+    _isLoading = isLoading;
+    _error = error;
+    _lastSyncedAt = hasLoadedOnce ? DateTime.now() : null;
     notifyListeners();
   }
 }

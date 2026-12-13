@@ -368,6 +368,18 @@ void main() {
       await tester.tap(clearBtn);
       await tester.pumpAndSettle();
 
+      // Canceling preserves existing Symfonia configuration
+      expect(find.text('Usunąć konfigurację Symfonia (ODBC)?'), findsOneWidget);
+      await tester.tap(find.text('Anuluj'));
+      await tester.pumpAndSettle();
+      expect(find.text('Symfonia (ODBC) jest skonfigurowana'), findsOneWidget);
+
+      // Confirming removal clears config and deletes DPAPI file
+      await tester.tap(clearBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Usuń'));
+      await tester.pumpAndSettle();
+
       expect(
         find.text('Brak konfiguracji Symfonia (ODBC)'),
         findsOneWidget,
@@ -704,6 +716,13 @@ void main() {
         'aps2026',
       );
       await tester.tap(find.text('Zapisz plik'));
+      await tester.runAsync(() async {
+        final deadline = DateTime.now().add(const Duration(seconds: 15));
+        while (!exportFile.existsSync() && DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await tester.pump();
+        }
+      });
       await tester.pumpAndSettle();
 
       expect(exportFile.existsSync(), isTrue);
@@ -735,6 +754,9 @@ void main() {
       expect(dstDb.isConfigured, isFalse);
 
       await tester.tap(find.text('Importuj'));
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
       await tester.pumpAndSettle();
 
       expect(find.text('Importuj ustawienia z pliku'), findsOneWidget);
@@ -743,6 +765,18 @@ void main() {
         'aps2026',
       );
       await tester.tap(find.text('Odblokuj'));
+      await tester.runAsync(() async {
+        final deadline = DateTime.now().add(const Duration(seconds: 15));
+        while (DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          if (tester.any(
+            find.textContaining('Symfonia (ODBC — połączenie bezpośrednie:'),
+          )) {
+            break;
+          }
+          await tester.pump();
+        }
+      });
       await tester.pumpAndSettle();
 
       expect(

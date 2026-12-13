@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../dialogs/calculate_price.dart';
@@ -8,50 +10,12 @@ import '../state/app_navigation.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
 import '../utils/price_calculator.dart';
+import '../widgets/expressive.dart';
 import '../widgets/produce_icon.dart';
 import '../widgets/state_views.dart';
+import '../widgets/unloading_schedule_banner.dart';
 
-/// Returns true when [date] falls on the same local calendar day as [reference].
-bool isSameCalendarDay(DateTime? date, DateTime reference) {
-  if (date == null) return false;
-  final local = date.toLocal();
-  return local.year == reference.year &&
-      local.month == reference.month &&
-      local.day == reference.day;
-}
-
-/// Returns true when [date] falls strictly after the local calendar day of [reference].
-bool isFutureCalendarDay(DateTime? date, DateTime reference) {
-  if (date == null) return false;
-  final local = date.toLocal();
-  final refDay = DateTime(reference.year, reference.month, reference.day);
-  final dateDay = DateTime(local.year, local.month, local.day);
-  return dateDay.isAfter(refDay);
-}
-
-/// Returns true when a non-cancelled truck has an unloading date on [reference].
-bool isTruckFromToday(Truck truck, {DateTime? now}) {
-  if (truck.anulowane) return false;
-  final today = (now ?? DateTime.now()).toLocal();
-  return isSameCalendarDay(truck.dataRozladunku, today);
-}
-
-/// Returns true when a non-cancelled truck is still en route for price-board display:
-/// either its unloading date is still in the future (even if dok, SAD, and ZC
-/// are already completed) or its customs clearance is still pending.
-bool isTruckInTransitForPrices(Truck truck, {DateTime? now}) {
-  if (truck.anulowane) return false;
-  final today = (now ?? DateTime.now()).toLocal();
-  return isFutureCalendarDay(truck.dataRozladunku, today) || truck.isInTransit;
-}
-
-/// Returns true for non-cancelled trucks that are currently in transit (future unloading date
-/// or pending customs clearance) or unloading today.
-bool isTruckActiveOrToday(Truck truck, {DateTime? now}) {
-  if (truck.anulowane) return false;
-  return isTruckInTransitForPrices(truck, now: now) ||
-      isTruckFromToday(truck, now: now);
-}
+export '../widgets/unloading_schedule_banner.dart';
 
 enum _PriceBoardFilter { todayOnly, inTransitOnly, all }
 
@@ -81,6 +45,7 @@ class ActivePricesPage extends StatefulWidget {
 class _ActivePricesPageState extends State<ActivePricesPage> {
   final TextEditingController _searchController = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode();
+  Timer? _searchDebounce;
   String _searchQuery = '';
 
   /// Explicit user tab choice. While `null`, defaults to "Dzisiaj" when at least
@@ -124,11 +89,28 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     AppNavigationController.instance
         .unregisterTabActions(AppTabIndex.activePrices);
     _searchFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onSearchInputChanged(String value, int sourceCount) {
+    _searchDebounce?.cancel();
+    if (value.trim().isEmpty || sourceCount <= 60) {
+      if (_searchQuery != value) {
+        setState(() => _searchQuery = value);
+      }
+      return;
+    }
+    _searchDebounce = Timer(const Duration(milliseconds: 140), () {
+      if (!mounted) return;
+      if (_searchQuery != value) {
+        setState(() => _searchQuery = value);
+      }
+    });
   }
 
   Future<void> _copyTruckScreenshot(Truck truck, DateTime today) async {
@@ -161,19 +143,25 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
       }
 
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Skopiowano screen auta ${truck.id} do schowka'),
-          duration: const Duration(seconds: 2),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Skopiowano screen auta ${truck.id} do schowka'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Nie udało się skopiować screena: $e'),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Nie udało się skopiować screena: ${AppFormatters.cleanErrorMessage(e)}',
+            ),
+          ),
+        );
     } finally {
       if (mounted) {
         setState(() => _copyingTruckId = null);
@@ -312,131 +300,109 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
 
         return Column(
           children: [
-            // Page header with title, quick filters, search, and refresh
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 18, 24, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+            ExpressivePageHeader(
+              icon: Icons.sell_rounded,
+              title: 'Cennik bieżący',
+              subtitle: subtitle,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Row(
-                    children: [
-                      Container(
-                        width: 46,
-                        height: 46,
-                        decoration: BoxDecoration(
-                          color: scheme.primaryContainer,
-                          borderRadius: BorderRadius.circular(14),
+                  SizedBox(
+                    width: 290,
+                    child: ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _searchController,
+                      builder: (context, searchVal, _) => TextField(
+                        controller: _searchController,
+                        focusNode: _searchFocusNode,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: 'Szukaj auta, nr rej., dostawcy, towaru...',
+                          prefixIcon: const Icon(Icons.search, size: 20),
+                          suffixIcon: searchVal.text.isNotEmpty
+                              ? IconButton(
+                                  tooltip: 'Wyczyść',
+                                  icon: const Icon(Icons.close, size: 18),
+                                  onPressed: () {
+                                    _searchController.clear();
+                                    _onSearchInputChanged(
+                                      '',
+                                      sourceTrucks.length,
+                                    );
+                                  },
+                                )
+                              : null,
                         ),
-                        child: Icon(
-                          Icons.sell_rounded,
-                          color: scheme.onPrimaryContainer,
-                          size: 24,
-                        ),
+                        onChanged: (v) =>
+                            _onSearchInputChanged(v, sourceTrucks.length),
                       ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Cennik bieżący',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .headlineSmall
-                                  ?.copyWith(fontWeight: FontWeight.w800),
-                            ),
-                            Text(
-                              subtitle,
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .bodyMedium
-                                  ?.copyWith(color: scheme.onSurfaceVariant),
-                            ),
-                          ],
-                        ),
-                      ),
-                      SizedBox(
-                        width: 300,
-                        child: TextField(
-                          controller: _searchController,
-                          focusNode: _searchFocusNode,
-                          decoration: InputDecoration(
-                            isDense: true,
-                            hintText: 'Szukaj auta, nr rej., dostawcy, towaru...',
-                            prefixIcon: const Icon(Icons.search, size: 20),
-                            suffixIcon: _searchQuery.isNotEmpty
-                                ? IconButton(
-                                    tooltip: 'Wyczyść',
-                                    icon: const Icon(Icons.close, size: 18),
-                                    onPressed: () {
-                                      _searchController.clear();
-                                      setState(() => _searchQuery = '');
-                                    },
-                                  )
-                                : null,
-                          ),
-                          onChanged: (v) => setState(() => _searchQuery = v),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      IconButton.filledTonal(
-                        tooltip: 'Odśwież (F5)',
-                        onPressed: widget.trucksOverride != null || repo.isLoading
-                            ? null
-                            : () => repo.refresh(),
-                        icon: repo.isLoading && widget.trucksOverride == null
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.refresh),
-                      ),
-                    ],
+                    ),
                   ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      ChoiceChip(
-                        label: Text('Dzisiaj ($todayCount)'),
-                        selected: activeFilter == _PriceBoardFilter.todayOnly,
-                        onSelected: (_) => setState(
-                          () => _userSelectedFilter = _PriceBoardFilter.todayOnly,
-                        ),
-                      ),
-                      ChoiceChip(
-                        label: Text('W drodze ($inTransitCount)'),
-                        selected:
-                            activeFilter == _PriceBoardFilter.inTransitOnly,
-                        onSelected: (_) => setState(
-                          () => _userSelectedFilter =
-                              _PriceBoardFilter.inTransitOnly,
-                        ),
-                      ),
-                      ChoiceChip(
-                        label: Text('Wszystkie ($totalCount)'),
-                        selected: activeFilter == _PriceBoardFilter.all,
-                        onSelected: (_) => setState(
-                          () => _userSelectedFilter = _PriceBoardFilter.all,
-                        ),
-                      ),
-                    ],
+                  const SizedBox(width: 10),
+                  IconButton.filledTonal(
+                    tooltip: 'Odśwież (F5)',
+                    onPressed: widget.trucksOverride != null || repo.isLoading
+                        ? null
+                        : () => repo.refresh(),
+                    icon: repo.isLoading && widget.trucksOverride == null
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh),
+                  ),
+                ],
+              ),
+              bottom: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ChoiceChip(
+                    label: Text('Dzisiaj ($todayCount)'),
+                    selected: activeFilter == _PriceBoardFilter.todayOnly,
+                    onSelected: (_) => setState(
+                      () => _userSelectedFilter = _PriceBoardFilter.todayOnly,
+                    ),
+                  ),
+                  ChoiceChip(
+                    label: Text('W drodze ($inTransitCount)'),
+                    selected:
+                        activeFilter == _PriceBoardFilter.inTransitOnly,
+                    onSelected: (_) => setState(
+                      () => _userSelectedFilter =
+                          _PriceBoardFilter.inTransitOnly,
+                    ),
+                  ),
+                  ChoiceChip(
+                    label: Text('Wszystkie ($totalCount)'),
+                    selected: activeFilter == _PriceBoardFilter.all,
+                    onSelected: (_) => setState(
+                      () => _userSelectedFilter = _PriceBoardFilter.all,
+                    ),
                   ),
                 ],
               ),
             ),
             Divider(height: 1, color: scheme.outlineVariant),
             Expanded(
-              child: _buildBody(
-                context,
-                scheme,
-                repo,
-                visibleTrucks,
-                today,
-                activeFilter,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeOutCubic,
+                child: KeyedSubtree(
+                  key: ValueKey(
+                    '${activeFilter.name}:${visibleTrucks.isEmpty}:${widget.trucksOverride == null && repo.isLoading && !repo.hasLoadedOnce}:${repo.error != null && repo.trucks.isEmpty}',
+                  ),
+                  child: _buildBody(
+                    context,
+                    scheme,
+                    repo,
+                    visibleTrucks,
+                    today,
+                    activeFilter,
+                  ),
+                ),
               ),
             ),
           ],
@@ -492,11 +458,11 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
           today: today,
           isCopying: _copyingTruckId == truck.id,
           onCopyScreenshot: () => _copyTruckScreenshot(truck, today),
-          onOpenDetails: () => showDialog(
+          onOpenDetails: () => showAppDialog(
             context: context,
             builder: (_) => ShowTruckDialog(truckId: truck.id),
           ),
-          onOpenCalculator: (goodIndex) => showDialog(
+          onOpenCalculator: (goodIndex) => showAppDialog(
             context: context,
             builder: (_) => CalculatePriceDialog(
               truck: truck,
@@ -1568,141 +1534,6 @@ class _MetricChip extends StatelessWidget {
       ),
     );
   }
-}
-
-/// Unified unloading date + Polish weekday strip using harmonized shades of the
-/// same color family so both pieces visually belong together.
-class UnloadingScheduleBanner extends StatelessWidget {
-  const UnloadingScheduleBanner({
-    super.key,
-    required this.date,
-    required this.isToday,
-    required this.expanded,
-    this.onDarkHeaderColor,
-  });
-
-  final DateTime date;
-  final bool isToday;
-  final bool expanded;
-  final Color? onDarkHeaderColor;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final onDark = onDarkHeaderColor != null;
-
-    final Color outerBg;
-    final Color outerBorder;
-    final Color weekdayBg;
-    final Color fg;
-
-    if (onDark) {
-      fg = onDarkHeaderColor!;
-      outerBg = fg.withValues(alpha: 0.13);
-      outerBorder = fg.withValues(alpha: isToday ? 0.34 : 0.22);
-      weekdayBg = fg.withValues(alpha: isToday ? 0.26 : 0.18);
-    } else {
-      fg = scheme.onPrimaryContainer;
-      outerBg = scheme.surface.withValues(alpha: isToday ? 0.82 : 0.65);
-      outerBorder = scheme.primary.withValues(alpha: isToday ? 0.36 : 0.18);
-      weekdayBg = scheme.primaryContainer.withValues(alpha: isToday ? 1.0 : 0.8);
-    }
-
-    final dateText = AppFormatters.formatDotDate(date);
-    final fontSize = expanded ? 16.0 : 13.5;
-
-    final datePart = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(
-          Icons.event_outlined,
-          size: expanded ? 18 : 15,
-          color: fg.withValues(alpha: 0.85),
-        ),
-        const SizedBox(width: 6),
-        Flexible(
-          child: Text.rich(
-            TextSpan(
-              children: [
-                TextSpan(
-                  text: 'Rozł. ',
-                  style: TextStyle(
-                    fontSize: fontSize,
-                    fontWeight: FontWeight.w500,
-                    color: fg.withValues(alpha: 0.78),
-                  ),
-                ),
-                TextSpan(
-                  text: dateText,
-                  style: TextStyle(
-                    fontSize: fontSize,
-                    fontWeight: FontWeight.w800,
-                    color: fg,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ],
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-      ],
-    );
-
-    final weekdayTag = Container(
-      padding: expanded
-          ? const EdgeInsets.symmetric(horizontal: 11, vertical: 4)
-          : const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-      decoration: BoxDecoration(
-        color: weekdayBg,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        _polishWeekday(date),
-        style: TextStyle(
-          fontSize: expanded ? 15 : 13,
-          fontWeight: FontWeight.w800,
-          color: fg,
-        ),
-      ),
-    );
-
-    return Container(
-      padding: expanded
-          ? const EdgeInsets.fromLTRB(12, 7, 7, 7)
-          : const EdgeInsets.fromLTRB(11, 5, 5, 5),
-      decoration: BoxDecoration(
-        color: outerBg,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: outerBorder),
-      ),
-      child: Row(
-        mainAxisSize: expanded ? MainAxisSize.max : MainAxisSize.min,
-        mainAxisAlignment: expanded
-            ? MainAxisAlignment.spaceBetween
-            : MainAxisAlignment.start,
-        children: [
-          if (expanded) Expanded(child: datePart) else Flexible(child: datePart),
-          SizedBox(width: expanded ? 12 : 8),
-          weekdayTag,
-        ],
-      ),
-    );
-  }
-}
-
-String _polishWeekday(DateTime date) {
-  return switch (date.toLocal().weekday) {
-    DateTime.monday => 'Poniedziałek',
-    DateTime.tuesday => 'Wtorek',
-    DateTime.wednesday => 'Środa',
-    DateTime.thursday => 'Czwartek',
-    DateTime.friday => 'Piątek',
-    DateTime.saturday => 'Sobota',
-    DateTime.sunday => 'Niedziela',
-    _ => '',
-  };
 }
 
 String? _formatPlnPrice(String raw) {

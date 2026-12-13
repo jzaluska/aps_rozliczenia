@@ -75,13 +75,13 @@ class _SettingsExportDialogState extends State<SettingsExportDialog> {
         title: 'Eksportuj ustawienia do pliku',
         subtitle: 'Jeden plik .apsconfig gotowy do przekazania na inny komputer',
       ),
-      content: SizedBox(
-        width: 470,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+      content: ResponsiveDialogContent(
+        preferredWidth: 470,
+        scrollable: true,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
               Text(
                 'Zawartość eksportu:',
                 style: textTheme.labelLarge?.copyWith(
@@ -198,7 +198,6 @@ class _SettingsExportDialogState extends State<SettingsExportDialog> {
               ],
             ],
           ),
-        ),
       ),
       actions: [
         TextButton(
@@ -235,6 +234,7 @@ class _SettingsImportDialogState extends State<SettingsImportDialog> {
   final TextEditingController _passCtrl = TextEditingController();
   bool _obscure = true;
   bool _isEncrypted = false;
+  bool _isUnlocking = false;
   SettingsBundle? _decodedBundle;
   String? _error;
 
@@ -259,26 +259,39 @@ class _SettingsImportDialogState extends State<SettingsImportDialog> {
     super.dispose();
   }
 
-  void _unlock() {
+  Future<void> _unlock() async {
+    if (_isUnlocking) return;
     final pass = _passCtrl.text;
     if (pass.isEmpty) {
       setState(() => _error = 'Podaj hasło do pliku ustawień.');
       return;
     }
+    setState(() {
+      _isUnlocking = true;
+      _error = null;
+    });
     try {
-      final decoded = SettingsBundleService.decodeBundle(
+      final decoded = await SettingsBundleService.decodeBundleAsync(
         widget.rawContent,
         password: pass,
       );
+      if (!mounted) return;
       setState(() {
         _decodedBundle = decoded;
         _error = null;
+        _isUnlocking = false;
       });
     } on SettingsBundleWrongPasswordException catch (e) {
-      setState(() => _error = e.toString());
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        _isUnlocking = false;
+      });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = e.toString().replaceFirst('FormatException: ', '');
+        _isUnlocking = false;
       });
     }
   }
@@ -295,8 +308,8 @@ class _SettingsImportDialogState extends State<SettingsImportDialog> {
         title: 'Importuj ustawienia z pliku',
         subtitle: widget.fileName,
       ),
-      content: SizedBox(
-        width: 470,
+      content: ResponsiveDialogContent(
+        preferredWidth: 470,
         child: bundle == null
             ? Column(
                 mainAxisSize: MainAxisSize.min,
@@ -416,9 +429,15 @@ class _SettingsImportDialogState extends State<SettingsImportDialog> {
         ),
         if (bundle == null && _isEncrypted)
           FilledButton.icon(
-            onPressed: _unlock,
-            icon: const Icon(Icons.lock_open_rounded, size: 18),
-            label: const Text('Odblokuj'),
+            onPressed: _isUnlocking ? null : _unlock,
+            icon: _isUnlocking
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.lock_open_rounded, size: 18),
+            label: Text(_isUnlocking ? 'Odblokowywanie...' : 'Odblokuj'),
           )
         else if (bundle != null)
           FilledButton.icon(
@@ -517,8 +536,9 @@ class _DatabaseQrExportDialogState extends State<DatabaseQrExportDialog> {
         subtitle:
             'Zaszyfrowane dane połączenia do głównej bazy danych (bez Symfonii)',
       ),
-      content: SizedBox(
-        width: 380,
+      content: ResponsiveDialogContent(
+        preferredWidth: 380,
+        scrollable: true,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [

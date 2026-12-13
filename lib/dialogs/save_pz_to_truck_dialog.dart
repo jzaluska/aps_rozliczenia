@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../models/truck.dart';
+import '../state/app_settings.dart';
 import '../utils/formatters.dart';
 import '../utils/price_calculator.dart';
 import '../utils/profit_calculator.dart';
@@ -55,6 +56,7 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
   late final List<String> _activePzCodes;
 
   late final List<Truck> _eligibleTrucks;
+  late final List<Truck> _sortedEligibleTrucks;
   String? _opisSuggestedTruckId;
   Truck? _selectedTruck;
   GoodItem? _selectedGood;
@@ -79,6 +81,25 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
     if (suggestedIdx != null) {
       _opisSuggestedTruckId = _eligibleTrucks[suggestedIdx].id;
     }
+
+    _sortedEligibleTrucks = List<Truck>.from(_eligibleTrucks)
+      ..sort((a, b) {
+        final aExact = truckMatchesExactPzSet(a, _activePzCodes);
+        final bExact = truckMatchesExactPzSet(b, _activePzCodes);
+        if (aExact != bExact) return aExact ? -1 : 1;
+
+        final aAny = truckMatchesAnyPz(a, _activePzCodes);
+        final bAny = truckMatchesAnyPz(b, _activePzCodes);
+        if (aAny != bAny) return aAny ? -1 : 1;
+
+        final aOpisMatch =
+            _opisSuggestedTruckId != null && a.id == _opisSuggestedTruckId;
+        final bOpisMatch =
+            _opisSuggestedTruckId != null && b.id == _opisSuggestedTruckId;
+        if (aOpisMatch != bOpisMatch) return aOpisMatch ? -1 : 1;
+
+        return compareTruckIdsDesc(a.id, b.id);
+      });
 
     // 1. Pre-select a truck already linked to this exact PZ set if present.
     for (final truck in _eligibleTrucks) {
@@ -132,35 +153,14 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
 
   List<Truck> _filteredTrucks() {
     final query = _searchController.text.trim().toLowerCase();
+    if (query.isEmpty) return _sortedEligibleTrucks;
 
-    final list = _eligibleTrucks.where((t) {
-      if (query.isEmpty) return true;
+    return _sortedEligibleTrucks.where((t) {
       return t.id.toLowerCase().contains(query) ||
           t.dostawca.toLowerCase().contains(query) ||
           t.goodsSummary.toLowerCase().contains(query) ||
           t.nrPz.toLowerCase().contains(query);
-    }).toList();
-
-    // Pin truck linked to this exact PZ set first, then partial PZ match,
-    // then truck matched from PZ description(s).
-    list.sort((a, b) {
-      final aExact = truckMatchesExactPzSet(a, _activePzCodes);
-      final bExact = truckMatchesExactPzSet(b, _activePzCodes);
-      if (aExact != bExact) return aExact ? -1 : 1;
-
-      final aAny = truckMatchesAnyPz(a, _activePzCodes);
-      final bAny = truckMatchesAnyPz(b, _activePzCodes);
-      if (aAny != bAny) return aAny ? -1 : 1;
-
-      final aOpisMatch =
-          _opisSuggestedTruckId != null && a.id == _opisSuggestedTruckId;
-      final bOpisMatch =
-          _opisSuggestedTruckId != null && b.id == _opisSuggestedTruckId;
-      if (aOpisMatch != bOpisMatch) return aOpisMatch ? -1 : 1;
-
-      return compareTruckIdsDesc(a.id, b.id);
-    });
-    return list;
+    }).toList(growable: false);
   }
 
   void _submit() {
@@ -255,65 +255,86 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
         subtitle:
             'PZ: ${widget.pz} · Towar: ${widget.symfoniaTowar} · Ilość: ${formatPzQuantity(widget.calculatedQuantity)}',
       ),
-      content: SizedBox(
-        width: 780,
+      content: ResponsiveDialogContent(
+        preferredWidth: 780,
+        maxHeightFraction: 0.90,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // Price & unit section
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _priceController,
-                      keyboardType:
-                          const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                        labelText: 'Średnia cena sprzedaży (brutto)',
-                        suffixText: 'zł',
-                      ),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final priceField = TextField(
+                    controller: _priceController,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    inputFormatters: const [NumberInputFormatter()],
+                    decoration: const InputDecoration(
+                      labelText: 'Średnia cena sprzedaży (brutto)',
+                      suffixText: 'zł',
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: SegmentedButton<SellingPriceUnit>(
-                      showSelectedIcon: false,
-                      style: ButtonStyle(
-                        backgroundColor:
-                            WidgetStateProperty.resolveWith((states) {
-                          if (states.contains(WidgetState.selected)) {
-                            return scheme.primary;
-                          }
-                          return scheme.surfaceContainerHighest
-                              .withValues(alpha: 0.45);
-                        }),
-                        foregroundColor:
-                            WidgetStateProperty.resolveWith((states) {
-                          if (states.contains(WidgetState.selected)) {
-                            return scheme.onPrimary;
-                          }
-                          return scheme.onSurfaceVariant;
-                        }),
+                  );
+                  final unitToggle = SegmentedButton<SellingPriceUnit>(
+                    showSelectedIcon: false,
+                    style: ButtonStyle(
+                      backgroundColor:
+                          WidgetStateProperty.resolveWith((states) {
+                        if (states.contains(WidgetState.selected)) {
+                          return scheme.primary;
+                        }
+                        return scheme.surfaceContainerHighest
+                            .withValues(alpha: 0.45);
+                      }),
+                      foregroundColor:
+                          WidgetStateProperty.resolveWith((states) {
+                        if (states.contains(WidgetState.selected)) {
+                          return scheme.onPrimary;
+                        }
+                        return scheme.onSurfaceVariant;
+                      }),
+                    ),
+                    segments: const [
+                      ButtonSegment(
+                        value: SellingPriceUnit.perKg,
+                        label: Text('zł/kg'),
                       ),
-                      segments: const [
-                        ButtonSegment(
-                          value: SellingPriceUnit.perKg,
-                          label: Text('zł/kg'),
-                        ),
-                        ButtonSegment(
-                          value: SellingPriceUnit.perOp,
-                          label: Text('zł/op.'),
+                      ButtonSegment(
+                        value: SellingPriceUnit.perOp,
+                        label: Text('zł/op.'),
+                      ),
+                    ],
+                    selected: {_unit},
+                    onSelectionChanged: (s) =>
+                        setState(() => _unit = s.first),
+                  );
+
+                  if (constraints.maxWidth >= 480) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: priceField),
+                        const SizedBox(width: 12),
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: unitToggle,
                         ),
                       ],
-                      selected: {_unit},
-                      onSelectionChanged: (s) => setState(() => _unit = s.first),
-                    ),
-                  ),
-                ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      priceField,
+                      const SizedBox(height: 10),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: unitToggle,
+                      ),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 16),
 
@@ -332,14 +353,27 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
                     : null,
               ),
               const SizedBox(height: 8),
-              TextField(
-                controller: _searchController,
-                decoration: const InputDecoration(
-                  hintText: 'Szukaj po nr auta, dostawcy, towarze lub PZ...',
-                  prefixIcon: Icon(Icons.search_rounded, size: 20),
-                  isDense: true,
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _searchController,
+                builder: (context, searchVal, _) => TextField(
+                  controller: _searchController,
+                  decoration: InputDecoration(
+                    hintText: 'Szukaj po nr auta, dostawcy, towarze lub PZ...',
+                    prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                    isDense: true,
+                    suffixIcon: searchVal.text.isNotEmpty
+                        ? IconButton(
+                            tooltip: 'Wyczyść',
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: () {
+                              _searchController.clear();
+                              setState(() {});
+                            },
+                          )
+                        : null,
+                  ),
+                  onChanged: (_) => setState(() {}),
                 ),
-                onChanged: (_) => setState(() {}),
               ),
               const SizedBox(height: 8),
               Material(
@@ -350,7 +384,7 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: SizedBox(
-                  height: 300,
+                  height: 200,
                   child: filteredTrucks.isEmpty
                       ? Center(
                           child: Text(
@@ -375,7 +409,6 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
                                 truckMatchesAnyPz(truck, _activePzCodes);
                             final matchesOpis = _opisSuggestedTruckId != null &&
                                 truck.id == _opisSuggestedTruckId;
-                            final isDark = scheme.brightness == Brightness.dark;
                             final unloading = truck.dataRozladunku != null
                                 ? AppFormatters.formatDate(truck.dataRozladunku!)
                                 : null;
@@ -428,12 +461,10 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
                                   else if (matchesOpis)
                                     _buildPill(
                                       'Z opisu PZ',
-                                      bg: isDark
-                                          ? const Color(0xFF4A3700)
-                                          : const Color(0xFFFFECB3),
-                                      fg: isDark
-                                          ? const Color(0xFFFFE082)
-                                          : const Color(0xFF6D4C00),
+                                      bg: AppSemanticColors.of(context)
+                                          .warningContainer,
+                                      fg: AppSemanticColors.of(context)
+                                          .onWarningContainer,
                                       textTheme: textTheme,
                                     ),
                                   if (!matchesExactPz &&
@@ -580,6 +611,7 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
         rawOp.replaceAll(' ', '').replaceAll(',', '.'),
       );
       final opMismatch = isSelected &&
+          _unit == SellingPriceUnit.perOp &&
           parsedOp != null &&
           widget.calculatedQuantity > 0 &&
           (parsedOp - widget.calculatedQuantity).abs() > 0.01;

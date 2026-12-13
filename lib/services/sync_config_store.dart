@@ -383,6 +383,7 @@ class SyncConfigStore with ChangeNotifier {
         'dok': t.dok,
         'sad': t.sad,
         'zc_299_291': t.zc299291,
+        'dojechalo': t.dojechalo,
         'czy_kg': t.czyKg,
         'vat_transport': t.vatTransport,
         'dostawca': t.dostawca,

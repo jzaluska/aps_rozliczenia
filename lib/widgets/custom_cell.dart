@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../dialogs/show_truck.dart';
 import '../utils/formatters.dart';
+import 'expressive.dart';
 import 'produce_icon.dart';
 
 /// Interactive table cell supporting clipboard copy, truck detail popup on ID,
@@ -34,9 +35,27 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
   bool _isHovered = false;
   late bool _isChecked;
 
+  static const Set<String> _tabularColumns = {
+    'id',
+    'data_zaladunku',
+    'data_rozladunku',
+    'stawka_za_fracht_euro',
+    'koszt_agencji',
+    'ilosc_palet',
+    'ilosc_kg_w_op',
+    'ilosc_opakowan',
+    'ilosc_kg',
+    'ilosc_kg_auto',
+    'cena',
+    'kurs_eur',
+    'cena_pl',
+    'cena_opakowanie',
+  };
+
   bool get _isBoolColumn => AppFormatters.boolColumns.contains(widget.columnName);
   bool get _isCalculatedPriceColumn =>
       widget.columnName == 'cena_pl' || widget.columnName == 'cena_opakowanie';
+  bool get _useTabularFigures => _tabularColumns.contains(widget.columnName);
 
   @override
   void initState() {
@@ -186,6 +205,8 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
     }
 
     final mutedColor = scheme.onSurfaceVariant.withValues(alpha: 0.65);
+    final tabular =
+        _useTabularFigures ? const [FontFeature.tabularFigures()] : null;
 
     return Text(
       displayData,
@@ -198,13 +219,15 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
               color: mutedColor,
               decoration: isId ? TextDecoration.lineThrough : null,
               decorationColor: mutedColor,
+              fontFeatures: tabular,
             )
           : (isId
               ? TextStyle(
                   fontWeight: FontWeight.w600,
                   color: scheme.primary,
+                  fontFeatures: tabular,
                 )
-              : null),
+              : (tabular != null ? TextStyle(fontFeatures: tabular) : null)),
     );
   }
 
@@ -260,18 +283,20 @@ class _CustomCellWidgetState extends State<CustomCellWidget> {
                 splashColor: scheme.primary.withValues(alpha: 0.22),
                 onTap: () {
                   if (isId) {
-                    showDialog(
+                    showAppDialog(
                       context: context,
                       builder: (_) => ShowTruckDialog(truckId: widget.rowId),
                     );
                   } else if (displayData.isNotEmpty) {
                     Clipboard.setData(ClipboardData(text: displayData));
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Skopiowano: $displayData'),
-                        duration: const Duration(seconds: 1),
-                      ),
-                    );
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(
+                        SnackBar(
+                          content: Text('Skopiowano: $displayData'),
+                          duration: const Duration(seconds: 1),
+                        ),
+                      );
                   }
                 },
                 child: Container(

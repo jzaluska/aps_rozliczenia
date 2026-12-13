@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -517,6 +518,39 @@ class SettingsBundleService {
       'mac': base64Encode(macBytes),
     };
     return const JsonEncoder.withIndent('  ').convert(envelope);
+  }
+
+  /// Async wrapper executing [encodeBundle] in a worker isolate so PBKDF2
+  /// derivation never stalls desktop animations.
+  static Future<String> encodeBundleAsync(
+    SettingsBundle bundle, {
+    String? password,
+    int iterations = defaultPbkdf2Iterations,
+  }) {
+    final payloadJson = bundle.toPayloadJson();
+    final exportedAt = bundle.exportedAt;
+    final pass = password ?? '';
+    return Isolate.run(() {
+      final restored = SettingsBundle.fromPayloadJson(payloadJson);
+      final rebuilt = SettingsBundle(
+        exportedAt: exportedAt,
+        database: restored.database,
+        symfonia: restored.symfonia,
+        sync: restored.sync,
+        themeMode: restored.themeMode,
+        seedColorValue: restored.seedColorValue,
+      );
+      return encodeBundle(rebuilt, password: pass, iterations: iterations);
+    });
+  }
+
+  /// Async wrapper executing [decodeBundle] in a worker isolate.
+  static Future<SettingsBundle> decodeBundleAsync(
+    String rawContent, {
+    String? password,
+  }) {
+    final pass = password;
+    return Isolate.run(() => decodeBundle(rawContent, password: pass));
   }
 
   /// Returns `true` if [rawContent] is a valid encrypted `.apsconfig` bundle.

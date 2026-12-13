@@ -1,15 +1,21 @@
+import 'dart:async';
+
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../dialogs/show_truck.dart';
 import '../dialogs/sync_dialogs.dart';
 import '../models/truck.dart';
 import '../services/database_service.dart';
 import '../services/google_sheets_sync_service.dart';
 import '../services/microsoft_excel_sync_service.dart';
 import '../services/sync_config_store.dart';
+import '../state/app_navigation.dart';
+import '../state/app_settings.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
 import '../widgets/expressive.dart';
+import '../widgets/state_views.dart';
 
 enum SyncSource { googleSheets, microsoftExcel }
 
@@ -49,6 +55,8 @@ class _SyncPageState extends State<SyncPage> {
   DatabaseService get _db => widget.databaseService ?? DatabaseService.instance;
 
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
+  Timer? _searchDebounce;
 
   SyncConfig _config = const SyncConfig();
   bool _configLoaded = false;
@@ -72,6 +80,7 @@ class _SyncPageState extends State<SyncPage> {
   _PreviewFilter _filter = _PreviewFilter.changesOnly;
   String _searchQuery = '';
   bool _showWarnings = true;
+  bool _showAllWarnings = false;
   final Set<String> _expandedTruckIds = {};
 
   static final DateFormat _dateTimeFmt = DateFormat('dd.MM.yyyy HH:mm:ss');
@@ -86,16 +95,50 @@ class _SyncPageState extends State<SyncPage> {
     super.initState();
     _store.addListener(_onConfigChanged);
     _loadInitialConfig();
-    _searchController.addListener(() {
-      setState(() => _searchQuery = _searchController.text.trim().toLowerCase());
-    });
+    AppNavigationController.instance.registerTabActions(
+      AppTabIndex.sync,
+      onFocusSearch: () {
+        if (!mounted || _plan == null) return;
+        _searchFocusNode.requestFocus();
+        _searchController.selection = TextSelection(
+          baseOffset: 0,
+          extentOffset: _searchController.text.length,
+        );
+      },
+      onRefresh: () {
+        if (!mounted) return;
+        if (_isActiveSourceConfigured && !_isLoadingPreview && !_isApplying) {
+          _runDryRunPreview();
+        }
+      },
+    );
   }
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
+    AppNavigationController.instance.unregisterTabActions(AppTabIndex.sync);
     _store.removeListener(_onConfigChanged);
     _searchController.dispose();
+    _searchFocusNode.dispose();
     super.dispose();
+  }
+
+  void _onSearchInputChanged(String value, int totalItemsCount) {
+    _searchDebounce?.cancel();
+    final nextQuery = value.trim().toLowerCase();
+    if (nextQuery.isEmpty || totalItemsCount <= 60) {
+      if (_searchQuery != nextQuery) {
+        setState(() => _searchQuery = nextQuery);
+      }
+      return;
+    }
+    _searchDebounce = Timer(const Duration(milliseconds: 140), () {
+      if (!mounted) return;
+      if (_searchQuery != nextQuery) {
+        setState(() => _searchQuery = nextQuery);
+      }
+    });
   }
 
   void _onConfigChanged() {
@@ -224,7 +267,7 @@ class _SyncPageState extends State<SyncPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _syncError = e.toString().replaceFirst('Bad state: ', '');
+        _syncError = AppFormatters.cleanErrorMessage(e);
       });
     } finally {
       if (mounted) setState(() => _isLoadingPreview = false);
@@ -261,6 +304,7 @@ class _SyncPageState extends State<SyncPage> {
 
     setState(() {
       _plan = plan;
+      _showAllWarnings = false;
       _filter = plan.hasChanges
           ? _PreviewFilter.changesOnly
           : _PreviewFilter.unchanged;
@@ -274,7 +318,7 @@ class _SyncPageState extends State<SyncPage> {
     // Extra safety guard: Excel / Microsoft is strictly read-only.
     if (_isExcel && plan.direction != SyncDirection.importFromSheet) return;
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (context) => ConfirmSyncDialog(plan: plan),
@@ -344,7 +388,7 @@ class _SyncPageState extends State<SyncPage> {
       setState(() {
         _syncError =
             'Operacja nie powiodła się (dane nie zostały uszkodzone): '
-            '${e.toString().replaceFirst('Bad state: ', '')}';
+            '${AppFormatters.cleanErrorMessage(e)}';
       });
     } finally {
       if (mounted) setState(() => _isApplying = false);
@@ -352,7 +396,7 @@ class _SyncPageState extends State<SyncPage> {
   }
 
   Future<void> _openBackupsDialog() async {
-    await showDialog<void>(
+    await showAppDialog<void>(
       context: context,
       builder: (context) => BackupsDialog(
         store: _store,
@@ -411,22 +455,33 @@ class _SyncPageState extends State<SyncPage> {
     return list.toList();
   }
 
+  Widget _wrapPageSurface(
+    BuildContext context,
+    Color surfaceColor, {
+    required Widget child,
+  }) {
+    if (Scaffold.maybeOf(context) != null) {
+      return Material(color: surfaceColor, child: child);
+    }
+    return Scaffold(backgroundColor: surfaceColor, body: child);
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    final sem = AppSemanticColors.of(context);
 
     if (!_configLoaded) {
       return const Center(child: CircularProgressIndicator());
     }
 
     final plan = _plan;
-
-    final isDark = scheme.brightness == Brightness.dark;
-    final greenBg =
-        isDark ? const Color(0xFF144722) : const Color(0xFF9DE2AC);
-    final greenFg =
-        isDark ? const Color(0xFFB5F0C1) : const Color(0xFF063815);
+    final items = plan == null ? const <TruckSyncItem>[] : _filteredItems(plan);
+    final localTruckIds = _repo.trucks
+        .map((t) => t.id.trim().toLowerCase())
+        .where((id) => id.isNotEmpty)
+        .toSet();
 
     String? connectedBadgeText;
     if (!_isExcel && _config.isGoogleConfigured && _pingResult != null) {
@@ -437,119 +492,169 @@ class _SyncPageState extends State<SyncPage> {
           : 'Excel: ${_config.microsoftExcel.displayLabel}';
     }
 
-    return Scaffold(
-      body: Column(
+    return _wrapPageSurface(
+      context,
+      scheme.surface,
+      child: Column(
         children: [
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+          ExpressivePageHeader(
+            icon: Icons.sync_alt_rounded,
+            title: 'Synchronizacja arkuszy',
+            subtitle:
+                'Google Sheets (import/eksport) lub Excel / OneDrive (tylko odczyt).',
+            trailing: Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                // Header
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Wrap(
-                            spacing: 10,
-                            runSpacing: 6,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Text(
-                                'Synchronizacja arkuszy',
-                                style: textTheme.headlineSmall,
-                              ),
-                              if (connectedBadgeText != null)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 4,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: greenBg,
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Text(
-                                    connectedBadgeText,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                      color: greenFg,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            'Google Sheets (import/eksport) lub Excel / OneDrive (tylko odczyt).',
-                            style: textTheme.bodyMedium?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
+                if (connectedBadgeText != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: sem.profitContainer,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: sem.profitBorder),
+                    ),
+                    child: Text(
+                      connectedBadgeText,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: sem.onProfitContainer,
                       ),
                     ),
-                    const SizedBox(width: 16),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed: _openBackupsDialog,
-                          icon: const Icon(Icons.history_outlined, size: 18),
-                          label: const Text('Kopie zapasowe'),
-                        ),
-                        if (_isActiveSourceConfigured)
-                          FilledButton.tonalIcon(
-                            onPressed: widget.onOpenSettings,
-                            icon: const Icon(Icons.settings_outlined, size: 18),
-                            label: const Text('Ustawienia'),
-                          ),
-                      ],
-                    ),
-                  ],
+                  ),
+                OutlinedButton.icon(
+                  onPressed: _openBackupsDialog,
+                  icon: const Icon(Icons.history_outlined, size: 18),
+                  label: const Text('Kopie zapasowe'),
                 ),
-                const SizedBox(height: 18),
-
-                // Not-logged-in notice for the currently selected source
-                if (!_isActiveSourceConfigured) ...[
-                  _buildNotConfiguredBanner(scheme, textTheme),
-                  const SizedBox(height: 16),
-                ],
-
-                // Source, direction, options & main action card
-                _buildDirectionCard(scheme, textTheme),
-
-                if (_syncError != null) ...[
-                  const SizedBox(height: 16),
-                  _MessageBanner(
-                    icon: Icons.error_outline,
-                    title: 'Błąd synchronizacji',
-                    message: _syncError!,
-                    containerColor: scheme.errorContainer,
-                    onContainerColor: scheme.onErrorContainer,
+                if (_isActiveSourceConfigured)
+                  FilledButton.tonalIcon(
+                    onPressed: widget.onOpenSettings,
+                    icon: const Icon(Icons.settings_outlined, size: 18),
+                    label: const Text('Ustawienia'),
                   ),
-                ],
-
-                if (_lastSuccessBanner != null) ...[
-                  const SizedBox(height: 16),
-                  _MessageBanner(
-                    icon: Icons.check_circle_outline,
-                    title: 'Zakończono pomyślnie',
-                    message: _lastSuccessBanner!,
-                    containerColor: scheme.primaryContainer,
-                    onContainerColor: scheme.onPrimaryContainer,
+              ],
+            ),
+          ),
+          Divider(height: 1, color: scheme.outlineVariant),
+          Expanded(
+            child: CustomScrollView(
+              scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+              slivers: [
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    24,
+                    18,
+                    24,
+                    plan != null && items.isNotEmpty ? 12 : 24,
                   ),
-                ],
-
-                // Dry-run preview
-                if (plan != null) ...[
-                  const SizedBox(height: 20),
-                  _buildPreviewSection(plan, scheme, textTheme),
-                ],
+                  sliver: SliverList(
+                    delegate: SliverChildListDelegate([
+                      if (!_isActiveSourceConfigured) ...[
+                        _buildNotConfiguredBanner(scheme, textTheme),
+                        const SizedBox(height: 16),
+                      ],
+                      _buildDirectionCard(scheme, textTheme),
+                      if (_syncError != null) ...[
+                        const SizedBox(height: 16),
+                        _MessageBanner(
+                          icon: Icons.error_outline,
+                          title: 'Błąd synchronizacji',
+                          message: _syncError!,
+                          containerColor: scheme.errorContainer,
+                          onContainerColor: scheme.onErrorContainer,
+                        ),
+                      ],
+                      if (_lastSuccessBanner != null) ...[
+                        const SizedBox(height: 16),
+                        _MessageBanner(
+                          icon: Icons.check_circle_outline,
+                          title: 'Zakończono pomyślnie',
+                          message: _lastSuccessBanner!,
+                          containerColor: scheme.primaryContainer,
+                          onContainerColor: scheme.onPrimaryContainer,
+                        ),
+                      ],
+                      if (plan != null) ...[
+                        const SizedBox(height: 20),
+                        _buildPreviewControlsSection(
+                          plan,
+                          items,
+                          scheme,
+                          textTheme,
+                        ),
+                      ],
+                    ]),
+                  ),
+                ),
+                if (plan != null && items.isEmpty)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+                    sliver: SliverToBoxAdapter(
+                      child: Card(
+                        elevation: 0,
+                        color: scheme.surfaceContainerLow,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 18),
+                          child: EmptyStateView(
+                            icon: Icons.verified_outlined,
+                            title: plan.hasChanges
+                                ? 'Brak aut pasujących do wybranego filtra.'
+                                : (_isExcel
+                                    ? 'Dane w programie i pliku Excel są w pełni zgodne!'
+                                    : 'Dane w programie i Arkuszu Google są w pełni zgodne!'),
+                          ),
+                        ),
+                      ),
+                    ),
+                  )
+                else if (plan != null && items.isNotEmpty)
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+                    sliver: SliverList.builder(
+                      itemCount: items.length,
+                      itemBuilder: (context, i) {
+                        final item = items[i];
+                        final canOpenTruck = localTruckIds.contains(
+                          item.truckId.trim().toLowerCase(),
+                        );
+                        return Padding(
+                          padding: EdgeInsets.only(
+                            bottom: i < items.length - 1 ? 3 : 0,
+                          ),
+                          child: _TruckDiffCard(
+                            key: ValueKey('sync_diff_${item.truckId}'),
+                            item: item,
+                            direction: plan.direction,
+                            borderRadius: segmentedItemRadius(i, items.length),
+                            expanded: _expandedTruckIds.contains(item.truckId),
+                            onOpenTruck: canOpenTruck
+                                ? () => showAppDialog(
+                                      context: context,
+                                      builder: (_) =>
+                                          ShowTruckDialog(truckId: item.truckId),
+                                    )
+                                : null,
+                            onToggle: () {
+                              setState(() {
+                                final id = item.truckId;
+                                if (_expandedTruckIds.contains(id)) {
+                                  _expandedTruckIds.remove(id);
+                                } else {
+                                  _expandedTruckIds.add(id);
+                                }
+                              });
+                            },
+                          ),
+                        );
+                      },
+                    ),
+                  ),
               ],
             ),
           ),
@@ -562,17 +667,11 @@ class _SyncPageState extends State<SyncPage> {
   }
 
   Widget _buildNotConfiguredBanner(ColorScheme scheme, TextTheme textTheme) {
-    final isDark = scheme.brightness == Brightness.dark;
-    final warnBg = isDark
-        ? const Color(0xFF4D3B00).withValues(alpha: 0.55)
-        : const Color(0xFFFFF3C4);
-    final warnBorder = isDark
-        ? const Color(0xFFFFDF8E).withValues(alpha: 0.30)
-        : const Color(0xFFE0B422).withValues(alpha: 0.55);
-    final warnIconBg = isDark
-        ? const Color(0xFFFFDF8E).withValues(alpha: 0.14)
-        : const Color(0xFF6D4C00).withValues(alpha: 0.12);
-    final warnFg = isDark ? const Color(0xFFFFDF8E) : const Color(0xFF3E2D00);
+    final sem = AppSemanticColors.of(context);
+    final warnBg = sem.warningContainer;
+    final warnFg = sem.onWarningContainer;
+    final warnBorder = warnFg.withValues(alpha: 0.25);
+    final warnIconBg = warnFg.withValues(alpha: 0.12);
 
     final title = _isExcel
         ? 'Brak połączenia z plikiem Excel / OneDrive'
@@ -591,10 +690,9 @@ class _SyncPageState extends State<SyncPage> {
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Container(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final iconBox = Container(
               width: 42,
               height: 42,
               decoration: BoxDecoration(
@@ -605,36 +703,59 @@ class _SyncPageState extends State<SyncPage> {
                 _isExcel ? Icons.description_outlined : Icons.cloud_off_outlined,
                 color: warnFg,
               ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: textTheme.titleMedium?.copyWith(
-                      color: warnFg,
-                      fontWeight: FontWeight.w800,
-                    ),
+            );
+            final textCol = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: textTheme.titleMedium?.copyWith(
+                    color: warnFg,
+                    fontWeight: FontWeight.w800,
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: warnFg.withValues(alpha: 0.88),
-                    ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: textTheme.bodySmall?.copyWith(
+                    color: warnFg.withValues(alpha: 0.88),
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 14),
-            FilledButton.icon(
+                ),
+              ],
+            );
+            final settingsBtn = FilledButton.icon(
               onPressed: widget.onOpenSettings,
               icon: const Icon(Icons.settings_outlined, size: 18),
               label: const Text('Przejdź do ustawień'),
-            ),
-          ],
+            );
+
+            if (constraints.maxWidth >= 640) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  iconBox,
+                  const SizedBox(width: 14),
+                  Expanded(child: textCol),
+                  const SizedBox(width: 14),
+                  settingsBtn,
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    iconBox,
+                    const SizedBox(width: 14),
+                    Expanded(child: textCol),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Align(alignment: Alignment.centerRight, child: settingsBtn),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -894,14 +1015,74 @@ class _SyncPageState extends State<SyncPage> {
     );
   }
 
-  Widget _buildPreviewSection(
+  Widget _buildPreviewControlsSection(
     SyncPlan plan,
+    List<TruckSyncItem> items,
     ColorScheme scheme,
     TextTheme textTheme,
   ) {
     final isImport = plan.direction == SyncDirection.importFromSheet;
-    final items = _filteredItems(plan);
-    final isDark = scheme.brightness == Brightness.dark;
+    final sem = AppSemanticColors.of(context);
+    final expandableIds = [
+      for (final item in items)
+        if (item.fieldDiffs.isNotEmpty ||
+            item.kind == SyncItemKind.create ||
+            item.kind == SyncItemKind.onlyInTarget)
+          item.truckId,
+    ];
+    final allExpanded = expandableIds.isNotEmpty &&
+        expandableIds.every(_expandedTruckIds.contains);
+
+    final createTile = _MetricTile(
+      label: isImport ? 'Nowe w bazie' : 'Do dopisania w arkuszu',
+      count: plan.toCreate.length,
+      icon: Icons.add_circle_outline,
+      containerColor: sem.profitContainer,
+      onContainerColor: sem.onProfitContainer,
+      selected: _filter == _PreviewFilter.create,
+      onTap: () => setState(() => _filter = _PreviewFilter.create),
+    );
+    final updateTile = _MetricTile(
+      label: 'Do aktualizacji',
+      count: plan.toUpdate.length,
+      icon: Icons.edit_note_outlined,
+      containerColor: sem.warningContainer,
+      onContainerColor: sem.onWarningContainer,
+      selected: _filter == _PreviewFilter.update,
+      onTap: () => setState(() => _filter = _PreviewFilter.update),
+    );
+    final targetTile = _MetricTile(
+      label: isImport
+          ? (plan.deleteMissing
+              ? 'Do usunięcia z bazy'
+              : 'Tylko w bazie (zachowane)')
+          : (plan.deleteMissing
+              ? 'Do usunięcia z arkusza'
+              : 'Tylko w arkuszu (zachowane)'),
+      count: plan.onlyInTarget.length,
+      icon: plan.deleteMissing
+          ? Icons.delete_forever_outlined
+          : Icons.inventory_2_outlined,
+      containerColor:
+          plan.deleteMissing ? sem.lossContainer : scheme.surfaceContainerHighest,
+      onContainerColor:
+          plan.deleteMissing ? sem.onLossContainer : scheme.onSurfaceVariant,
+      selected: _filter == _PreviewFilter.onlyInTarget,
+      onTap: () => setState(() => _filter = _PreviewFilter.onlyInTarget),
+    );
+    final unchangedTile = _MetricTile(
+      label: 'Bez zmian (zgodne)',
+      count: plan.unchanged.length,
+      icon: Icons.check_circle_outline,
+      containerColor: scheme.surfaceContainerHigh,
+      onContainerColor: scheme.onSurface,
+      selected: _filter == _PreviewFilter.unchanged,
+      onTap: () => setState(() => _filter = _PreviewFilter.unchanged),
+    );
+
+    final warningsToShow = _showAllWarnings
+        ? plan.parseWarnings
+        : plan.parseWarnings.take(12);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -916,86 +1097,50 @@ class _SyncPageState extends State<SyncPage> {
         ),
         const SizedBox(height: 12),
 
-        // 4 KPI summary cards
-        Row(
-          children: [
-            Expanded(
-              child: _MetricTile(
-                label: isImport ? 'Nowe w bazie' : 'Do dopisania w arkuszu',
-                count: plan.toCreate.length,
-                icon: Icons.add_circle_outline,
-                containerColor:
-                    isDark ? const Color(0xFF144722) : const Color(0xFF9DE2AC),
-                onContainerColor:
-                    isDark ? const Color(0xFFB5F0C1) : const Color(0xFF063815),
-                selected: _filter == _PreviewFilter.create,
-                onTap: () => setState(() => _filter = _PreviewFilter.create),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _MetricTile(
-                label: 'Do aktualizacji',
-                count: plan.toUpdate.length,
-                icon: Icons.edit_note_outlined,
-                containerColor:
-                    isDark ? const Color(0xFF4D3B00) : const Color(0xFFFFDF66),
-                onContainerColor:
-                    isDark ? const Color(0xFFFFDF8E) : const Color(0xFF3E2D00),
-                selected: _filter == _PreviewFilter.update,
-                onTap: () => setState(() => _filter = _PreviewFilter.update),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _MetricTile(
-                label: isImport
-                    ? (plan.deleteMissing
-                        ? 'Do usunięcia z bazy'
-                        : 'Tylko w bazie (zachowane)')
-                    : (plan.deleteMissing
-                        ? 'Do usunięcia z arkusza'
-                        : 'Tylko w arkuszu (zachowane)'),
-                count: plan.onlyInTarget.length,
-                icon: plan.deleteMissing
-                    ? Icons.delete_forever_outlined
-                    : Icons.inventory_2_outlined,
-                containerColor: plan.deleteMissing
-                    ? (isDark ? scheme.errorContainer : const Color(0xFFFFB4AB))
-                    : scheme.surfaceContainerHighest,
-                onContainerColor: plan.deleteMissing
-                    ? (isDark
-                        ? scheme.onErrorContainer
-                        : const Color(0xFF600004))
-                    : scheme.onSurfaceVariant,
-                selected: _filter == _PreviewFilter.onlyInTarget,
-                onTap: () =>
-                    setState(() => _filter = _PreviewFilter.onlyInTarget),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _MetricTile(
-                label: 'Bez zmian (zgodne)',
-                count: plan.unchanged.length,
-                icon: Icons.check_circle_outline,
-                containerColor: scheme.surfaceContainerHigh,
-                onContainerColor: scheme.onSurface,
-                selected: _filter == _PreviewFilter.unchanged,
-                onTap: () => setState(() => _filter = _PreviewFilter.unchanged),
-              ),
-            ),
-          ],
+        // 4 KPI summary cards (4-across on wide desktop, 2x2 on compact)
+        LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth >= 920) {
+              return Row(
+                children: [
+                  Expanded(child: createTile),
+                  const SizedBox(width: 12),
+                  Expanded(child: updateTile),
+                  const SizedBox(width: 12),
+                  Expanded(child: targetTile),
+                  const SizedBox(width: 12),
+                  Expanded(child: unchangedTile),
+                ],
+              );
+            }
+            return Column(
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: createTile),
+                    const SizedBox(width: 12),
+                    Expanded(child: updateTile),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(child: targetTile),
+                    const SizedBox(width: 12),
+                    Expanded(child: unchangedTile),
+                  ],
+                ),
+              ],
+            );
+          },
         ),
 
-        // Parser warnings
+        // Parser warnings (animated + expandable when > 12)
         if (plan.parseWarnings.isNotEmpty) ...[
           const SizedBox(height: 14),
           Card(
             elevation: 0,
-            color: isDark
-                ? const Color(0xFF4D3B00).withValues(alpha: 0.6)
-                : const Color(0xFFFFF3C4),
+            color: sem.warningContainer,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(18),
             ),
@@ -1008,9 +1153,7 @@ class _SyncPageState extends State<SyncPage> {
                     children: [
                       Icon(
                         Icons.warning_amber_rounded,
-                        color: isDark
-                            ? const Color(0xFFFFDF8E)
-                            : const Color(0xFF6D4C00),
+                        color: sem.onWarningContainer,
                       ),
                       const SizedBox(width: 8),
                       Expanded(
@@ -1018,9 +1161,7 @@ class _SyncPageState extends State<SyncPage> {
                           'Uwagi dotyczące formatu danych w arkuszu (${plan.parseWarnings.length})',
                           style: textTheme.titleSmall?.copyWith(
                             fontWeight: FontWeight.w700,
-                            color: isDark
-                                ? const Color(0xFFFFDF8E)
-                                : const Color(0xFF3E2D00),
+                            color: sem.onWarningContainer,
                           ),
                         ),
                       ),
@@ -1031,153 +1172,176 @@ class _SyncPageState extends State<SyncPage> {
                       ),
                     ],
                   ),
-                  if (_showWarnings) ...[
-                    const SizedBox(height: 6),
-                    for (final w in plan.parseWarnings.take(12))
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Text(
-                          '• $w',
-                          style: textTheme.bodySmall?.copyWith(
-                            color: isDark
-                                ? const Color(0xFFFFDF8E)
-                                : const Color(0xFF3E2D00),
-                          ),
-                        ),
-                      ),
-                    if (plan.parseWarnings.length > 12)
-                      Text(
-                        '… oraz jeszcze ${plan.parseWarnings.length - 12} podobnych uwag.',
-                        style: textTheme.bodySmall?.copyWith(
-                          fontStyle: FontStyle.italic,
-                        ),
-                      ),
-                  ],
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: _showWarnings
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const SizedBox(height: 6),
+                              for (final w in warningsToShow)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 4),
+                                  child: Text(
+                                    '• $w',
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: sem.onWarningContainer,
+                                    ),
+                                  ),
+                                ),
+                              if (plan.parseWarnings.length > 12)
+                                TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  onPressed: () => setState(
+                                    () => _showAllWarnings = !_showAllWarnings,
+                                  ),
+                                  icon: Icon(
+                                    _showAllWarnings
+                                        ? Icons.unfold_less_rounded
+                                        : Icons.unfold_more_rounded,
+                                    size: 16,
+                                  ),
+                                  label: Text(
+                                    _showAllWarnings
+                                        ? 'Pokaż mniej'
+                                        : 'Pokaż wszystkie (${plan.parseWarnings.length})',
+                                  ),
+                                ),
+                            ],
+                          )
+                        : const SizedBox.shrink(),
+                  ),
                 ],
               ),
             ),
           ),
         ],
 
-        // Filter bar & search
+        // Filter bar, expand/collapse toggle, & search
         const SizedBox(height: 16),
-        Row(
-          children: [
-            Expanded(
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  FilterChip(
-                    label: Text(
-                      'Wszystkie różnice (${plan.toCreate.length + plan.toUpdate.length + plan.onlyInTarget.length})',
-                    ),
-                    selected: _filter == _PreviewFilter.changesOnly,
-                    onSelected: (_) =>
-                        setState(() => _filter = _PreviewFilter.changesOnly),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final filterChips = Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilterChip(
+                  label: Text(
+                    'Wszystkie różnice (${plan.toCreate.length + plan.toUpdate.length + plan.onlyInTarget.length})',
                   ),
-                  FilterChip(
-                    label: Text('Nowe (${plan.toCreate.length})'),
-                    selected: _filter == _PreviewFilter.create,
-                    onSelected: (_) =>
-                        setState(() => _filter = _PreviewFilter.create),
-                  ),
-                  FilterChip(
-                    label: Text('Zmienione (${plan.toUpdate.length})'),
-                    selected: _filter == _PreviewFilter.update,
-                    onSelected: (_) =>
-                        setState(() => _filter = _PreviewFilter.update),
-                  ),
-                  FilterChip(
-                    label: Text(
-                      '${isImport ? 'Tylko w bazie' : 'Tylko w arkuszu'} (${plan.onlyInTarget.length})',
-                    ),
-                    selected: _filter == _PreviewFilter.onlyInTarget,
-                    onSelected: (_) =>
-                        setState(() => _filter = _PreviewFilter.onlyInTarget),
-                  ),
-                  FilterChip(
-                    label: Text('Bez zmian (${plan.unchanged.length})'),
-                    selected: _filter == _PreviewFilter.unchanged,
-                    onSelected: (_) =>
-                        setState(() => _filter = _PreviewFilter.unchanged),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            SizedBox(
-              width: 240,
-              child: TextField(
-                controller: _searchController,
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: 'Szukaj auta lub dostawcy...',
-                  prefixIcon: const Icon(Icons.search, size: 18),
-                  suffixIcon: _searchQuery.isEmpty
-                      ? null
-                      : IconButton(
-                          icon: const Icon(Icons.close, size: 16),
-                          onPressed: _searchController.clear,
-                        ),
+                  selected: _filter == _PreviewFilter.changesOnly,
+                  onSelected: (_) =>
+                      setState(() => _filter = _PreviewFilter.changesOnly),
                 ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-
-        // Diff item list
-        if (items.isEmpty)
-          Card(
-            elevation: 0,
-            color: scheme.surfaceContainerLow,
-            child: Padding(
-              padding: const EdgeInsets.all(28),
-              child: Center(
-                child: Column(
-                  children: [
-                    Icon(
-                      Icons.verified_outlined,
-                      size: 40,
-                      color: scheme.primary,
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      plan.hasChanges
-                          ? 'Brak aut pasujących do wybranego filtra.'
-                          : 'Dane w programie i Arkuszu Google są w pełni zgodne!',
-                      style: textTheme.titleMedium,
-                    ),
-                  ],
+                FilterChip(
+                  label: Text('Nowe (${plan.toCreate.length})'),
+                  selected: _filter == _PreviewFilter.create,
+                  onSelected: (_) =>
+                      setState(() => _filter = _PreviewFilter.create),
                 ),
-              ),
-            ),
-          )
-        else
-          Column(
-            children: [
-              for (var i = 0; i < items.length; i++) ...[
-                _TruckDiffCard(
-                  item: items[i],
-                  direction: plan.direction,
-                  borderRadius: segmentedItemRadius(i, items.length),
-                  expanded: _expandedTruckIds.contains(items[i].truckId),
-                  onToggle: () {
-                    setState(() {
-                      final id = items[i].truckId;
-                      if (_expandedTruckIds.contains(id)) {
-                        _expandedTruckIds.remove(id);
-                      } else {
-                        _expandedTruckIds.add(id);
-                      }
-                    });
-                  },
+                FilterChip(
+                  label: Text('Zmienione (${plan.toUpdate.length})'),
+                  selected: _filter == _PreviewFilter.update,
+                  onSelected: (_) =>
+                      setState(() => _filter = _PreviewFilter.update),
                 ),
-                if (i < items.length - 1) const SizedBox(height: 3),
+                FilterChip(
+                  label: Text(
+                    '${isImport ? 'Tylko w bazie' : 'Tylko w arkuszu'} (${plan.onlyInTarget.length})',
+                  ),
+                  selected: _filter == _PreviewFilter.onlyInTarget,
+                  onSelected: (_) =>
+                      setState(() => _filter = _PreviewFilter.onlyInTarget),
+                ),
+                FilterChip(
+                  label: Text('Bez zmian (${plan.unchanged.length})'),
+                  selected: _filter == _PreviewFilter.unchanged,
+                  onSelected: (_) =>
+                      setState(() => _filter = _PreviewFilter.unchanged),
+                ),
               ],
-            ],
-          ),
+            );
+
+            final trailingControls = Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (expandableIds.isNotEmpty)
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      setState(() {
+                        if (allExpanded) {
+                          _expandedTruckIds.removeAll(expandableIds);
+                        } else {
+                          _expandedTruckIds.addAll(expandableIds);
+                        }
+                      });
+                    },
+                    icon: Icon(
+                      allExpanded
+                          ? Icons.unfold_less_rounded
+                          : Icons.unfold_more_rounded,
+                      size: 17,
+                    ),
+                    label: Text(
+                      allExpanded ? 'Zwiń wszystkie' : 'Rozwiń wszystkie',
+                    ),
+                  ),
+                SizedBox(
+                  width: 240,
+                  child: ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _searchController,
+                    builder: (context, searchVal, _) => TextField(
+                      controller: _searchController,
+                      focusNode: _searchFocusNode,
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: 'Szukaj auta lub dostawcy...',
+                        prefixIcon: const Icon(Icons.search, size: 18),
+                        suffixIcon: searchVal.text.isEmpty
+                            ? null
+                            : IconButton(
+                                tooltip: 'Wyczyść',
+                                icon: const Icon(Icons.close, size: 16),
+                                onPressed: () {
+                                  _searchController.clear();
+                                  _onSearchInputChanged('', plan.items.length);
+                                },
+                              ),
+                      ),
+                      onChanged: (v) =>
+                          _onSearchInputChanged(v, plan.items.length),
+                    ),
+                  ),
+                ),
+              ],
+            );
+
+            if (constraints.maxWidth >= 900) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(child: filterChips),
+                  const SizedBox(width: 12),
+                  trailingControls,
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                filterChips,
+                const SizedBox(height: 10),
+                Align(alignment: Alignment.centerRight, child: trailingControls),
+              ],
+            );
+          },
+        ),
       ],
     );
   }
@@ -1200,39 +1364,32 @@ class _SyncPageState extends State<SyncPage> {
         color: scheme.surfaceContainerHigh,
         border: Border(top: BorderSide(color: scheme.outlineVariant)),
       ),
-      child: Row(
-        children: [
-          Icon(
-            plan.hasChanges ? Icons.pending_actions_outlined : Icons.check_circle,
-            color: plan.toDelete.isNotEmpty ? scheme.error : scheme.primary,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final statusText = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                summary,
+                style: textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: plan.toDelete.isNotEmpty ? scheme.error : null,
+                ),
+              ),
+              if (plan.hasChanges)
                 Text(
-                  summary,
-                  style: textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    color: plan.toDelete.isNotEmpty ? scheme.error : null,
+                  isImport
+                      ? 'Przed zapisem powstanie automatyczna kopia zapasowa obecnej bazy.'
+                      : 'Zostaną wysłane tylko nowe i zmienione auta; kolumny A i J pozostaną nietknięte.',
+                  style: textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
-                if (plan.hasChanges)
-                  Text(
-                    isImport
-                        ? 'Przed zapisem powstanie automatyczna kopia zapasowa obecnej bazy.'
-                        : 'Zostaną wysłane tylko nowe i zmienione auta; kolumny A i J pozostaną nietknięte.',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 16),
-          FilledButton.icon(
+            ],
+          );
+
+          final applyButton = FilledButton.icon(
             style: plan.toDelete.isNotEmpty
                 ? FilledButton.styleFrom(
                     backgroundColor: scheme.error,
@@ -1260,8 +1417,48 @@ class _SyncPageState extends State<SyncPage> {
                       ? 'Zastosuj import (zapisz w bazie)'
                       : 'Wyślij zmiany do Arkusza Google'),
             ),
-          ),
-        ],
+          );
+
+          if (constraints.maxWidth >= 680) {
+            return Row(
+              children: [
+                Icon(
+                  plan.hasChanges
+                      ? Icons.pending_actions_outlined
+                      : Icons.check_circle,
+                  color:
+                      plan.toDelete.isNotEmpty ? scheme.error : scheme.primary,
+                ),
+                const SizedBox(width: 12),
+                Expanded(child: statusText),
+                const SizedBox(width: 16),
+                applyButton,
+              ],
+            );
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    plan.hasChanges
+                        ? Icons.pending_actions_outlined
+                        : Icons.check_circle,
+                    color: plan.toDelete.isNotEmpty
+                        ? scheme.error
+                        : scheme.primary,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(child: statusText),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Align(alignment: Alignment.centerRight, child: applyButton),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1343,11 +1540,13 @@ class _MetricTile extends StatelessWidget {
 
 class _TruckDiffCard extends StatelessWidget {
   const _TruckDiffCard({
+    super.key,
     required this.item,
     required this.direction,
     required this.borderRadius,
     required this.expanded,
     required this.onToggle,
+    this.onOpenTruck,
   });
 
   final TruckSyncItem item;
@@ -1355,29 +1554,30 @@ class _TruckDiffCard extends StatelessWidget {
   final BorderRadius borderRadius;
   final bool expanded;
   final VoidCallback onToggle;
+  final VoidCallback? onOpenTruck;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final isDark = scheme.brightness == Brightness.dark;
+    final sem = AppSemanticColors.of(context);
     final truck = item.resolvedTruck ?? item.targetTruck ?? item.sourceTruck;
 
     final (badgeLabel, badgeBg, badgeFg) = switch (item.kind) {
       SyncItemKind.create => (
           direction == SyncDirection.importFromSheet ? 'NOWE' : 'DO DOPISANIA',
-          isDark ? const Color(0xFF144722) : const Color(0xFF9DE2AC),
-          isDark ? const Color(0xFFB5F0C1) : const Color(0xFF063815),
+          sem.profitContainer,
+          sem.onProfitContainer,
         ),
       SyncItemKind.update => (
           'ZMIENIONE (${item.fieldDiffs.length})',
-          isDark ? const Color(0xFF4D3B00) : const Color(0xFFFFDF66),
-          isDark ? const Color(0xFFFFDF8E) : const Color(0xFF3E2D00),
+          sem.warningContainer,
+          sem.onWarningContainer,
         ),
       SyncItemKind.onlyInTarget => item.willDelete
           ? (
               'DO USUNIĘCIA',
-              isDark ? scheme.errorContainer : const Color(0xFFFFB4AB),
-              isDark ? scheme.onErrorContainer : const Color(0xFF600004),
+              sem.lossContainer,
+              sem.onLossContainer,
             )
           : (
               'ZACHOWANE',
@@ -1395,6 +1595,34 @@ class _TruckDiffCard extends StatelessWidget {
         item.kind == SyncItemKind.create ||
         item.kind == SyncItemKind.onlyInTarget;
 
+    final idBadge = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            item.truckId,
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              color: scheme.onPrimaryContainer,
+            ),
+          ),
+          if (onOpenTruck != null) ...[
+            const SizedBox(width: 4),
+            Icon(
+              Icons.open_in_new_rounded,
+              size: 13,
+              color: scheme.onPrimaryContainer,
+            ),
+          ],
+        ],
+      ),
+    );
+
     return Material(
       color: scheme.surfaceContainerLow,
       borderRadius: borderRadius,
@@ -1408,20 +1636,21 @@ class _TruckDiffCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: scheme.primaryContainer,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      item.truckId,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        color: scheme.onPrimaryContainer,
+                  if (onOpenTruck != null)
+                    Tooltip(
+                      message: 'Otwórz szczegóły auta w bazie',
+                      child: Material(
+                        color: Colors.transparent,
+                        borderRadius: BorderRadius.circular(10),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: onOpenTruck,
+                          child: idBadge,
+                        ),
                       ),
-                    ),
-                  ),
+                    )
+                  else
+                    idBadge,
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -1452,7 +1681,8 @@ class _TruckDiffCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 10),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
                       color: badgeBg,
                       borderRadius: BorderRadius.circular(999),
@@ -1468,94 +1698,114 @@ class _TruckDiffCard extends StatelessWidget {
                   ),
                   if (hasExpandableBody) ...[
                     const SizedBox(width: 6),
-                    Icon(
-                      expanded ? Icons.expand_less : Icons.expand_more,
-                      color: scheme.onSurfaceVariant,
+                    AnimatedRotation(
+                      turns: expanded ? 0.5 : 0.0,
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      child: Icon(
+                        Icons.expand_more,
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ],
               ),
-              if (expanded && hasExpandableBody) ...[
-                const SizedBox(height: 12),
-                const Divider(height: 1),
-                const SizedBox(height: 10),
-                if (item.kind == SyncItemKind.update)
-                  for (final diff in item.fieldDiffs)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Row(
+              AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: (expanded && hasExpandableBody)
+                    ? Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          SizedBox(
-                            width: 170,
-                            child: Text(
-                              diff.label,
+                          const SizedBox(height: 12),
+                          const Divider(height: 1),
+                          const SizedBox(height: 10),
+                          if (item.kind == SyncItemKind.update)
+                            for (final diff in item.fieldDiffs)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    SizedBox(
+                                      width: 170,
+                                      child: Text(
+                                        diff.label,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Text.rich(
+                                        TextSpan(
+                                          style:
+                                              const TextStyle(fontSize: 12.5),
+                                          children: [
+                                            TextSpan(
+                                              text: diff.before,
+                                              style: TextStyle(
+                                                color: scheme.error,
+                                                decoration:
+                                                    TextDecoration.lineThrough,
+                                              ),
+                                            ),
+                                            TextSpan(
+                                              text: '  →  ',
+                                              style: TextStyle(
+                                                color: scheme.onSurfaceVariant,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                            TextSpan(
+                                              text: diff.after,
+                                              style: TextStyle(
+                                                color: scheme.primary,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              )
+                          else if (item.kind == SyncItemKind.create &&
+                              truck != null)
+                            Text(
+                              'Towary (${truck.goods.length}): '
+                              '${truck.goods.isEmpty ? 'brak' : truck.goods.map((g) => '${g.towar} (${g.iloscPalet} pal., ${g.cena} €)').join('; ')}\n'
+                              'Nr rej.: ${truck.nrRejAuta.isEmpty ? '—' : truck.nrRejAuta} • '
+                              'Fracht: ${truck.stawkaZaFrachtEuro.isEmpty ? '—' : '${truck.stawkaZaFrachtEuro} €'} • '
+                              'Uwagi: ${truck.uwagi.isEmpty ? '—' : truck.uwagi}',
                               style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
+                                fontSize: 12.5,
                                 color: scheme.onSurfaceVariant,
                               ),
-                            ),
-                          ),
-                          Expanded(
-                            child: Text.rich(
-                              TextSpan(
-                                style: const TextStyle(fontSize: 12.5),
-                                children: [
-                                  TextSpan(
-                                    text: diff.before,
-                                    style: TextStyle(
-                                      color: scheme.error,
-                                      decoration: TextDecoration.lineThrough,
-                                    ),
-                                  ),
-                                  TextSpan(
-                                    text: '  →  ',
-                                    style: TextStyle(
-                                      color: scheme.onSurfaceVariant,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  TextSpan(
-                                    text: diff.after,
-                                    style: TextStyle(
-                                      color: scheme.primary,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ],
+                            )
+                          else if (item.kind == SyncItemKind.onlyInTarget)
+                            Text(
+                              item.willDelete
+                                  ? 'To auto istnieje tylko po stronie docelowej i zostanie USUNIĘTE po zatwierdzeniu.'
+                                  : 'To auto nie występuje po stronie źródłowej, ale w bezpiecznym trybie zostanie ZACHOWANE bez zmian.',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: item.willDelete
+                                    ? scheme.error
+                                    : scheme.onSurfaceVariant,
+                                fontWeight: item.willDelete
+                                    ? FontWeight.w600
+                                    : FontWeight.normal,
                               ),
                             ),
-                          ),
                         ],
-                      ),
-                    )
-                else if (item.kind == SyncItemKind.create && truck != null)
-                  Text(
-                    'Towary (${truck.goods.length}): '
-                    '${truck.goods.isEmpty ? 'brak' : truck.goods.map((g) => '${g.towar} (${g.iloscPalet} pal., ${g.cena} €)').join('; ')}\n'
-                    'Nr rej.: ${truck.nrRejAuta.isEmpty ? '—' : truck.nrRejAuta} • '
-                    'Fracht: ${truck.stawkaZaFrachtEuro.isEmpty ? '—' : '${truck.stawkaZaFrachtEuro} €'} • '
-                    'Uwagi: ${truck.uwagi.isEmpty ? '—' : truck.uwagi}',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  )
-                else if (item.kind == SyncItemKind.onlyInTarget)
-                  Text(
-                    item.willDelete
-                        ? 'To auto istnieje tylko po stronie docelowej i zostanie USUNIĘTE po zatwierdzeniu.'
-                        : 'To auto nie występuje po stronie źródłowej, ale w bezpiecznym trybie zostanie ZACHOWANE bez zmian.',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color:
-                          item.willDelete ? scheme.error : scheme.onSurfaceVariant,
-                      fontWeight:
-                          item.willDelete ? FontWeight.w600 : FontWeight.normal,
-                    ),
-                  ),
-              ],
+                      )
+                    : const SizedBox.shrink(),
+              ),
             ],
           ),
         ),

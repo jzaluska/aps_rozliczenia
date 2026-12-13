@@ -61,8 +61,9 @@ class _AddOrEditGoodDialogState extends State<AddOrEditGoodDialog> {
         title: _isEdit ? 'Edytuj towar' : 'Dodaj towar',
         subtitle: 'Wpisz nazwę, liczbę palet oraz cenę zakupu w euro',
       ),
-      content: SizedBox(
-        width: 400,
+      content: ResponsiveDialogContent(
+        preferredWidth: 420,
+        scrollable: true,
         child: Form(
           key: _formKey,
           child: Column(
@@ -71,6 +72,7 @@ class _AddOrEditGoodDialogState extends State<AddOrEditGoodDialog> {
               TextFormField(
                 controller: _nameController,
                 autofocus: true,
+                textInputAction: TextInputAction.next,
                 decoration: const InputDecoration(
                   labelText: 'Nazwa towaru *',
                   hintText: 'np. Pomidory cherry',
@@ -83,33 +85,52 @@ class _AddOrEditGoodDialogState extends State<AddOrEditGoodDialog> {
                 },
               ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextFormField(
-                      controller: _paletteController,
-                      decoration: const InputDecoration(
-                        labelText: 'Ilość palet',
-                        suffixText: 'pal.',
-                      ),
-                      keyboardType: TextInputType.number,
-                      inputFormatters: const [NumberInputFormatter(allowDecimal: false)],
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final paletteField = TextFormField(
+                    controller: _paletteController,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      labelText: 'Ilość palet',
+                      suffixText: 'pal.',
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: TextFormField(
-                      controller: _priceController,
-                      decoration: const InputDecoration(
-                        labelText: 'Cena zakupu',
-                        suffixText: '€',
-                      ),
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      inputFormatters: const [NumberInputFormatter()],
-                      onFieldSubmitted: (_) => _submit(),
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
                     ),
-                  ),
-                ],
+                    inputFormatters: const [
+                      NumberInputFormatter(allowDecimal: true),
+                    ],
+                  );
+                  final priceField = TextFormField(
+                    controller: _priceController,
+                    decoration: const InputDecoration(
+                      labelText: 'Cena zakupu',
+                      suffixText: '€',
+                    ),
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    inputFormatters: const [NumberInputFormatter()],
+                    onFieldSubmitted: (_) => _submit(),
+                  );
+
+                  if (constraints.maxWidth >= 340) {
+                    return Row(
+                      children: [
+                        Expanded(child: paletteField),
+                        const SizedBox(width: 12),
+                        Expanded(child: priceField),
+                      ],
+                    );
+                  }
+                  return Column(
+                    children: [
+                      paletteField,
+                      const SizedBox(height: 12),
+                      priceField,
+                    ],
+                  );
+                },
               ),
             ],
           ),

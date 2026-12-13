@@ -1,0 +1,12 @@
+[
+  {
+    "label": "Flutter: Debug (Windows)",
+    "adapter": "Dart",
+    "type": "flutter",
+    "request": "launch",
+    "program": "lib/main.dart",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "deviceId": "windows",
+    "flutterMode": "debug"
+  }
+]

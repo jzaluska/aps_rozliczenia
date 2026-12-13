@@ -781,10 +781,27 @@ void main() {
           findsOneWidget,
         );
 
-        // Selecting Grejpfrut highlights its 50 op. mismatch in red
-        await tester.tap(
-          find.descendant(of: dialogFinder, matching: find.text('Grejpfrut')),
+        // Selecting Grejpfrut in default zł/kg mode must NOT highlight 50 op. red
+        final grejpfrutFinder = find.descendant(
+          of: dialogFinder,
+          matching: find.text('Grejpfrut'),
         );
+        await tester.ensureVisible(grejpfrutFinder);
+        await tester.tap(grejpfrutFinder);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.descendant(of: dialogFinder, matching: find.text('50 op.')),
+          findsNothing,
+        );
+
+        // Switching pricing unit to zł/op. highlights Grejpfrut's 50 op. mismatch in red
+        final perOpFinder = find.descendant(
+          of: dialogFinder,
+          matching: find.text('zł/op.'),
+        );
+        await tester.ensureVisible(perOpFinder);
+        await tester.tap(perOpFinder);
         await tester.pumpAndSettle();
 
         final mismatchOpWidget = tester.widget<Text>(
@@ -797,12 +814,12 @@ void main() {
         expect(mismatchOpWidget.style?.fontWeight, FontWeight.w700);
 
         // Switching back to Cytryna Meyer removes the red highlight on Grejpfrut
-        await tester.tap(
-          find.descendant(
-            of: dialogFinder,
-            matching: find.text('Cytryna Meyer'),
-          ),
+        final cytrynaFinder = find.descendant(
+          of: dialogFinder,
+          matching: find.text('Cytryna Meyer'),
         );
+        await tester.ensureVisible(cytrynaFinder);
+        await tester.tap(cytrynaFinder);
         await tester.pumpAndSettle();
         expect(
           find.descendant(of: dialogFinder, matching: find.text('50 op.')),
@@ -844,10 +861,14 @@ void main() {
         expect(savedPz, pz292);
 
         // Save SnackBar shows 'Pokaż w Zysku' briefly and auto-dismisses
-        expect(find.text('Pokaż w Zysku'), findsOneWidget);
+        final snackBarAction = find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.text('Pokaż w Zysku'),
+        );
+        expect(snackBarAction, findsOneWidget);
         await tester.pump(const Duration(seconds: 5));
         await tester.pumpAndSettle();
-        expect(find.text('Pokaż w Zysku'), findsNothing);
+        expect(snackBarAction, findsNothing);
       },
     );
 
@@ -1092,7 +1113,7 @@ void main() {
 
         // Combined average for Cytryna Meyer Akan = (100*10 + 100*20) / 200 = 15,00 zł
         expect(find.text('15,00 zł'), findsWidgets);
-        expect(find.text('3000,00 zł'), findsWidgets);
+        expect(find.text('3 000,00 zł'), findsWidgets);
 
         // Verify '+' adds up to hard max of 5 slots (cannot add a 6th)
         for (var i = 0; i < 5; i++) {

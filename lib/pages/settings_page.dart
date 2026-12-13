@@ -17,6 +17,7 @@ import '../state/app_settings.dart';
 import '../state/pz_list_repository.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
+import '../widgets/expressive.dart';
 
 /// Application settings screen: theme customization (light/dark + accent color),
 /// Google Sheets / Excel connections, MySQL database credentials, Symfonia ODBC,
@@ -136,11 +137,21 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    _store.addListener(_onExternalSyncConfigChanged);
+    _dbStore.addListener(_onExternalDbConfigChanged);
+    if (widget.symfoniaService == null) {
+      PzListRepository.instance.addListener(_onExternalSymfoniaChanged);
+    }
     _loadConfig();
   }
 
   @override
   void dispose() {
+    _store.removeListener(_onExternalSyncConfigChanged);
+    _dbStore.removeListener(_onExternalDbConfigChanged);
+    if (widget.symfoniaService == null) {
+      PzListRepository.instance.removeListener(_onExternalSymfoniaChanged);
+    }
     _urlController.dispose();
     _tokenController.dispose();
     _gidController.dispose();
@@ -217,6 +228,84 @@ class _SettingsPageState extends State<SettingsPage> {
     });
   }
 
+  Future<void> _onExternalSyncConfigChanged() async {
+    final loaded = await _store.loadConfig();
+    if (!mounted) return;
+    setState(() {
+      _config = loaded;
+      _configLoaded = true;
+      if (!_isEditingConnection) {
+        _urlController.text = loaded.webAppUrl;
+        _tokenController.text = loaded.token;
+        _gidController.text = loaded.sheetGid.toString();
+      }
+      if (!_isEditingMicrosoft) {
+        _syncMicrosoftControllersFromConfig(loaded.microsoftExcel);
+      }
+    });
+  }
+
+  void _onExternalDbConfigChanged() {
+    if (!mounted) return;
+    final current = _dbStore.current;
+    setState(() {
+      _dbConfig = current;
+      _dbLoaded = true;
+      if (!_isEditingDatabase) {
+        _syncDbControllersFromConfig(current);
+      }
+    });
+  }
+
+  void _onExternalSymfoniaChanged() {
+    if (!mounted) return;
+    final updated = PzListRepository.instance.config;
+    if (updated == _symfoniaConfig) return;
+    setState(() {
+      _symfoniaConfig = updated;
+      _symfoniaLoaded = true;
+      if (!_isEditingSymfonia) {
+        _syncSymfoniaControllersFromConfig(updated);
+      }
+    });
+  }
+
+  Future<bool> _confirmClearCredentials({
+    required String title,
+    required String message,
+    String confirmLabel = 'Usuń',
+  }) async {
+    final confirmed = await showAppDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: ExpressiveDialogHeader(
+          icon: Icons.warning_amber_rounded,
+          title: title,
+        ),
+        content: ResponsiveDialogContent(
+          preferredWidth: 420,
+          scrollable: true,
+          child: Text(message),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(confirmLabel),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
   void _startEditingConnection() {
     setState(() {
       _urlController.text = _config.webAppUrl;
@@ -284,9 +373,6 @@ class _SettingsPageState extends State<SettingsPage> {
     });
 
     try {
-      await _store.saveConfig(updated);
-      _config = updated;
-
       if (!updated.isConfigured) {
         throw const FormatException(
           'Wklej link do Web App z Google Apps Script (zaczynający się od https://).',
@@ -294,8 +380,10 @@ class _SettingsPageState extends State<SettingsPage> {
       }
 
       final ping = await _sync.testConnection(updated);
+      await _store.saveConfig(updated);
       if (!mounted) return;
       setState(() {
+        _config = updated;
         _pingResult = ping;
         _isEditingConnection = false;
       });
@@ -305,7 +393,32 @@ class _SettingsPageState extends State<SettingsPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _connectionError = e.toString().replaceFirst('Bad state: ', '');
+        _connectionError = AppFormatters.cleanErrorMessage(e);
+      });
+    } finally {
+      if (mounted) setState(() => _isTestingConnection = false);
+    }
+  }
+
+  Future<void> _testSavedGoogleConnection() async {
+    if (_isTestingConnection || !_config.isConfigured) return;
+    setState(() {
+      _isTestingConnection = true;
+      _connectionError = null;
+    });
+
+    try {
+      final ping = await _sync.testConnection(_config);
+      if (!mounted) return;
+      setState(() => _pingResult = ping);
+      _showSnack(
+        'Połączono z arkuszem „${ping.sheetName}” (${ping.rowCount} wierszy).',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _connectionError = AppFormatters.cleanErrorMessage(e);
+        _pingResult = null;
       });
     } finally {
       if (mounted) setState(() => _isTestingConnection = false);
@@ -313,6 +426,14 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _clearConnection() async {
+    final confirmed = await _confirmClearCredentials(
+      title: 'Wylogować z Arkusza Google?',
+      message:
+          'Zapisany link Web App oraz token dostępu zostaną usunięte z tego komputera.',
+      confirmLabel: 'Wyloguj',
+    );
+    if (!confirmed || !mounted) return;
+
     final cleared = _config.copyWith(webAppUrl: '', token: '');
     await _store.saveConfig(cleared);
     if (!mounted) return;
@@ -389,10 +510,6 @@ class _SettingsPageState extends State<SettingsPage> {
     });
 
     try {
-      final updated = _config.copyWith(microsoftExcel: draft);
-      await _store.saveConfig(updated);
-      _config = updated;
-
       if (draft.mode == ExcelSourceMode.localFile &&
           draft.localFilePath.trim().isEmpty) {
         throw const FormatException('Wybierz plik Excel (.xlsx).');
@@ -429,7 +546,39 @@ class _SettingsPageState extends State<SettingsPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _microsoftError = e.toString().replaceFirst('Bad state: ', '');
+        _microsoftError = AppFormatters.cleanErrorMessage(e);
+      });
+    } finally {
+      if (mounted) setState(() => _isTestingMicrosoft = false);
+    }
+  }
+
+  Future<void> _testSavedMicrosoftConnection() async {
+    final ms = _config.microsoftExcel;
+    if (_isTestingMicrosoft || !ms.isConfigured) return;
+    setState(() {
+      _isTestingMicrosoft = true;
+      _microsoftError = null;
+    });
+
+    try {
+      final result = await _microsoft.testConnection(ms);
+      final persisted = _config.copyWith(microsoftExcel: result.updatedConfig);
+      await _store.saveConfig(persisted);
+      if (!mounted) return;
+      setState(() {
+        _config = persisted;
+        _excelPingResult = result.ping;
+        _detectedExcelSheets = result.ping.availableSheets;
+      });
+      _showSnack(
+        'Połączono z Excel „${result.ping.sheetName}” (${result.ping.rowCount} wierszy, tylko odczyt).',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _microsoftError = AppFormatters.cleanErrorMessage(e);
+        _excelPingResult = null;
       });
     } finally {
       if (mounted) setState(() => _isTestingMicrosoft = false);
@@ -437,6 +586,14 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _clearMicrosoftConnection() async {
+    final confirmed = await _confirmClearCredentials(
+      title: 'Wylogować z Microsoft Excel / OneDrive?',
+      message:
+          'Zapisana ścieżka pliku oraz dane logowania Microsoft 365 zostaną usunięte z tego komputera.',
+      confirmLabel: 'Wyloguj',
+    );
+    if (!confirmed || !mounted) return;
+
     final cleared = _config.copyWith(
       microsoftExcel: const MicrosoftExcelConfig(),
     );
@@ -536,7 +693,38 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _testSavedDatabase() async {
+    if (_isTestingDatabase || !_dbConfig.isConfigured) return;
+    setState(() {
+      _isTestingDatabase = true;
+      _databaseError = null;
+    });
+
+    try {
+      await _testDatabaseConnection(_dbConfig);
+      if (!mounted) return;
+      setState(() => _dbTestPassed = true);
+      _showSnack('Połączenie z bazą MySQL działa poprawnie.');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _dbTestPassed = false;
+        _databaseError = AppFormatters.cleanErrorMessage(e);
+      });
+    } finally {
+      if (mounted) setState(() => _isTestingDatabase = false);
+    }
+  }
+
   Future<void> _clearDatabaseConfig() async {
+    final confirmed = await _confirmClearCredentials(
+      title: 'Usunąć dane połączenia MySQL?',
+      message:
+          'Zapisane dane logowania do głównej bazy danych MySQL zostaną usunięte z tego komputera.',
+      confirmLabel: 'Usuń',
+    );
+    if (!confirmed || !mounted) return;
+
     await _dbStore.clear();
     DatabaseService.instance.resetSchemaCheck();
     if (!mounted) return;
@@ -657,10 +845,41 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _testSavedSymfonia() async {
+    if (_isTestingSymfonia || !_symfoniaConfig.isValid) return;
+    setState(() {
+      _isTestingSymfonia = true;
+      _symfoniaError = null;
+    });
+
+    try {
+      await _testSymfoniaConnection(_symfoniaConfig);
+      if (!mounted) return;
+      setState(() => _symfoniaTestPassed = true);
+      _showSnack('Połączenie z Symfonią (ODBC) działa poprawnie.');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _symfoniaTestPassed = false;
+        _symfoniaError = AppFormatters.cleanErrorMessage(e);
+      });
+    } finally {
+      if (mounted) setState(() => _isTestingSymfonia = false);
+    }
+  }
+
   Future<void> _clearSymfoniaConfig() async {
+    final confirmed = await _confirmClearCredentials(
+      title: 'Usunąć konfigurację Symfonia (ODBC)?',
+      message:
+          'Zapisane dane logowania ODBC oraz pamięć podręczna list PZ zostaną wyczyszczone.',
+      confirmLabel: 'Usuń',
+    );
+    if (!confirmed || !mounted) return;
+
     await _symfonia.clearConfig();
     if (widget.onSymfoniaSaved == null && widget.symfoniaService == null) {
-      PzListRepository.instance.clearQueryCache();
+      PzListRepository.instance.clearConfigAndCache();
     }
     if (!mounted) return;
     const cleared = SymfoniaOdbcConfig(
@@ -694,7 +913,7 @@ class _SettingsPageState extends State<SettingsPage> {
       );
 
       if (!mounted) return;
-      final options = await showDialog<SettingsExportOptions>(
+      final options = await showAppDialog<SettingsExportOptions>(
         context: context,
         builder: (context) => SettingsExportDialog(bundle: bundle),
       );
@@ -705,7 +924,7 @@ class _SettingsPageState extends State<SettingsPage> {
       final targetPath = await picker();
       if (targetPath == null || targetPath.trim().isEmpty || !mounted) return;
 
-      final encoded = SettingsBundleService.encodeBundle(
+      final encoded = await SettingsBundleService.encodeBundleAsync(
         bundle,
         password: options.encryptWithPassword ? options.password : null,
       );
@@ -747,7 +966,7 @@ class _SettingsPageState extends State<SettingsPage> {
           : file.path;
 
       if (!mounted) return;
-      final bundle = await showDialog<SettingsBundle>(
+      final bundle = await showAppDialog<SettingsBundle>(
         context: context,
         builder: (context) => SettingsImportDialog(
           rawContent: rawContent,
@@ -806,14 +1025,14 @@ class _SettingsPageState extends State<SettingsPage> {
       );
       return;
     }
-    await showDialog<void>(
+    await showAppDialog<void>(
       context: context,
       builder: (context) => DatabaseQrExportDialog(config: db),
     );
   }
 
   Future<void> _openSetupWizard() async {
-    await showDialog<void>(
+    await showAppDialog<void>(
       context: context,
       builder: (context) => GoogleSheetsSetupWizardDialog(
         spreadsheetUrl: _config.spreadsheetUrl,
@@ -822,7 +1041,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _openMicrosoftSetupWizard() async {
-    await showDialog<void>(
+    await showAppDialog<void>(
       context: context,
       builder: (context) => const MicrosoftExcelSetupWizardDialog(),
     );
@@ -840,92 +1059,127 @@ class _SettingsPageState extends State<SettingsPage> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
-    return ListenableBuilder(
-      listenable: _settings,
-      builder: (context, _) {
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
-          children: [
-            Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 960),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Material(
+      color: scheme.surface,
+      child: ListenableBuilder(
+        listenable: _settings,
+        builder: (context, _) {
+          return Column(
+            children: [
+              const ExpressivePageHeader(
+                icon: Icons.settings_rounded,
+                title: 'Ustawienia',
+                subtitle:
+                    'Wygląd aplikacji, połączenia z arkuszami oraz bazami danych',
+              ),
+              Divider(height: 1, color: scheme.outlineVariant),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
                   children: [
-                    // Page header
-                    Row(
-                      children: [
-                        Container(
-                          width: 46,
-                          height: 46,
-                          decoration: BoxDecoration(
-                            color: scheme.primaryContainer,
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Icon(
-                            Icons.settings_rounded,
-                            color: scheme.onPrimaryContainer,
-                            size: 24,
-                          ),
+                    Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 960),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            // Section 0: Single-file export / import for transferring setup
+                            _buildTransferSection(scheme, textTheme),
+                            const SizedBox(height: 18),
+
+                            // Section 1: Theme & accent color
+                            _buildThemeSection(scheme, textTheme),
+                            const SizedBox(height: 18),
+
+                            // Section 2: Google Sheets login / connection
+                            _buildGoogleSheetsSection(scheme, textTheme),
+                            const SizedBox(height: 18),
+
+                            // Section 3: Microsoft Excel / OneDrive (read-only)
+                            _buildMicrosoftExcelSection(scheme, textTheme),
+                            const SizedBox(height: 18),
+
+                            // Section 4: Primary MySQL database (per-user DPAPI encrypted)
+                            _buildDatabaseSection(scheme, textTheme),
+                            const SizedBox(height: 18),
+
+                            // Section 5: Symfonia ODBC (read-only PZ documents)
+                            _buildSymfoniaSection(scheme, textTheme),
+                          ],
                         ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Ustawienia',
-                                style: textTheme.headlineSmall?.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                              Text(
-                                'Wygląd aplikacji, połączenia z arkuszami oraz bazami danych',
-                                style: textTheme.bodyMedium?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
-                    const SizedBox(height: 22),
-
-                    // Section 0: Single-file export / import for transferring setup
-                    _buildTransferSection(scheme, textTheme),
-                    const SizedBox(height: 18),
-
-                    // Section 1: Theme & accent color
-                    _buildThemeSection(scheme, textTheme),
-                    const SizedBox(height: 18),
-
-                    // Section 2: Google Sheets login / connection
-                    _buildGoogleSheetsSection(scheme, textTheme),
-                    const SizedBox(height: 18),
-
-                    // Section 3: Microsoft Excel / OneDrive (read-only)
-                    _buildMicrosoftExcelSection(scheme, textTheme),
-                    const SizedBox(height: 18),
-
-                    // Section 4: Primary MySQL database (per-user DPAPI encrypted)
-                    _buildDatabaseSection(scheme, textTheme),
-                    const SizedBox(height: 18),
-
-                    // Section 5: Symfonia ODBC (read-only PZ documents)
-                    _buildSymfoniaSection(scheme, textTheme),
                   ],
                 ),
               ),
-            ),
-          ],
-        );
-      },
+            ],
+          );
+        },
+      ),
     );
   }
 
   Widget _buildTransferSection(ColorScheme scheme, TextTheme textTheme) {
     final busy = _isTransferringSettings;
+
+    final leadingBlock = Row(
+      children: [
+        Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: scheme.primaryContainer.withValues(alpha: 0.85),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(
+            Icons.swap_horiz_rounded,
+            color: scheme.onPrimaryContainer,
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Przenoszenie ustawień',
+                style: textTheme.titleMedium,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Eksportuj lub zaimportuj wszystkie połączenia (w tym Symfonię bez ręcznego ODBC w Windows) do jednego pliku .apsconfig.',
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final actionButtons = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        OutlinedButton.icon(
+          onPressed: busy ? null : _importSettingsFromFile,
+          icon: const Icon(Icons.download_rounded, size: 18),
+          label: const Text('Importuj'),
+        ),
+        FilledButton.tonalIcon(
+          onPressed: busy ? null : _exportSettingsToFile,
+          icon: const Icon(Icons.upload_file_rounded, size: 18),
+          label: const Text('Eksportuj'),
+        ),
+        IconButton.filledTonal(
+          onPressed: busy ? null : _showDatabaseQrDialog,
+          tooltip: 'Kod QR — główna baza MySQL (Android)',
+          icon: const Icon(Icons.qr_code_2_rounded, size: 20),
+        ),
+      ],
+    );
 
     return Card(
       elevation: 0,
@@ -937,63 +1191,26 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
       child: Padding(
         padding: const EdgeInsets.all(20),
-        child: Row(
-          children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                color: scheme.primaryContainer.withValues(alpha: 0.85),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(
-                Icons.swap_horiz_rounded,
-                color: scheme.onPrimaryContainer,
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth >= 680) {
+              return Row(
                 children: [
-                  Text(
-                    'Przenoszenie ustawień',
-                    style: textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Eksportuj lub zaimportuj wszystkie połączenia (w tym Symfonię bez ręcznego ODBC w Windows) do jednego pliku .apsconfig.',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
+                  Expanded(child: leadingBlock),
+                  const SizedBox(width: 12),
+                  actionButtons,
                 ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                OutlinedButton.icon(
-                  onPressed: busy ? null : _importSettingsFromFile,
-                  icon: const Icon(Icons.download_rounded, size: 18),
-                  label: const Text('Importuj'),
-                ),
-                FilledButton.tonalIcon(
-                  onPressed: busy ? null : _exportSettingsToFile,
-                  icon: const Icon(Icons.upload_file_rounded, size: 18),
-                  label: const Text('Eksportuj'),
-                ),
-                IconButton.filledTonal(
-                  onPressed: busy ? null : _showDatabaseQrDialog,
-                  tooltip: 'Kod QR — główna baza MySQL (Android)',
-                  icon: const Icon(Icons.qr_code_2_rounded, size: 20),
-                ),
+                leadingBlock,
+                const SizedBox(height: 14),
+                Align(alignment: Alignment.centerRight, child: actionButtons),
               ],
-            ),
-          ],
+            );
+          },
         ),
       ),
     );
@@ -1088,18 +1305,14 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildGoogleSheetsSection(ColorScheme scheme, TextTheme textTheme) {
-    final isDark = scheme.brightness == Brightness.dark;
+    final sem = AppSemanticColors.of(context);
     final isConnected = _pingResult != null;
     final isLoggedIn = _config.isConfigured;
 
-    final statusGreenBg =
-        isDark ? const Color(0xFF144722) : const Color(0xFF9DE2AC);
-    final statusGreenFg =
-        isDark ? const Color(0xFFB5F0C1) : const Color(0xFF063815);
-    final statusWarnBg =
-        isDark ? const Color(0xFF4D3B00) : const Color(0xFFFFF3C4);
-    final statusWarnFg =
-        isDark ? const Color(0xFFFFDF8E) : const Color(0xFF3E2D00);
+    final statusGreenBg = sem.profitContainer;
+    final statusGreenFg = sem.onProfitContainer;
+    final statusWarnBg = sem.warningContainer;
+    final statusWarnFg = sem.onWarningContainer;
 
     final badgeBg = isLoggedIn ? statusGreenBg : statusWarnBg;
     final badgeFg = isLoggedIn ? statusGreenFg : statusWarnFg;
@@ -1179,80 +1392,140 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   const SizedBox(height: 16),
 
-                  // Collapsed view: simple status + clear actions, no raw URL/token clutter
-                  if (!_isEditingConnection)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 14,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surface,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: scheme.outlineVariant.withValues(alpha: 0.65),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 40,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              color: isLoggedIn
-                                  ? statusGreenBg.withValues(alpha: 0.65)
-                                  : statusWarnBg.withValues(alpha: 0.75),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Icon(
-                              isLoggedIn
-                                  ? Icons.check_circle_outline
-                                  : Icons.cloud_off_outlined,
-                              color: isLoggedIn ? statusGreenFg : statusWarnFg,
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  isLoggedIn
-                                      ? (isConnected
-                                          ? 'Połączono z arkuszem „${_pingResult!.sheetName}”'
-                                          : 'Jesteś zalogowany do Arkusza Google')
-                                      : 'Nie jesteś zalogowany',
-                                  style: textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.w700,
+                  // Collapsed view & animated edit drawer
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: !_isEditingConnection
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 14,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.surface,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: scheme.outlineVariant
+                                        .withValues(alpha: 0.65),
                                   ),
                                 ),
-                                const SizedBox(height: 2),
+                                child: LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final leading = Row(
+                                      children: [
+                                        Container(
+                                          width: 40,
+                                          height: 40,
+                                          decoration: BoxDecoration(
+                                            color: isLoggedIn
+                                                ? statusGreenBg
+                                                    .withValues(alpha: 0.65)
+                                                : statusWarnBg
+                                                    .withValues(alpha: 0.75),
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                          ),
+                                          child: Icon(
+                                            isLoggedIn
+                                                ? Icons.check_circle_outline
+                                                : Icons.cloud_off_outlined,
+                                            color: isLoggedIn
+                                                ? statusGreenFg
+                                                : statusWarnFg,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 14),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                isLoggedIn
+                                                    ? (isConnected
+                                                        ? 'Połączono z arkuszem „${_pingResult!.sheetName}”'
+                                                        : 'Jesteś zalogowany do Arkusza Google')
+                                                    : 'Nie jesteś zalogowany',
+                                                style: textTheme.titleSmall
+                                                    ?.copyWith(
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                isLoggedIn
+                                                    ? 'Możesz synchronizować dane na stronie „Arkusz”.'
+                                                    : 'Podłącz swój arkusz, aby importować i eksportować auta.',
+                                                style: textTheme.bodySmall
+                                                    ?.copyWith(
+                                                  color:
+                                                      scheme.onSurfaceVariant,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                    final actions =
+                                        _buildCollapsedConnectionActions(
+                                      scheme: scheme,
+                                      isConfigured: isLoggedIn,
+                                      busy: _isTestingConnection,
+                                      isTesting: _isTestingConnection,
+                                      onTest: _testSavedGoogleConnection,
+                                      onEdit: _startEditingConnection,
+                                      onClear: _clearConnection,
+                                      clearLabel: 'Wyloguj',
+                                      clearIcon: Icons.logout_rounded,
+                                      connectLabel: 'Połącz arkusz',
+                                      connectIcon: Icons.link,
+                                    );
+
+                                    if (constraints.maxWidth >= 660) {
+                                      return Row(
+                                        children: [
+                                          Expanded(child: leading),
+                                          const SizedBox(width: 12),
+                                          actions,
+                                        ],
+                                      );
+                                    }
+                                    return Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        leading,
+                                        const SizedBox(height: 12),
+                                        Align(
+                                          alignment: Alignment.centerRight,
+                                          child: actions,
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                              ),
+                              if (_connectionError != null) ...[
+                                const SizedBox(height: 10),
                                 Text(
-                                  isLoggedIn
-                                      ? 'Możesz synchronizować dane na stronie „Arkusz”.'
-                                      : 'Podłącz swój arkusz, aby importować i eksportować auta.',
+                                  _connectionError!,
                                   style: textTheme.bodySmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
+                                    color: scheme.error,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
                               ],
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          _buildCollapsedConnectionActions(
-                            scheme: scheme,
-                            isConfigured: isLoggedIn,
-                            onEdit: _startEditingConnection,
-                            onClear: _clearConnection,
-                            clearLabel: 'Wyloguj',
-                            clearIcon: Icons.logout_rounded,
-                            connectLabel: 'Połącz arkusz',
-                            connectIcon: Icons.link,
-                          ),
-                        ],
-                      ),
-                    )
-                  else ...[
+                            ],
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
                     // Expanded edit form: shown only after clicking Połącz arkusz / Zmień
                     LayoutBuilder(
                       builder: (context, constraints) {
@@ -1382,7 +1655,9 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                       ],
                     ),
-                  ],
+                          ],
+                        ),
+                  ),
                 ],
               ),
       ),
@@ -1390,20 +1665,15 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildMicrosoftExcelSection(ColorScheme scheme, TextTheme textTheme) {
-    final isDark = scheme.brightness == Brightness.dark;
+    final sem = AppSemanticColors.of(context);
     final ms = _config.microsoftExcel;
     final isConfigured = ms.isConfigured;
     final hasAnyAuth = isConfigured || ms.isSignedInToMicrosoft;
 
-    final statusGreenBg =
-        isDark ? const Color(0xFF144722) : const Color(0xFF9DE2AC);
-    final statusGreenFg =
-        isDark ? const Color(0xFFB5F0C1) : const Color(0xFF063815);
-    final statusWarnBg = isDark
-        ? const Color(0xFF4D3B00).withValues(alpha: 0.65)
-        : const Color(0xFFFFF3C4);
-    final statusWarnFg =
-        isDark ? const Color(0xFFFFDF8E) : const Color(0xFF3E2D00);
+    final statusGreenBg = sem.profitContainer;
+    final statusGreenFg = sem.onProfitContainer;
+    final statusWarnBg = sem.warningContainer;
+    final statusWarnFg = sem.onWarningContainer;
 
     final badgeBg = isConfigured ? statusGreenBg : statusWarnBg;
     final badgeFg = isConfigured ? statusGreenFg : statusWarnFg;
@@ -1511,81 +1781,140 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   const SizedBox(height: 16),
 
-                  // Collapsed summary view: hides paths, tokens and client IDs until user expands
-                  if (!_isEditingMicrosoft)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 14,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surface,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: scheme.outlineVariant.withValues(alpha: 0.65),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 40,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              color: isConfigured
-                                  ? statusGreenBg.withValues(alpha: 0.65)
-                                  : statusWarnBg.withValues(alpha: 0.75),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Icon(
-                              isConfigured
-                                  ? Icons.check_circle_outline
-                                  : Icons.description_outlined,
-                              color:
-                                  isConfigured ? statusGreenFg : statusWarnFg,
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  isConfigured
-                                      ? 'Połączono z arkuszem Excel'
-                                      : 'Niepołączono z arkuszem Excel',
-                                  style: textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.w700,
+                  // Collapsed summary view & animated edit drawer
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: !_isEditingMicrosoft
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 14,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.surface,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: scheme.outlineVariant
+                                        .withValues(alpha: 0.65),
                                   ),
                                 ),
-                                const SizedBox(height: 2),
+                                child: LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final leading = Row(
+                                      children: [
+                                        Container(
+                                          width: 40,
+                                          height: 40,
+                                          decoration: BoxDecoration(
+                                            color: isConfigured
+                                                ? statusGreenBg
+                                                    .withValues(alpha: 0.65)
+                                                : statusWarnBg
+                                                    .withValues(alpha: 0.75),
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                          ),
+                                          child: Icon(
+                                            isConfigured
+                                                ? Icons.check_circle_outline
+                                                : Icons.description_outlined,
+                                            color: isConfigured
+                                                ? statusGreenFg
+                                                : statusWarnFg,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 14),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                isConfigured
+                                                    ? 'Połączono z arkuszem Excel'
+                                                    : 'Niepołączono z arkuszem Excel',
+                                                style: textTheme.titleSmall
+                                                    ?.copyWith(
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                isConfigured
+                                                    ? modeSummary
+                                                    : 'Podłącz plik .xlsx z folderu OneDrive lub zaloguj przez Microsoft 365 (bez zapisu do pliku).',
+                                                style: textTheme.bodySmall
+                                                    ?.copyWith(
+                                                  color:
+                                                      scheme.onSurfaceVariant,
+                                                ),
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                    final actions =
+                                        _buildCollapsedConnectionActions(
+                                      scheme: scheme,
+                                      isConfigured: isConfigured,
+                                      busy: busy,
+                                      isTesting: _isTestingMicrosoft,
+                                      onTest: _testSavedMicrosoftConnection,
+                                      onEdit: _startEditingMicrosoft,
+                                      onClear: _clearMicrosoftConnection,
+                                      clearLabel: 'Wyloguj',
+                                      clearIcon: Icons.logout_rounded,
+                                      connectLabel: 'Połącz Excel / OneDrive',
+                                      connectIcon: Icons.login_rounded,
+                                    );
+
+                                    if (constraints.maxWidth >= 660) {
+                                      return Row(
+                                        children: [
+                                          Expanded(child: leading),
+                                          const SizedBox(width: 12),
+                                          actions,
+                                        ],
+                                      );
+                                    }
+                                    return Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        leading,
+                                        const SizedBox(height: 12),
+                                        Align(
+                                          alignment: Alignment.centerRight,
+                                          child: actions,
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                              ),
+                              if (_microsoftError != null) ...[
+                                const SizedBox(height: 10),
                                 Text(
-                                  isConfigured
-                                      ? modeSummary
-                                      : 'Podłącz plik .xlsx z folderu OneDrive lub zaloguj przez Microsoft 365 (bez zapisu do pliku).',
+                                  _microsoftError!,
                                   style: textTheme.bodySmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
+                                    color: scheme.error,
+                                    fontWeight: FontWeight.w600,
                                   ),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ],
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          _buildCollapsedConnectionActions(
-                            scheme: scheme,
-                            isConfigured: isConfigured,
-                            onEdit: _startEditingMicrosoft,
-                            onClear: _clearMicrosoftConnection,
-                            clearLabel: 'Wyloguj',
-                            clearIcon: Icons.logout_rounded,
-                            connectLabel: 'Połącz Excel / OneDrive',
-                            connectIcon: Icons.login_rounded,
-                          ),
-                        ],
-                      ),
-                    )
-                  else ...[
+                            ],
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
                     // Expanded edit form: choose local file (incl. OneDrive folder) or Microsoft 365 cloud
                     SegmentedButton<ExcelSourceMode>(
                       showSelectedIcon: false,
@@ -1846,7 +2175,9 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                       ],
                     ),
-                  ],
+                          ],
+                        ),
+                  ),
                 ],
               ),
       ),
@@ -1854,18 +2185,13 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildDatabaseSection(ColorScheme scheme, TextTheme textTheme) {
-    final isDark = scheme.brightness == Brightness.dark;
+    final sem = AppSemanticColors.of(context);
     final configured = _dbConfig.isConfigured;
 
-    final statusGreenBg =
-        isDark ? const Color(0xFF144722) : const Color(0xFF9DE2AC);
-    final statusGreenFg =
-        isDark ? const Color(0xFFB5F0C1) : const Color(0xFF063815);
-    final statusWarnBg = isDark
-        ? const Color(0xFF4D3B00).withValues(alpha: 0.65)
-        : const Color(0xFFFFF3C4);
-    final statusWarnFg =
-        isDark ? const Color(0xFFFFDF8E) : const Color(0xFF3E2D00);
+    final statusGreenBg = sem.profitContainer;
+    final statusGreenFg = sem.onProfitContainer;
+    final statusWarnBg = sem.warningContainer;
+    final statusWarnFg = sem.onWarningContainer;
 
     final badgeBg = configured ? statusGreenBg : statusWarnBg;
     final badgeFg = configured ? statusGreenFg : statusWarnFg;
@@ -1928,157 +2254,238 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 16),
 
                   // Collapsed summary: hides server, database, user and encryption details until editing
-                  if (!_isEditingDatabase)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 14,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surface,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: scheme.outlineVariant.withValues(alpha: 0.65),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 40,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              color: configured
-                                  ? statusGreenBg.withValues(alpha: 0.65)
-                                  : statusWarnBg.withValues(alpha: 0.75),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Icon(
-                              configured
-                                  ? Icons.check_circle_outline
-                                  : Icons.dns_outlined,
-                              color: configured ? statusGreenFg : statusWarnFg,
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  configured
-                                      ? (_dbTestPassed
-                                          ? 'Połączono z bazą MySQL'
-                                          : 'Baza MySQL jest skonfigurowana')
-                                      : 'Brak połączenia z bazą MySQL',
-                                  style: textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.w700,
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: !_isEditingDatabase
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 14,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.surface,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: scheme.outlineVariant
+                                        .withValues(alpha: 0.65),
                                   ),
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  configured
-                                      ? 'Kliknij „Zmień”, aby podejrzeć lub edytować dane połączenia.'
-                                      : 'Skonfiguruj serwer MySQL, aby wczytywać auta i rozliczenia.',
-                                  style: textTheme.bodySmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          _buildCollapsedConnectionActions(
-                            scheme: scheme,
-                            isConfigured: configured,
-                            busy: _isTestingDatabase,
-                            onEdit: _startEditingDatabase,
-                            onClear: _clearDatabaseConfig,
-                            clearLabel: 'Wyczyść',
-                            clearIcon: Icons.delete_outline_rounded,
-                            connectLabel: 'Konfiguruj bazę',
-                            connectIcon: Icons.link,
-                          ),
-                        ],
-                      ),
-                    )
-                  else ...[
-                    Row(
-                      children: [
-                        Expanded(
-                          flex: 3,
-                          child: TextField(
-                            controller: _dbHostController,
-                            decoration: const InputDecoration(
-                              labelText: 'Serwer MySQL (Host)',
-                              hintText: 'np. 192.168.1.10 lub localhost',
-                              prefixIcon: Icon(Icons.dns_outlined),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          flex: 1,
-                          child: TextField(
-                            controller: _dbPortController,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'Port',
-                              hintText: '3306',
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _dbNameController,
-                      decoration: const InputDecoration(
-                        labelText: 'Nazwa bazy danych',
-                        hintText: 'np. aps_rozliczenia',
-                        prefixIcon: Icon(Icons.table_chart_outlined),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _dbUserController,
-                            decoration: const InputDecoration(
-                              labelText: 'Użytkownik',
-                              prefixIcon: Icon(Icons.person_outline_rounded),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: TextField(
-                            controller: _dbPasswordController,
-                            obscureText: _obscureDbPassword,
-                            decoration: InputDecoration(
-                              labelText: 'Hasło',
-                              prefixIcon: const Icon(Icons.key_outlined),
-                              suffixIcon: IconButton(
-                                tooltip: _obscureDbPassword
-                                    ? 'Pokaż hasło'
-                                    : 'Ukryj hasło',
-                                icon: Icon(
-                                  _obscureDbPassword
-                                      ? Icons.visibility_outlined
-                                      : Icons.visibility_off_outlined,
-                                ),
-                                onPressed: () => setState(
-                                  () =>
-                                      _obscureDbPassword = !_obscureDbPassword,
+                                child: LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final leading = Row(
+                                      children: [
+                                        Container(
+                                          width: 40,
+                                          height: 40,
+                                          decoration: BoxDecoration(
+                                            color: configured
+                                                ? statusGreenBg
+                                                    .withValues(alpha: 0.65)
+                                                : statusWarnBg
+                                                    .withValues(alpha: 0.75),
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                          ),
+                                          child: Icon(
+                                            configured
+                                                ? Icons.check_circle_outline
+                                                : Icons.dns_outlined,
+                                            color: configured
+                                                ? statusGreenFg
+                                                : statusWarnFg,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 14),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                configured
+                                                    ? (_dbTestPassed
+                                                        ? 'Połączono z bazą MySQL'
+                                                        : 'Baza MySQL jest skonfigurowana')
+                                                    : 'Brak połączenia z bazą MySQL',
+                                                style: textTheme.titleSmall
+                                                    ?.copyWith(
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                configured
+                                                    ? 'Kliknij „Zmień”, aby podejrzeć lub edytować dane połączenia.'
+                                                    : 'Skonfiguruj serwer MySQL, aby wczytywać auta i rozliczenia.',
+                                                style: textTheme.bodySmall
+                                                    ?.copyWith(
+                                                  color:
+                                                      scheme.onSurfaceVariant,
+                                                ),
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                    final actions =
+                                        _buildCollapsedConnectionActions(
+                                      scheme: scheme,
+                                      isConfigured: configured,
+                                      busy: _isTestingDatabase,
+                                      isTesting: _isTestingDatabase,
+                                      onTest: _testSavedDatabase,
+                                      onEdit: _startEditingDatabase,
+                                      onClear: _clearDatabaseConfig,
+                                      clearLabel: 'Wyczyść',
+                                      clearIcon: Icons.delete_outline_rounded,
+                                      connectLabel: 'Konfiguruj bazę',
+                                      connectIcon: Icons.link,
+                                    );
+
+                                    if (constraints.maxWidth >= 660) {
+                                      return Row(
+                                        children: [
+                                          Expanded(child: leading),
+                                          const SizedBox(width: 12),
+                                          actions,
+                                        ],
+                                      );
+                                    }
+                                    return Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        leading,
+                                        const SizedBox(height: 12),
+                                        Align(
+                                          alignment: Alignment.centerRight,
+                                          child: actions,
+                                        ),
+                                      ],
+                                    );
+                                  },
                                 ),
                               ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                              if (_databaseError != null) ...[
+                                const SizedBox(height: 10),
+                                Text(
+                                  _databaseError!,
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: scheme.error,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final hostField = TextField(
+                                    controller: _dbHostController,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Serwer MySQL (Host)',
+                                      hintText: 'np. 192.168.1.10 lub localhost',
+                                      prefixIcon: Icon(Icons.dns_outlined),
+                                    ),
+                                  );
+                                  final portField = TextField(
+                                    controller: _dbPortController,
+                                    keyboardType: TextInputType.number,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Port',
+                                      hintText: '3306',
+                                    ),
+                                  );
+                                  if (constraints.maxWidth >= 560) {
+                                    return Row(
+                                      children: [
+                                        Expanded(flex: 3, child: hostField),
+                                        const SizedBox(width: 12),
+                                        Expanded(flex: 1, child: portField),
+                                      ],
+                                    );
+                                  }
+                                  return Column(
+                                    children: [
+                                      hostField,
+                                      const SizedBox(height: 12),
+                                      portField,
+                                    ],
+                                  );
+                                },
+                              ),
+                              const SizedBox(height: 12),
+                              TextField(
+                                controller: _dbNameController,
+                                decoration: const InputDecoration(
+                                  labelText: 'Nazwa bazy danych',
+                                  hintText: 'np. aps_rozliczenia',
+                                  prefixIcon: Icon(Icons.table_chart_outlined),
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final userField = TextField(
+                                    controller: _dbUserController,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Użytkownik',
+                                      prefixIcon:
+                                          Icon(Icons.person_outline_rounded),
+                                    ),
+                                  );
+                                  final passField = TextField(
+                                    controller: _dbPasswordController,
+                                    obscureText: _obscureDbPassword,
+                                    decoration: InputDecoration(
+                                      labelText: 'Hasło',
+                                      prefixIcon:
+                                          const Icon(Icons.key_outlined),
+                                      suffixIcon: IconButton(
+                                        tooltip: _obscureDbPassword
+                                            ? 'Pokaż hasło'
+                                            : 'Ukryj hasło',
+                                        icon: Icon(
+                                          _obscureDbPassword
+                                              ? Icons.visibility_outlined
+                                              : Icons.visibility_off_outlined,
+                                        ),
+                                        onPressed: () => setState(
+                                          () => _obscureDbPassword =
+                                              !_obscureDbPassword,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                  if (constraints.maxWidth >= 560) {
+                                    return Row(
+                                      children: [
+                                        Expanded(child: userField),
+                                        const SizedBox(width: 12),
+                                        Expanded(child: passField),
+                                      ],
+                                    );
+                                  }
+                                  return Column(
+                                    children: [
+                                      userField,
+                                      const SizedBox(height: 12),
+                                      passField,
+                                    ],
+                                  );
+                                },
+                              ),
                     const SizedBox(height: 10),
                     Row(
                       children: [
@@ -2157,7 +2564,9 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                       ],
                     ),
-                  ],
+                          ],
+                        ),
+                  ),
                 ],
               ),
       ),
@@ -2165,18 +2574,13 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildSymfoniaSection(ColorScheme scheme, TextTheme textTheme) {
-    final isDark = scheme.brightness == Brightness.dark;
+    final sem = AppSemanticColors.of(context);
     final configured = _symfoniaConfig.isValid;
 
-    final statusGreenBg =
-        isDark ? const Color(0xFF144722) : const Color(0xFF9DE2AC);
-    final statusGreenFg =
-        isDark ? const Color(0xFFB5F0C1) : const Color(0xFF063815);
-    final statusWarnBg = isDark
-        ? const Color(0xFF4D3B00).withValues(alpha: 0.65)
-        : const Color(0xFFFFF3C4);
-    final statusWarnFg =
-        isDark ? const Color(0xFFFFDF8E) : const Color(0xFF3E2D00);
+    final statusGreenBg = sem.profitContainer;
+    final statusGreenFg = sem.onProfitContainer;
+    final statusWarnBg = sem.warningContainer;
+    final statusWarnFg = sem.onWarningContainer;
 
     final badgeBg = configured ? statusGreenBg : statusWarnBg;
     final badgeFg = configured ? statusGreenFg : statusWarnFg;
@@ -2239,176 +2643,277 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 16),
 
                   // Collapsed summary: hides DSN, user and encryption details until editing
-                  if (!_isEditingSymfonia)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 14,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surface,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: scheme.outlineVariant.withValues(alpha: 0.65),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 40,
-                            height: 40,
-                            decoration: BoxDecoration(
-                              color: configured
-                                  ? statusGreenBg.withValues(alpha: 0.65)
-                                  : statusWarnBg.withValues(alpha: 0.75),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Icon(
-                              configured
-                                  ? Icons.check_circle_outline
-                                  : Icons.cable_rounded,
-                              color: configured ? statusGreenFg : statusWarnFg,
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  configured
-                                      ? (_symfoniaTestPassed
-                                          ? 'Połączono z Symfonią (ODBC)'
-                                          : 'Symfonia (ODBC) jest skonfigurowana')
-                                      : 'Brak konfiguracji Symfonia (ODBC)',
-                                  style: textTheme.titleSmall?.copyWith(
-                                    fontWeight: FontWeight.w700,
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: !_isEditingSymfonia
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 14,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.surface,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: scheme.outlineVariant
+                                        .withValues(alpha: 0.65),
                                   ),
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  configured
-                                      ? 'Kliknij „Zmień”, aby podejrzeć lub edytować ustawienia ODBC.'
-                                      : 'Skonfiguruj źródło ODBC, aby pobierać dokumenty PZ.',
-                                  style: textTheme.bodySmall?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                  ),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          _buildCollapsedConnectionActions(
-                            scheme: scheme,
-                            isConfigured: configured,
-                            busy: _isTestingSymfonia,
-                            onEdit: _startEditingSymfonia,
-                            onClear: _clearSymfoniaConfig,
-                            clearLabel: 'Wyczyść',
-                            clearIcon: Icons.delete_outline_rounded,
-                            connectLabel: 'Konfiguruj ODBC',
-                            connectIcon: Icons.link,
-                          ),
-                        ],
-                      ),
-                    )
-                  else ...[
-                    Row(
-                      children: [
-                        Expanded(
-                          flex: 3,
-                          child: TextField(
-                            controller: _symServerController,
-                            decoration: const InputDecoration(
-                              labelText: 'Serwer SQL (zalecane)',
-                              hintText: r'np. SERWER\SQLEXPRESS',
-                              prefixIcon: Icon(Icons.dns_outlined),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          flex: 2,
-                          child: TextField(
-                            controller: _symDatabaseController,
-                            decoration: const InputDecoration(
-                              labelText: 'Baza danych',
-                              hintText: 'Symfonia4',
-                              prefixIcon: Icon(Icons.table_chart_outlined),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _symDsnController,
-                            decoration: const InputDecoration(
-                              labelText: 'Nazwa DSN (ODBC)',
-                              hintText:
-                                  'Symfonia2 (opcjonalnie, jeśli podano serwer i bazę)',
-                              prefixIcon: Icon(Icons.settings_ethernet_rounded),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        OutlinedButton.icon(
-                          onPressed: _isTestingSymfonia
-                              ? null
-                              : _fillSymfoniaFromWindowsDsn,
-                          icon: const Icon(
-                            Icons.manage_search_rounded,
-                            size: 18,
-                          ),
-                          label: const Text('Z DSN Windows'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _symUserController,
-                            decoration: const InputDecoration(
-                              labelText: 'Użytkownik',
-                              hintText: 'np. login_odbc',
-                              prefixIcon: Icon(Icons.person_outline_rounded),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: TextField(
-                            controller: _symPasswordController,
-                            obscureText: _obscureSymPassword,
-                            decoration: InputDecoration(
-                              labelText: 'Hasło',
-                              prefixIcon: const Icon(Icons.key_outlined),
-                              suffixIcon: IconButton(
-                                tooltip: _obscureSymPassword
-                                    ? 'Pokaż hasło'
-                                    : 'Ukryj hasło',
-                                icon: Icon(
-                                  _obscureSymPassword
-                                      ? Icons.visibility_outlined
-                                      : Icons.visibility_off_outlined,
-                                ),
-                                onPressed: () => setState(
-                                  () => _obscureSymPassword =
-                                      !_obscureSymPassword,
+                                child: LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final leading = Row(
+                                      children: [
+                                        Container(
+                                          width: 40,
+                                          height: 40,
+                                          decoration: BoxDecoration(
+                                            color: configured
+                                                ? statusGreenBg
+                                                    .withValues(alpha: 0.65)
+                                                : statusWarnBg
+                                                    .withValues(alpha: 0.75),
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                          ),
+                                          child: Icon(
+                                            configured
+                                                ? Icons.check_circle_outline
+                                                : Icons.cable_rounded,
+                                            color: configured
+                                                ? statusGreenFg
+                                                : statusWarnFg,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 14),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                configured
+                                                    ? (_symfoniaTestPassed
+                                                        ? 'Połączono z Symfonią (ODBC)'
+                                                        : 'Symfonia (ODBC) jest skonfigurowana')
+                                                    : 'Brak konfiguracji Symfonia (ODBC)',
+                                                style: textTheme.titleSmall
+                                                    ?.copyWith(
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 2),
+                                              Text(
+                                                configured
+                                                    ? 'Kliknij „Zmień”, aby podejrzeć lub edytować ustawienia ODBC.'
+                                                    : 'Skonfiguruj źródło ODBC, aby pobierać dokumenty PZ.',
+                                                style: textTheme.bodySmall
+                                                    ?.copyWith(
+                                                  color:
+                                                      scheme.onSurfaceVariant,
+                                                ),
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                    final actions =
+                                        _buildCollapsedConnectionActions(
+                                      scheme: scheme,
+                                      isConfigured: configured,
+                                      busy: _isTestingSymfonia,
+                                      isTesting: _isTestingSymfonia,
+                                      onTest: _testSavedSymfonia,
+                                      onEdit: _startEditingSymfonia,
+                                      onClear: _clearSymfoniaConfig,
+                                      clearLabel: 'Wyczyść',
+                                      clearIcon: Icons.delete_outline_rounded,
+                                      connectLabel: 'Konfiguruj ODBC',
+                                      connectIcon: Icons.link,
+                                    );
+
+                                    if (constraints.maxWidth >= 660) {
+                                      return Row(
+                                        children: [
+                                          Expanded(child: leading),
+                                          const SizedBox(width: 12),
+                                          actions,
+                                        ],
+                                      );
+                                    }
+                                    return Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        leading,
+                                        const SizedBox(height: 12),
+                                        Align(
+                                          alignment: Alignment.centerRight,
+                                          child: actions,
+                                        ),
+                                      ],
+                                    );
+                                  },
                                 ),
                               ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                              if (_symfoniaError != null) ...[
+                                const SizedBox(height: 10),
+                                Text(
+                                  _symfoniaError!,
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: scheme.error,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final srvField = TextField(
+                                    controller: _symServerController,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Serwer SQL (zalecane)',
+                                      hintText: r'np. SERWER\SQLEXPRESS',
+                                      prefixIcon: Icon(Icons.dns_outlined),
+                                    ),
+                                  );
+                                  final dbField = TextField(
+                                    controller: _symDatabaseController,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Baza danych',
+                                      hintText: 'Symfonia4',
+                                      prefixIcon:
+                                          Icon(Icons.table_chart_outlined),
+                                    ),
+                                  );
+                                  if (constraints.maxWidth >= 560) {
+                                    return Row(
+                                      children: [
+                                        Expanded(flex: 3, child: srvField),
+                                        const SizedBox(width: 12),
+                                        Expanded(flex: 2, child: dbField),
+                                      ],
+                                    );
+                                  }
+                                  return Column(
+                                    children: [
+                                      srvField,
+                                      const SizedBox(height: 12),
+                                      dbField,
+                                    ],
+                                  );
+                                },
+                              ),
+                              const SizedBox(height: 12),
+                              LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final dsnField = TextField(
+                                    controller: _symDsnController,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Nazwa DSN (ODBC)',
+                                      hintText:
+                                          'Symfonia2 (opcjonalnie, jeśli podano serwer i bazę)',
+                                      prefixIcon: Icon(
+                                          Icons.settings_ethernet_rounded),
+                                    ),
+                                  );
+                                  final readDsnBtn = OutlinedButton.icon(
+                                    onPressed: _isTestingSymfonia
+                                        ? null
+                                        : _fillSymfoniaFromWindowsDsn,
+                                    icon: const Icon(
+                                      Icons.manage_search_rounded,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Z DSN Windows'),
+                                  );
+                                  if (constraints.maxWidth >= 560) {
+                                    return Row(
+                                      children: [
+                                        Expanded(child: dsnField),
+                                        const SizedBox(width: 12),
+                                        readDsnBtn,
+                                      ],
+                                    );
+                                  }
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      dsnField,
+                                      const SizedBox(height: 8),
+                                      Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: readDsnBtn,
+                                      ),
+                                    ],
+                                  );
+                                },
+                              ),
+                              const SizedBox(height: 12),
+                              LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final userField = TextField(
+                                    controller: _symUserController,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Użytkownik',
+                                      hintText: 'np. login_odbc',
+                                      prefixIcon:
+                                          Icon(Icons.person_outline_rounded),
+                                    ),
+                                  );
+                                  final passField = TextField(
+                                    controller: _symPasswordController,
+                                    obscureText: _obscureSymPassword,
+                                    decoration: InputDecoration(
+                                      labelText: 'Hasło',
+                                      prefixIcon:
+                                          const Icon(Icons.key_outlined),
+                                      suffixIcon: IconButton(
+                                        tooltip: _obscureSymPassword
+                                            ? 'Pokaż hasło'
+                                            : 'Ukryj hasło',
+                                        icon: Icon(
+                                          _obscureSymPassword
+                                              ? Icons.visibility_outlined
+                                              : Icons.visibility_off_outlined,
+                                        ),
+                                        onPressed: () => setState(
+                                          () => _obscureSymPassword =
+                                              !_obscureSymPassword,
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                  if (constraints.maxWidth >= 560) {
+                                    return Row(
+                                      children: [
+                                        Expanded(child: userField),
+                                        const SizedBox(width: 12),
+                                        Expanded(child: passField),
+                                      ],
+                                    );
+                                  }
+                                  return Column(
+                                    children: [
+                                      userField,
+                                      const SizedBox(height: 12),
+                                      passField,
+                                    ],
+                                  );
+                                },
+                              ),
                     const SizedBox(height: 12),
                     TextField(
                       controller: _symDriverController,
@@ -2497,7 +3002,9 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                       ],
                     ),
-                  ],
+                          ],
+                        ),
+                  ),
                 ],
               ),
       ),
@@ -2508,6 +3015,8 @@ class _SettingsPageState extends State<SettingsPage> {
     required ColorScheme scheme,
     required bool isConfigured,
     bool busy = false,
+    bool isTesting = false,
+    VoidCallback? onTest,
     required VoidCallback onEdit,
     required VoidCallback onClear,
     required String clearLabel,
@@ -2520,6 +3029,18 @@ class _SettingsPageState extends State<SettingsPage> {
       runSpacing: 8,
       children: [
         if (isConfigured) ...[
+          if (onTest != null)
+            OutlinedButton.icon(
+              onPressed: busy ? null : onTest,
+              icon: isTesting
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.network_check_rounded, size: 18),
+              label: const Text('Testuj'),
+            ),
           FilledButton.tonalIcon(
             onPressed: busy ? null : onEdit,
             icon: const Icon(Icons.edit_outlined, size: 18),

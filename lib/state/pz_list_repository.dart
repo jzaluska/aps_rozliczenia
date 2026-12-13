@@ -133,27 +133,46 @@ class PzListRepository extends ChangeNotifier {
 
   /// Ensures PZ lists have been loaded at least once.
   ///
-  /// - When [force] is false and a load has already been attempted, returns
-  ///   immediately without querying Symfonia again.
+  /// - When [force] is false and data has loaded (or failed with no retryable error
+  ///   while already loaded), returns immediately without querying Symfonia again.
+  /// - When a startup warmup previously failed (`!hasLoadedOnce && error != null`),
+  ///   subsequent calls automatically retry.
   /// - When a load is already in progress, joins the existing in-flight future
   ///   instead of issuing duplicate ODBC queries.
-  Future<void> ensureLoaded({bool force = false}) {
+  Future<void> ensureLoaded({
+    bool force = false,
+    Duration initialDelay = Duration.zero,
+  }) {
     if (force) {
       clearQueryCache();
     }
-    if (!force && _hasAttemptedLoad) {
-      return _inFlightLoad ?? Future<void>.value();
+    if (!force &&
+        _hasAttemptedLoad &&
+        (_hasLoadedOnce || _error == null) &&
+        _inFlightLoad == null) {
+      return Future<void>.value();
     }
     if (_inFlightLoad != null) {
       return _inFlightLoad!;
     }
-    final future = _performLoad();
+    final future = _performLoad(initialDelay: initialDelay);
     _inFlightLoad = future;
     return future;
   }
 
   /// Explicitly reloads PZ lists and clears cached PZ query results ("Odśwież listy").
   Future<void> refresh() => ensureLoaded(force: true);
+
+  /// Clears stored config reference, autocomplete list, and cached query results.
+  void clearConfigAndCache() {
+    _config = const SymfoniaOdbcConfig();
+    _pzItems = const [];
+    _hasAttemptedLoad = false;
+    _hasLoadedOnce = false;
+    _error = null;
+    clearQueryCache();
+    notifyListeners();
+  }
 
   /// Saves updated ODBC config and immediately refreshes the cached PZ list.
   Future<void> updateConfigAndRefresh(SymfoniaOdbcConfig updated) async {
@@ -170,7 +189,9 @@ class PzListRepository extends ChangeNotifier {
     await ensureLoaded(force: true);
   }
 
-  Future<void> _performLoad() async {
+  Future<void> _performLoad({
+    Duration initialDelay = Duration.zero,
+  }) async {
     _isLoading = true;
     _hasAttemptedLoad = true;
     _error = null;
@@ -180,6 +201,9 @@ class PzListRepository extends ChangeNotifier {
     notifyListeners();
 
     try {
+      if (initialDelay > Duration.zero) {
+        await Future<void>.delayed(initialDelay);
+      }
       final loadedConfig = await _client.loadConfig();
       _config = loadedConfig;
       final data = await _client.fetchAutocompleteLists(config: loadedConfig);

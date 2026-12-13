@@ -246,6 +246,7 @@ void main() {
           dok: false,
           sad: true,
           zc299291: true,
+          dojechalo: true,
           czyKg: false,
           vatTransport: true,
           kursEur: '4.35',
@@ -334,6 +335,7 @@ void main() {
       expect(resolved.kursEur, '4.35');
       expect(resolved.kosztAgencji, '1000');
       expect(resolved.vatTransport, isTrue);
+      expect(resolved.dojechalo, isTrue);
       expect(resolved.iloscKgAuto, '20171');
       expect(resolved.goods[0].id, 10);
       expect(resolved.goods[0].cenaPl, '4.71');
@@ -348,6 +350,16 @@ void main() {
       expect(resolved.goods[1].cenaOpakowanie, '74.62');
       expect(resolved.goods[1].cenaSprzedazy, '88.50');
       expect(resolved.goods[1].cenaSprzedazyJednostka, 'op');
+
+      final overwritePlan = GoogleSheetsSyncService.buildImportPlan(
+        localTrucks: local,
+        sheetTrucks: sheet,
+        sheetName: '2026',
+        fetchedAt: DateTime(2026, 11, 26),
+        preserveLocalPrices: false,
+        deleteLocalMissing: false,
+      );
+      expect(overwritePlan.toUpdate.single.resolvedTruck!.dojechalo, isTrue);
     });
 
     test('export plan marks identical numeric values as unchanged', () {
@@ -410,6 +422,7 @@ void main() {
           dataZaladunku: DateTime(2024, 12, 20),
           dostawca: 'VODO',
           kursEur: '4.35',
+          dojechalo: true,
           goods: const [
             GoodItem(
               id: 10,
@@ -434,6 +447,7 @@ void main() {
       expect(restored.length, 1);
       expect(restored.first.id, 'A-57');
       expect(restored.first.kursEur, '4.35');
+      expect(restored.first.dojechalo, isTrue);
       expect(restored.first.goods.single.cenaPl, '4.71');
       expect(restored.first.goods.single.cenaSprzedazy, '88.50');
       expect(restored.first.goods.single.cenaSprzedazyJednostka, 'op');

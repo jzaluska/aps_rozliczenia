@@ -27,9 +27,11 @@ class DatabaseErrorView extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
 
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(Icons.cloud_off_outlined, size: 46, color: scheme.error),
@@ -75,6 +77,7 @@ class DatabaseErrorView extends StatelessWidget {
           ],
         ),
       ),
+      ),
     );
   }
 }
@@ -100,9 +103,11 @@ class EmptyStateView extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
 
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
@@ -135,6 +140,7 @@ class EmptyStateView extends StatelessWidget {
             ],
           ],
         ),
+      ),
       ),
     );
   }

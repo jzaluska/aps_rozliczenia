@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../pages/active_prices_page.dart';
+import '../state/app_settings.dart';
 import '../utils/formatters.dart';
 import '../utils/profit_calculator.dart';
+import 'expressive.dart';
 import 'produce_icon.dart';
+import 'unloading_schedule_banner.dart';
 
 class TruckProfitCard extends StatelessWidget {
   const TruckProfitCard({
@@ -11,6 +13,9 @@ class TruckProfitCard extends StatelessWidget {
     required this.result,
     required this.inputs,
     required this.savingKeys,
+    this.recentlySavedKeys = const {},
+    this.highlightToken = 0,
+    this.isArrivalHighlighted = false,
     required this.today,
     required this.isCopying,
     required this.onGoodInputChanged,
@@ -24,6 +29,9 @@ class TruckProfitCard extends StatelessWidget {
   final TruckProfitResult result;
   final List<GoodSellingInput> inputs;
   final Set<String> savingKeys;
+  final Set<String> recentlySavedKeys;
+  final int highlightToken;
+  final bool isArrivalHighlighted;
   final DateTime today;
   final bool isCopying;
   final void Function(
@@ -136,7 +144,7 @@ class TruckProfitCard extends StatelessWidget {
           )
         : null;
 
-    final correctionColors = _correctionSemanticColors(scheme);
+    final correctionColors = _correctionSemanticColors(context, scheme);
     final correctionTooltip = result.hasCorrection
         ? (result.korektaNotatka.isNotEmpty
             ? 'Edytuj korektę (${AppFormatters.formatSignedPln(result.korektaPln)}): ${result.korektaNotatka}'
@@ -210,114 +218,130 @@ class TruckProfitCard extends StatelessWidget {
       ],
     );
 
-    return Card(
-      margin: EdgeInsets.zero,
-      elevation: 1,
-      clipBehavior: Clip.antiAlias,
-      color: scheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(24),
-        side: BorderSide(
-          color: result.hasAnyCalculated
-              ? _profitAccentBorder(scheme, result.isProfitable)
-              : (isTodayUnloading
-                  ? scheme.primary.withValues(alpha: 0.45)
-                  : scheme.outlineVariant.withValues(alpha: 0.65)),
-          width: result.hasAnyCalculated || isTodayUnloading ? 1.5 : 1,
+    return ArrivalHighlightWrapper(
+      highlightToken: highlightToken,
+      active: isArrivalHighlighted,
+      borderRadius: BorderRadius.circular(24),
+      child: Card(
+        margin: EdgeInsets.zero,
+        elevation: 1,
+        clipBehavior: Clip.antiAlias,
+        color: scheme.surfaceContainerLow,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(
+            color: result.hasAnyCalculated
+                ? _profitAccentBorder(context, scheme, result.isProfitable)
+                : (isTodayUnloading
+                    ? scheme.primary.withValues(alpha: 0.45)
+                    : scheme.outlineVariant.withValues(alpha: 0.65)),
+            width: result.hasAnyCalculated || isTodayUnloading ? 1.5 : 1,
+          ),
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Header
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-            decoration: BoxDecoration(
-              color: scheme.primaryContainer.withValues(alpha: 0.45),
-              border: Border(
-                bottom: BorderSide(
-                  color: scheme.primary.withValues(alpha: 0.20),
-                  width: 1.5,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Header
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+              decoration: BoxDecoration(
+                color: scheme.primaryContainer.withValues(alpha: 0.45),
+                border: Border(
+                  bottom: BorderSide(
+                    color: scheme.primary.withValues(alpha: 0.20),
+                    width: 1.5,
+                  ),
                 ),
               ),
-            ),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                if (constraints.maxWidth >= 1120) {
-                  return Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Expanded(flex: 4, child: identityBlock),
-                      const SizedBox(width: 16),
-                      Flexible(
-                        flex: 6,
-                        child: Align(
-                          alignment: Alignment.centerRight,
-                          child: actionControls,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  if (constraints.maxWidth >= 1080) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(flex: 4, child: identityBlock),
+                        const SizedBox(width: 16),
+                        Flexible(
+                          flex: 6,
+                          child: Align(
+                            alignment: Alignment.centerRight,
+                            child: actionControls,
+                          ),
                         ),
-                      ),
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      identityBlock,
+                      const SizedBox(height: 12),
+                      actionControls,
                     ],
                   );
-                }
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    identityBlock,
-                    const SizedBox(height: 12),
-                    actionControls,
-                  ],
-                );
-              },
-            ),
-          ),
-
-          // Whole-truck profit summary banner when >=1 product is calculated
-          if (result.hasAnyCalculated)
-            _TruckProfitSummaryStrip(
-              result: result,
-              onEditCorrection: onEditCorrection,
-            ),
-
-          // Goods rows
-          if (truck.goods.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
-              child: Text(
-                'Brak przypisanych towarów na tym aucie.',
-                style: textTheme.bodyLarge?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
+                },
               ),
-            )
-          else
-            Column(
-              children: [
-                for (var i = 0; i < truck.goods.length; i++) ...[
-                  if (i > 0)
-                    Divider(
-                      height: 1,
-                      indent: 20,
-                      endIndent: 20,
-                      color: scheme.outlineVariant.withValues(alpha: 0.65),
-                    ),
-                  _GoodProfitRow(
-                    key: ValueKey(
-                      profitGoodStorageKey(truck, truck.goods[i], i),
-                    ),
-                    input: inputs[i],
-                    isSaving: savingKeys.contains(
-                      profitGoodStorageKey(truck, truck.goods[i], i),
-                    ),
-                    goodResult: result.goods[i],
-                    onInputChanged: (updated, {bool immediate = false}) {
-                      onGoodInputChanged(i, updated, immediate: immediate);
-                    },
-                    onOpenCalculator: () => onOpenCalculator(i),
-                  ),
-                ],
-              ],
             ),
-        ],
+
+            // Whole-truck profit summary banner when >=1 product is calculated
+            AnimatedSize(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: result.hasAnyCalculated
+                  ? _TruckProfitSummaryStrip(
+                      result: result,
+                      onEditCorrection: onEditCorrection,
+                    )
+                  : const SizedBox.shrink(),
+            ),
+
+            // Goods rows
+            if (truck.goods.isEmpty)
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
+                child: Text(
+                  'Brak przypisanych towarów na tym aucie.',
+                  style: textTheme.bodyLarge?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              )
+            else
+              Column(
+                children: [
+                  for (var i = 0; i < truck.goods.length; i++) ...[
+                    if (i > 0)
+                      Divider(
+                        height: 1,
+                        indent: 20,
+                        endIndent: 20,
+                        color: scheme.outlineVariant.withValues(alpha: 0.65),
+                      ),
+                    Builder(
+                      builder: (context) {
+                        final storageKey =
+                            profitGoodStorageKey(truck, truck.goods[i], i);
+                        return _GoodProfitRow(
+                          key: ValueKey(storageKey),
+                          input: inputs[i],
+                          isSaving: savingKeys.contains(storageKey),
+                          isRecentlySaved:
+                              recentlySavedKeys.contains(storageKey),
+                          goodResult: result.goods[i],
+                          onInputChanged: (updated, {bool immediate = false}) {
+                            onGoodInputChanged(i, updated, immediate: immediate);
+                          },
+                          onOpenCalculator: () => onOpenCalculator(i),
+                        );
+                      },
+                    ),
+                  ],
+                ],
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -335,9 +359,11 @@ class _TruckProfitSummaryStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final colors = _profitSemanticColors(scheme, result.isProfitable);
+    final colors = _profitSemanticColors(context, scheme, result.isProfitable);
 
-    return Container(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
       decoration: BoxDecoration(
         color: colors.container.withValues(alpha: 0.65),
@@ -370,56 +396,62 @@ class _TruckProfitSummaryStrip extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        result.isProfitable ? 'ZYSK NA AUCIE' : 'STRATA NA AUCIE',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.55,
-                          color: colors.onContainer.withValues(alpha: 0.85),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          result.isProfitable ? 'ZYSK NA AUCIE' : 'STRATA NA AUCIE',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.55,
+                            color: colors.onContainer.withValues(alpha: 0.85),
+                          ),
                         ),
-                      ),
-                      if (!result.isComplete) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colors.badgeBg,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '${result.calculatedCount}/${result.totalGoodsCount} tow.',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: colors.onContainer,
+                        if (!result.isComplete)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.badgeBg,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '${result.calculatedCount}/${result.totalGoodsCount} tow.',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: colors.onContainer,
+                              ),
                             ),
                           ),
-                        ),
                       ],
-                    ],
-                  ),
-                  Text(
-                    AppFormatters.formatSignedPln(result.totalProfitPln),
-                    style: TextStyle(
-                      fontSize: 27,
-                      fontWeight: FontWeight.w900,
-                      height: 1.1,
-                      color: colors.onContainer,
-                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
-                  ),
-                ],
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        AppFormatters.formatSignedPln(result.totalProfitPln),
+                        style: TextStyle(
+                          fontSize: 27,
+                          fontWeight: FontWeight.w900,
+                          height: 1.1,
+                          color: colors.onContainer,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ],
           );
@@ -503,6 +535,7 @@ class _GoodProfitRow extends StatefulWidget {
     super.key,
     required this.input,
     required this.isSaving,
+    this.isRecentlySaved = false,
     required this.goodResult,
     required this.onInputChanged,
     required this.onOpenCalculator,
@@ -510,6 +543,7 @@ class _GoodProfitRow extends StatefulWidget {
 
   final GoodSellingInput input;
   final bool isSaving;
+  final bool isRecentlySaved;
   final GoodProfitResult goodResult;
   final void Function(GoodSellingInput updated, {bool immediate}) onInputChanged;
   final VoidCallback onOpenCalculator;
@@ -679,40 +713,65 @@ class _GoodProfitRowState extends State<_GoodProfitRow> {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         SizedBox(
-          width: 176,
-          child: TextField(
-            controller: _priceController,
-            focusNode: _focusNode,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: InputDecoration(
-              isDense: true,
-              labelText: 'Śr. cena brutto',
-              hintText: unit == SellingPriceUnit.perKg ? 'np. 5,90' : 'np. 85,00',
-              suffixText: unit.shortLabel,
-              suffixIcon: widget.isSaving
-                  ? const Padding(
-                      padding: EdgeInsets.all(12),
-                      child: SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                    )
-                  : null,
+          width: 196,
+          child: ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _priceController,
+            builder: (context, priceVal, _) => TextField(
+              controller: _priceController,
+              focusNode: _focusNode,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: const [NumberInputFormatter()],
+              decoration: InputDecoration(
+                isDense: true,
+                labelText: 'Śr. cena brutto',
+                hintText:
+                    unit == SellingPriceUnit.perKg ? 'np. 5,90' : 'np. 85,00',
+                suffixText: unit.shortLabel,
+                suffixIcon: widget.isSaving
+                    ? const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      )
+                    : (widget.isRecentlySaved
+                        ? Icon(
+                            Icons.check_circle_rounded,
+                            size: 18,
+                            color: scheme.primary,
+                          )
+                        : (priceVal.text.isNotEmpty
+                            ? IconButton(
+                                tooltip: 'Wyczyść cenę',
+                                icon: const Icon(Icons.close, size: 16),
+                                onPressed: () {
+                                  _priceController.clear();
+                                  _isDirty = false;
+                                  widget.onInputChanged(
+                                    GoodSellingInput(rawPrice: '', unit: unit),
+                                    immediate: true,
+                                  );
+                                },
+                              )
+                            : null)),
+              ),
+              onChanged: (value) {
+                _isDirty = true;
+                widget.onInputChanged(
+                  GoodSellingInput(rawPrice: value, unit: unit),
+                );
+              },
+              onSubmitted: (value) {
+                _isDirty = false;
+                widget.onInputChanged(
+                  GoodSellingInput(rawPrice: value, unit: unit),
+                  immediate: true,
+                );
+              },
             ),
-            onChanged: (value) {
-              _isDirty = true;
-              widget.onInputChanged(
-                GoodSellingInput(rawPrice: value, unit: unit),
-              );
-            },
-            onSubmitted: (value) {
-              _isDirty = false;
-              widget.onInputChanged(
-                GoodSellingInput(rawPrice: value, unit: unit),
-                immediate: true,
-              );
-            },
           ),
         ),
         const SizedBox(width: 8),
@@ -777,7 +836,7 @@ class _GoodProfitRowState extends State<_GoodProfitRow> {
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          if (constraints.maxWidth >= 1200) {
+          if (constraints.maxWidth >= 1080) {
             return Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
@@ -831,7 +890,9 @@ class _ProductProfitResultTile extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
 
     if (!result.isCalculated) {
-      return Container(
+      return AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
         constraints: const BoxConstraints(minWidth: 230),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
@@ -868,7 +929,7 @@ class _ProductProfitResultTile extends StatelessWidget {
       );
     }
 
-    final colors = _profitSemanticColors(scheme, result.isProfitable);
+    final colors = _profitSemanticColors(context, scheme, result.isProfitable);
     final perKgText = result.profitPerKg != null
         ? AppFormatters.formatSignedPerUnit(result.profitPerKg!, 'zł/kg')
         : null;
@@ -885,7 +946,9 @@ class _ProductProfitResultTile extends StatelessWidget {
       ?marginText,
     ];
 
-    return Container(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
       constraints: const BoxConstraints(minWidth: 240),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
       decoration: BoxDecoration(
@@ -983,7 +1046,7 @@ class TruckProfitScreenshotCard extends StatelessWidget {
     final onHeader = isDark ? scheme.onSurface : Colors.white;
     final cardColor = isDark ? scheme.surfaceContainerLow : Colors.white;
 
-    final profitColors = _profitSemanticColors(scheme, result.isProfitable);
+    final profitColors = _profitSemanticColors(context, scheme, result.isProfitable);
 
     return Card(
       margin: EdgeInsets.zero,
@@ -1090,7 +1153,8 @@ class TruckProfitScreenshotCard extends StatelessWidget {
                 // Hero Truck Profit Card inside header
                 Builder(
                   builder: (context) {
-                    final correctionColors = _correctionSemanticColors(scheme);
+                    final correctionColors =
+                        _correctionSemanticColors(context, scheme);
                     return Container(
                       padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
                       decoration: BoxDecoration(
@@ -1375,7 +1439,7 @@ class _ScreenshotProductProfitRow extends StatelessWidget {
       );
     }
 
-    final colors = _profitSemanticColors(scheme, goodResult.isProfitable);
+    final colors = _profitSemanticColors(context, scheme, goodResult.isProfitable);
     final unitSuffix = goodResult.unit.shortLabel;
     final buyRate = goodResult.unit == SellingPriceUnit.perKg
         ? goodResult.costPerKg!
@@ -1464,31 +1528,35 @@ class _ScreenshotProductProfitRow extends StatelessWidget {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      goodResult.isProfitable ? 'ZYSK' : 'STRATA',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.45,
-                        color: colors.onContainer.withValues(alpha: 0.85),
+                Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        goodResult.isProfitable ? 'ZYSK' : 'STRATA',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.45,
+                          color: colors.onContainer.withValues(alpha: 0.85),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${AppFormatters.formatSignedPerUnit(unitProfit, unitSuffix)}'
-                      '${goodResult.marginPercent != null ? ' • ${AppFormatters.formatSignedPercent(goodResult.marginPercent!)}' : ''}',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: colors.onContainer.withValues(alpha: 0.9),
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                      const SizedBox(height: 2),
+                      Text(
+                        '${AppFormatters.formatSignedPerUnit(unitProfit, unitSuffix)}'
+                        '${goodResult.marginPercent != null ? ' • ${AppFormatters.formatSignedPercent(goodResult.marginPercent!)}' : ''}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: colors.onContainer.withValues(alpha: 0.9),
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -1880,7 +1948,7 @@ class _SummaryCorrectionBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final colors = _correctionSemanticColors(scheme);
+    final colors = _correctionSemanticColors(context, scheme);
     final tooltipMessage = note.isNotEmpty
         ? 'Korekta: $note (kliknij, aby edytować)'
         : 'Kliknij, aby edytować korektę';
@@ -1960,14 +2028,12 @@ class _SummaryCorrectionBadge extends StatelessWidget {
   Color badgeBg,
   Color foreground,
   Color border,
-}) _correctionSemanticColors(ColorScheme scheme) {
-  final isDark = scheme.brightness == Brightness.dark;
+}) _correctionSemanticColors(BuildContext context, ColorScheme scheme) {
+  final sem = AppSemanticColors.of(context);
   return (
-    badgeBg: isDark ? const Color(0xFF194E2B) : const Color(0xFFC5EED2),
-    foreground: isDark ? const Color(0xFFB5F0C1) : const Color(0xFF0A431B),
-    border: isDark
-        ? const Color(0xFF53C876).withValues(alpha: 0.48)
-        : const Color(0xFF1B8A3C).withValues(alpha: 0.42),
+    badgeBg: sem.correctionContainer,
+    foreground: sem.onCorrectionContainer,
+    border: sem.correctionBorder,
   );
 }
 
@@ -1977,41 +2043,32 @@ class _SummaryCorrectionBadge extends StatelessWidget {
   Color border,
   Color badgeBg,
   Color chipBg,
-}) _profitSemanticColors(ColorScheme scheme, bool isProfitable) {
+}) _profitSemanticColors(
+  BuildContext context,
+  ColorScheme scheme,
+  bool isProfitable,
+) {
   final isDark = scheme.brightness == Brightness.dark;
-  if (isProfitable) {
-    final container =
-        isDark ? const Color(0xFF143D22) : const Color(0xFFDDF5E4);
-    final onContainer =
-        isDark ? const Color(0xFFB5F0C1) : const Color(0xFF0A431B);
-    return (
-      container: container,
-      onContainer: onContainer,
-      border: onContainer.withValues(alpha: isDark ? 0.30 : 0.25),
-      badgeBg: onContainer.withValues(alpha: isDark ? 0.16 : 0.11),
-      chipBg: isDark
-          ? Colors.black.withValues(alpha: 0.22)
-          : Colors.white.withValues(alpha: 0.65),
-    );
-  }
-
+  final sem = AppSemanticColors.of(context);
+  final container = isProfitable ? sem.profitContainer : sem.lossContainer;
+  final onContainer =
+      isProfitable ? sem.onProfitContainer : sem.onLossContainer;
   return (
-    container: scheme.errorContainer,
-    onContainer: scheme.onErrorContainer,
-    border: scheme.error.withValues(alpha: 0.35),
-    badgeBg: scheme.onErrorContainer.withValues(alpha: 0.12),
+    container: container,
+    onContainer: onContainer,
+    border: onContainer.withValues(alpha: isDark ? 0.30 : 0.25),
+    badgeBg: onContainer.withValues(alpha: isDark ? 0.16 : 0.11),
     chipBg: isDark
         ? Colors.black.withValues(alpha: 0.22)
-        : Colors.white.withValues(alpha: 0.6),
+        : Colors.white.withValues(alpha: 0.65),
   );
 }
 
-Color _profitAccentBorder(ColorScheme scheme, bool isProfitable) {
-  final isDark = scheme.brightness == Brightness.dark;
-  if (isProfitable) {
-    return isDark
-        ? const Color(0xFF53C876).withValues(alpha: 0.45)
-        : const Color(0xFF1B8A3C).withValues(alpha: 0.42);
-  }
-  return scheme.error.withValues(alpha: 0.5);
+Color _profitAccentBorder(
+  BuildContext context,
+  ColorScheme scheme,
+  bool isProfitable,
+) {
+  final sem = AppSemanticColors.of(context);
+  return isProfitable ? sem.profitBorder : sem.lossBorder;
 }

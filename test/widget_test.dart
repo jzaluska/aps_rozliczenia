@@ -59,12 +59,44 @@ void main() {
       const missingDocs = Truck(id: '1', dok: false, sad: false, zc299291: false);
       const missingFv = Truck(id: '2', dok: true, fvZaTransport: '', sad: false);
       const ready = Truck(id: '3', dok: true, fvZaTransport: 'FV/1/2025', sad: false);
-      const done = Truck(id: '4', dok: true, sad: true, zc299291: true);
+      const docsDoneNotArrived = Truck(
+        id: '3b',
+        dok: true,
+        fvZaTransport: 'FV/1/2025',
+        sad: true,
+        zc299291: true,
+        dojechalo: false,
+      );
+      const done = Truck(
+        id: '4',
+        dok: true,
+        sad: true,
+        zc299291: true,
+        dojechalo: true,
+      );
 
       expect(missingDocs.status, TruckStatus.missingDocs);
       expect(missingFv.status, TruckStatus.missingTransportInvoice);
       expect(ready.status, TruckStatus.readyInTransit);
+      expect(docsDoneNotArrived.status, TruckStatus.readyInTransit);
+      expect(docsDoneNotArrived.isInTransit, isTrue);
       expect(done.status, TruckStatus.completed);
+      expect(done.isInTransit, isFalse);
+    });
+
+    test('Truck parses, formats, and mutates dojechalo consistently', () {
+      final arrived = Truck.fromRow({'id': 'A-7', 'dojechalo': 1}, const []);
+      expect(arrived.dojechalo, isTrue);
+      expect(arrived.valueForColumn('dojechalo'), '1');
+
+      final notArrived = arrived.withColumnValue('dojechalo', '0');
+      expect(notArrived.dojechalo, isFalse);
+      expect(notArrived.valueForColumn('dojechalo'), '0');
+      expect(truckDataEquals(arrived, notArrived), isFalse);
+
+      final copiedArrived = notArrived.copyWith(dojechalo: true);
+      expect(copiedArrived.dojechalo, isTrue);
+      expect(truckDataEquals(arrived, copiedArrived), isTrue);
     });
 
     test('Truck and SupplierSettlementPreset read vat_transport with legacy czy_wnt fallback',
@@ -86,7 +118,7 @@ void main() {
     test('formatCellValue only parses dates on date columns', () {
       expect(
         AppFormatters.formatCellValue('data_zaladunku', '2025-03-14'),
-        '14-03-2025',
+        '14.03.2025',
       );
       // Numeric invoice numbers must NOT be misinterpreted as dates.
       expect(
@@ -406,10 +438,18 @@ void main() {
     expect(find.text('Auta'), findsOneWidget);
     expect(find.text('Zakup'), findsOneWidget);
     expect(find.text('Cennik'), findsOneWidget);
+    expect(find.text('PZ'), findsOneWidget);
     expect(find.text('Zysk'), findsOneWidget);
     expect(find.text('Zestaw.'), findsOneWidget);
-    expect(find.text('Kalend.'), findsOneWidget);
-    expect(find.text('Arkusz'), findsOneWidget);
+    expect(find.text('Kalend.'), findsNothing);
+    expect(find.byKey(const ValueKey('sidebar_sync_page_button')), findsOneWidget);
+
+    await tester.tap(find.text('Zakup'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('Zakup i kalkulacja cen'), findsOneWidget);
+    expect(find.text('Nr rej auta'), findsNothing);
 
     await tester.tap(find.text('Cennik'));
     await tester.pump();
@@ -426,15 +466,17 @@ void main() {
 
     expect(find.text('Zestawienie zysków'), findsOneWidget);
 
-    await tester.tap(find.text('Kalend.'));
+    await tester.tap(find.byKey(const ValueKey('sidebar_sync_page_button')));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
 
-    expect(find.text('Kalendarz rozładunków'), findsOneWidget);
+    expect(find.text('Synchronizacja arkuszy'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Ustawienia'));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
 
-    expect(find.text('Ustawienia'), findsOneWidget);
+    expect(find.text('Ustawienia'), findsWidgets);
     expect(find.text('Motyw i wygląd'), findsOneWidget);
   });
 
@@ -923,6 +965,7 @@ void main() {
         dok: true,
         sad: true,
         zc299291: true,
+        dojechalo: true,
         goods: const [
           GoodItem(
             id: 2,
@@ -948,6 +991,7 @@ void main() {
         dok: true,
         sad: true,
         zc299291: true,
+        dojechalo: true,
         goods: const [
           GoodItem(
             id: 3,
@@ -1126,7 +1170,7 @@ void main() {
 
     final today = DateTime(2026, 12, 3);
     final trucks = [
-      // All documents done (dok + SAD + ZC), but unloading is still in the future (en route).
+      // All documents and arrival done, but unloading is still in the future (en route).
       Truck(
         id: 'A-26',
         dostawca: 'Konfrut',
@@ -1134,11 +1178,12 @@ void main() {
         dok: true,
         sad: true,
         zc299291: true,
+        dojechalo: true,
         goods: const [
           GoodItem(id: 1, truckId: 'A-26', towar: 'Pomarańcz', cenaPl: '5.20'),
         ],
       ),
-      // All documents done and unloading already happened in the past.
+      // All documents and arrival done and unloading already happened in the past.
       Truck(
         id: 'A-12',
         dostawca: 'Historyczny',
@@ -1146,16 +1191,28 @@ void main() {
         dok: true,
         sad: true,
         zc299291: true,
+        dojechalo: true,
         goods: const [
           GoodItem(id: 2, truckId: 'A-12', towar: 'Cytryna', cenaPl: '4.90'),
         ],
       ),
     ];
 
+    final pastNotArrived = Truck(
+      id: 'A-13',
+      dostawca: 'W drodze',
+      dataRozladunku: DateTime(2026, 12, 1),
+      dok: true,
+      sad: true,
+      zc299291: true,
+      dojechalo: false,
+    );
+
     expect(isTruckInTransitForPrices(trucks[0], now: today), isTrue);
     expect(isTruckActiveOrToday(trucks[0], now: today), isTrue);
     expect(isTruckInTransitForPrices(trucks[1], now: today), isFalse);
     expect(isTruckActiveOrToday(trucks[1], now: today), isFalse);
+    expect(isTruckInTransitForPrices(pastNotArrived, now: today), isTrue);
 
     await tester.pumpWidget(
       MaterialApp(

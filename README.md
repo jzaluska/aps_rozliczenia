@@ -26,6 +26,7 @@ Wszystkie ustawienia użytkownika przechowywane są w profilu bieżącego użytk
 ├── symfonia_config.json   # Symfonia ODBC (hasło szyfrowane Windows DPAPI)
 ├── sync_config.json       # Google Sheets / Excel (tokeny szyfrowane Windows DPAPI)
 ├── app_settings.json      # Motyw jasny/ciemny i kolor przewodni
+├── window_state.json      # Pozycja, rozmiar i stan maksymalizacji okna
 └── backups\               # Automatyczne kopie przed importem z arkuszy
 ```
 

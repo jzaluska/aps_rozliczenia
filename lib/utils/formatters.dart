@@ -7,14 +7,18 @@ import 'price_calculator.dart';
 /// Shared date, currency, quantity, pluralization, and error formatting helpers
 /// used across tables, pages, and dialogs.
 class AppFormatters {
-  static final DateFormat displayDate = DateFormat('dd-MM-yyyy');
+  static final DateFormat displayDate = DateFormat('dd.MM.yyyy');
   static final DateFormat sqlDate = DateFormat('yyyy-MM-dd');
+  static final RegExp _trailingZerosRegex = RegExp(r'0+$');
+  static final RegExp _multiWhitespaceRegex = RegExp(r'\s+');
+  static final RegExp _dashedDateRegex = RegExp(r'^(\d{2})-(\d{2})-(\d{4})$');
 
   static const Set<String> dateColumns = {'data_zaladunku', 'data_rozladunku'};
   static const Set<String> boolColumns = {
     'dok',
     'sad',
     'zc_299_291',
+    'dojechalo',
     'czy_kg',
     'vat_transport',
     'anulowane',
@@ -30,13 +34,17 @@ class AppFormatters {
     'cena_pl',
   };
 
-  /// Formats ISO/DateTime values for display (`dd-MM-yyyy`) only on known date columns
+  /// Formats ISO/DateTime values for display (`dd.MM.yyyy`) only on known date columns
   /// so numeric strings like invoice numbers aren't accidentally parsed as dates.
   static String formatCellValue(String columnName, String rawValue) {
     if (rawValue.isEmpty) return '';
     if (dateColumns.contains(columnName)) {
       final parsed = DateTime.tryParse(rawValue);
-      if (parsed != null) return displayDate.format(parsed);
+      if (parsed != null) return displayDate.format(parsed.toLocal());
+      final dashed = _dashedDateRegex.firstMatch(rawValue.trim());
+      if (dashed != null) {
+        return '${dashed.group(1)}.${dashed.group(2)}.${dashed.group(3)}';
+      }
     }
     return rawValue;
   }
@@ -46,12 +54,8 @@ class AppFormatters {
     return displayDate.format(date.toLocal());
   }
 
-  static String formatDotDate(DateTime date) {
-    final local = date.toLocal();
-    final d = local.day.toString().padLeft(2, '0');
-    final m = local.month.toString().padLeft(2, '0');
-    return '$d.$m.${local.year}';
-  }
+  static String formatDotDate(DateTime date) =>
+      displayDate.format(date.toLocal());
 
   static String formatTimeHms(DateTime date) {
     final local = date.toLocal();
@@ -84,8 +88,13 @@ class AppFormatters {
   static String formatDecimal(double value, {int decimals = 2}) {
     final absParts = value.abs().toStringAsFixed(decimals).split('.');
     final whole = int.parse(absParts[0]);
-    final sign = value < 0 ? '-' : '';
-    return '$sign${formatGroupedInt(whole)},${absParts[1]}';
+    final frac = decimals > 0 && absParts.length > 1 ? absParts[1] : '';
+    final isNegativeZero =
+        whole == 0 && (frac.isEmpty || frac.runes.every((c) => c == 48));
+    final sign = (value < 0 && !isNegativeZero) ? '-' : '';
+    return decimals > 0
+        ? '$sign${formatGroupedInt(whole)},$frac'
+        : '$sign${formatGroupedInt(whole)}';
   }
 
   static String formatPln(double value) => '${formatDecimal(value)} zł';
@@ -146,7 +155,7 @@ class AppFormatters {
     final parsed = parseDecimalInput(cleaned);
     if (parsed <= 0) return '—';
     final fixed4 = parsed.toStringAsFixed(4);
-    var trimmed = fixed4.replaceFirst(RegExp(r'0+$'), '');
+    var trimmed = fixed4.replaceFirst(_trailingZerosRegex, '');
     if (trimmed.endsWith('.')) {
       trimmed = '${trimmed}00';
     } else if (trimmed.split('.').last.length < 2) {
@@ -203,8 +212,14 @@ class AppFormatters {
         .toString()
         .replaceFirst('Bad state: ', '')
         .replaceFirst('Invalid argument(s): ', '')
-        .replaceFirst('Unsupported operation: ', '');
+        .replaceFirst('Unsupported operation: ', '')
+        .replaceFirst('FormatException: ', '')
+        .replaceFirst('Exception: ', '');
   }
+
+  /// Collapses consecutive whitespace characters into single spaces.
+  static String collapseWhitespace(String value) =>
+      value.trim().replaceAll(_multiWhitespaceRegex, ' ');
 
   /// Returns true when [truck] has goods and at least one good is missing a
   /// saved selling price (`cenaSprzedazy`).
@@ -214,9 +229,14 @@ class AppFormatters {
   }
 }
 
-/// Normalizes decimal commas to dots and restricts input to a single decimal point.
+/// Normalizes decimal commas to dots, strips pasted whitespace (e.g. `1 250,50`),
+/// and restricts input to a valid numeric pattern.
 class NumberInputFormatter extends TextInputFormatter {
   const NumberInputFormatter({this.allowDecimal = true});
+
+  static final RegExp _whitespaceRegex = RegExp(r'\s+');
+  static final RegExp _decimalPattern = RegExp(r'^[0-9]*\.?[0-9]*$');
+  static final RegExp _integerPattern = RegExp(r'^[0-9]*$');
 
   final bool allowDecimal;
 
@@ -225,13 +245,38 @@ class NumberInputFormatter extends TextInputFormatter {
     TextEditingValue oldValue,
     TextEditingValue newValue,
   ) {
-    final normalized = newValue.text.replaceAll(',', '.');
-    final pattern =
-        allowDecimal ? RegExp(r'^[0-9]*\.?[0-9]*$') : RegExp(r'^[0-9]*$');
-    if (pattern.hasMatch(normalized)) {
-      return newValue.copyWith(text: normalized);
+    final raw = newValue.text;
+    final normalized =
+        raw.replaceAll(',', '.').replaceAll(_whitespaceRegex, '');
+    final pattern = allowDecimal ? _decimalPattern : _integerPattern;
+    if (!pattern.hasMatch(normalized)) {
+      return oldValue;
     }
-    return oldValue;
+    if (normalized == raw) {
+      return newValue;
+    }
+
+    final base = newValue.selection.baseOffset.clamp(0, raw.length);
+    final extent = newValue.selection.extentOffset.clamp(0, raw.length);
+    final removedBeforeBase =
+        _whitespaceRegex.allMatches(raw.substring(0, base)).fold<int>(
+              0,
+              (sum, m) => sum + (m.end - m.start),
+            );
+    final removedBeforeExtent =
+        _whitespaceRegex.allMatches(raw.substring(0, extent)).fold<int>(
+              0,
+              (sum, m) => sum + (m.end - m.start),
+            );
+
+    return TextEditingValue(
+      text: normalized,
+      selection: TextSelection(
+        baseOffset: (base - removedBeforeBase).clamp(0, normalized.length),
+        extentOffset:
+            (extent - removedBeforeExtent).clamp(0, normalized.length),
+      ),
+    );
   }
 }
 

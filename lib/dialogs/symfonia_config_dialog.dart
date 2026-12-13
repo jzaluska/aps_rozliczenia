@@ -22,7 +22,10 @@ class _SymfoniaConfigDialogState extends State<SymfoniaConfigDialog> {
   late final TextEditingController _userCtrl;
   late final TextEditingController _passCtrl;
   late final TextEditingController _driverCtrl;
+  late String _odbcDriver;
+  late bool _trustServerCertificate;
   bool _obscurePassword = true;
+  bool _isError = false;
   String? _infoMessage;
 
   @override
@@ -34,6 +37,8 @@ class _SymfoniaConfigDialogState extends State<SymfoniaConfigDialog> {
     _userCtrl = TextEditingController(text: widget.initial.username);
     _passCtrl = TextEditingController(text: widget.initial.password);
     _driverCtrl = TextEditingController(text: widget.initial.pathToDriver);
+    _odbcDriver = widget.initial.odbcDriver;
+    _trustServerCertificate = widget.initial.trustServerCertificate;
   }
 
   @override
@@ -54,7 +59,9 @@ class _SymfoniaConfigDialogState extends State<SymfoniaConfigDialog> {
     final details = WindowsOdbcHelper.readDsnDetails(dsnName);
     if (details == null || !details.hasServerAndDatabase) {
       setState(() {
-        _infoMessage = 'Nie znaleziono danych serwera dla DSN „$dsnName” w rejestrze Windows.';
+        _isError = true;
+        _infoMessage =
+            'Nie znaleziono danych serwera dla DSN „$dsnName” w rejestrze Windows.';
       });
       return;
     }
@@ -66,7 +73,11 @@ class _SymfoniaConfigDialogState extends State<SymfoniaConfigDialog> {
       if (_userCtrl.text.trim().isEmpty && details.lastUser.isNotEmpty) {
         _userCtrl.text = details.lastUser;
       }
-      _infoMessage = 'Wczytano dane z DSN Windows (${details.server} / ${details.database}).';
+      _odbcDriver = details.driverName;
+      _trustServerCertificate = details.trustServerCertificate;
+      _isError = false;
+      _infoMessage =
+          'Wczytano dane z DSN Windows (${details.server} / ${details.database}).';
     });
   }
 
@@ -81,91 +92,130 @@ class _SymfoniaConfigDialogState extends State<SymfoniaConfigDialog> {
         title: 'Połączenie ODBC (Symfonia)',
         subtitle: 'Wyłącznie odczyt (SELECT) — brak zapisu do bazy księgowej',
       ),
-      content: SizedBox(
-        width: 470,
+      content: ResponsiveDialogContent(
+        preferredWidth: 480,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    flex: 3,
-                    child: TextField(
-                      controller: _serverCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Serwer SQL (zalecane)',
-                        hintText: r'np. SERWER\SQLEXPRESS',
-                      ),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final serverField = TextField(
+                    controller: _serverCtrl,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      labelText: 'Serwer SQL (zalecane)',
+                      hintText: r'np. SERWER\SQLEXPRESS',
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    flex: 2,
-                    child: TextField(
-                      controller: _databaseCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Baza danych',
-                        hintText: 'Symfonia4',
-                      ),
+                  );
+                  final dbField = TextField(
+                    controller: _databaseCtrl,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      labelText: 'Baza danych',
+                      hintText: 'Symfonia4',
                     ),
-                  ),
-                ],
+                  );
+                  if (constraints.maxWidth >= 420) {
+                    return Row(
+                      children: [
+                        Expanded(flex: 3, child: serverField),
+                        const SizedBox(width: 10),
+                        Expanded(flex: 2, child: dbField),
+                      ],
+                    );
+                  }
+                  return Column(
+                    children: [
+                      serverField,
+                      const SizedBox(height: 12),
+                      dbField,
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _dsnCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Nazwa DSN (ODBC)',
-                        hintText: 'Opcjonalnie, jeśli podano serwer i bazę',
-                      ),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final dsnField = TextField(
+                    controller: _dsnCtrl,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      labelText: 'Nazwa DSN (ODBC)',
+                      hintText: 'Opcjonalnie, jeśli podano serwer i bazę',
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  TextButton.icon(
+                  );
+                  final dsnBtn = TextButton.icon(
                     onPressed: _fillFromWindowsDsn,
                     icon: const Icon(Icons.manage_search_rounded, size: 18),
                     label: const Text('Z DSN Windows'),
-                  ),
-                ],
+                  );
+                  if (constraints.maxWidth >= 420) {
+                    return Row(
+                      children: [
+                        Expanded(child: dsnField),
+                        const SizedBox(width: 8),
+                        dsnBtn,
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      dsnField,
+                      const SizedBox(height: 6),
+                      Align(alignment: Alignment.centerLeft, child: dsnBtn),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _userCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Użytkownik',
-                        hintText: 'np. login_odbc',
-                      ),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final userField = TextField(
+                    controller: _userCtrl,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(
+                      labelText: 'Użytkownik',
+                      hintText: 'np. login_odbc',
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextField(
-                      controller: _passCtrl,
-                      obscureText: _obscurePassword,
-                      decoration: InputDecoration(
-                        labelText: 'Hasło',
-                        suffixIcon: IconButton(
-                          icon: Icon(
-                            _obscurePassword
-                                ? Icons.visibility_outlined
-                                : Icons.visibility_off_outlined,
-                          ),
-                          onPressed: () => setState(
-                            () => _obscurePassword = !_obscurePassword,
-                          ),
+                  );
+                  final passField = TextField(
+                    controller: _passCtrl,
+                    obscureText: _obscurePassword,
+                    textInputAction: TextInputAction.next,
+                    decoration: InputDecoration(
+                      labelText: 'Hasło',
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscurePassword
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                        ),
+                        onPressed: () => setState(
+                          () => _obscurePassword = !_obscurePassword,
                         ),
                       ),
                     ),
-                  ),
-                ],
+                  );
+                  if (constraints.maxWidth >= 420) {
+                    return Row(
+                      children: [
+                        Expanded(child: userField),
+                        const SizedBox(width: 10),
+                        Expanded(child: passField),
+                      ],
+                    );
+                  }
+                  return Column(
+                    children: [
+                      userField,
+                      const SizedBox(height: 12),
+                      passField,
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 12),
               TextField(
@@ -181,7 +231,7 @@ class _SymfoniaConfigDialogState extends State<SymfoniaConfigDialog> {
                 Text(
                   _infoMessage!,
                   style: textTheme.bodySmall?.copyWith(
-                    color: scheme.primary,
+                    color: _isError ? scheme.error : scheme.primary,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -200,6 +250,9 @@ class _SymfoniaConfigDialogState extends State<SymfoniaConfigDialog> {
               _userCtrl.text = SymfoniaOdbcConfig.defaultUsername;
               _passCtrl.text = SymfoniaOdbcConfig.defaultPassword;
               _driverCtrl.clear();
+              _odbcDriver = '';
+              _trustServerCertificate = false;
+              _isError = false;
               _infoMessage = null;
             });
           },
@@ -215,11 +268,20 @@ class _SymfoniaConfigDialogState extends State<SymfoniaConfigDialog> {
               dsn: _dsnCtrl.text.trim(),
               server: _serverCtrl.text.trim(),
               database: _databaseCtrl.text.trim(),
+              odbcDriver: _odbcDriver,
+              trustServerCertificate: _trustServerCertificate,
               username: _userCtrl.text.trim(),
               password: _passCtrl.text,
               pathToDriver: _driverCtrl.text.trim(),
             );
-            if (!candidate.isValid) return;
+            if (!candidate.isValid) {
+              setState(() {
+                _isError = true;
+                _infoMessage =
+                    'Podaj serwer SQL i bazę danych lub nazwę źródła ODBC (DSN).';
+              });
+              return;
+            }
             Navigator.of(context).pop(candidate);
           },
           child: const Text('Zapisz i połącz'),

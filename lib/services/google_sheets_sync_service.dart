@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:http/http.dart' as http;
 
@@ -189,7 +190,7 @@ class GoogleSheetsSyncService {
     return base.replace(queryParameters: query);
   }
 
-  Map<String, dynamic> _decodeAppsScriptJson(String body, int statusCode) {
+  static Map<String, dynamic> _decodeAppsScriptJson(String body, int statusCode) {
     final trimmed = body.trimLeft();
     if (trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html')) {
       throw StateError(
@@ -229,40 +230,46 @@ class GoogleSheetsSyncService {
     return _withClient((client) async {
       final uri = _buildGetUri(config);
       final response = await client.get(uri).timeout(_timeout);
-      final json = _decodeAppsScriptJson(response.body, response.statusCode);
+      final body = response.body;
+      final statusCode = response.statusCode;
+      final defaultGid = config.sheetGid;
 
-      final headers = (json['headers'] is List)
-          ? (json['headers'] as List).map((e) => e?.toString() ?? '').toList()
-          : <String>[];
+      return Isolate.run(() {
+        final json = _decodeAppsScriptJson(body, statusCode);
 
-      final rawRows = (json['rows'] is List) ? (json['rows'] as List) : const [];
-      final rows = <List<dynamic>>[];
-      final rowNumbers = <int>[];
-      for (var i = 0; i < rawRows.length; i++) {
-        final item = rawRows[i];
-        if (item is Map<String, dynamic> && item['values'] is List) {
-          rows.add(List<dynamic>.from(item['values'] as List));
-          rowNumbers.add(parseNullableInt(item['rowIndex']) ?? (i + 2));
-        } else if (item is List) {
-          rows.add(List<dynamic>.from(item));
-          rowNumbers.add(i + 2);
+        final headers = (json['headers'] is List)
+            ? (json['headers'] as List).map((e) => e?.toString() ?? '').toList()
+            : <String>[];
+
+        final rawRows = (json['rows'] is List) ? (json['rows'] as List) : const [];
+        final rows = <List<dynamic>>[];
+        final rowNumbers = <int>[];
+        for (var i = 0; i < rawRows.length; i++) {
+          final item = rawRows[i];
+          if (item is Map<String, dynamic> && item['values'] is List) {
+            rows.add(List<dynamic>.from(item['values'] as List));
+            rowNumbers.add(parseNullableInt(item['rowIndex']) ?? (i + 2));
+          } else if (item is List) {
+            rows.add(List<dynamic>.from(item));
+            rowNumbers.add(i + 2);
+          }
         }
-      }
 
-      final parsed = parseSheetRows(
-        headers: headers,
-        rows: rows,
-        rowNumbers: rowNumbers,
-      );
+        final parsed = parseSheetRows(
+          headers: headers,
+          rows: rows,
+          rowNumbers: rowNumbers,
+        );
 
-      return ParsedSheetResult(
-        sheetName: json['sheetName']?.toString() ?? 'Arkusz',
-        gid: parseNullableInt(json['gid']) ?? config.sheetGid,
-        fetchedAt: DateTime.tryParse(json['fetchedAt']?.toString() ?? '') ??
-            DateTime.now(),
-        trucks: parsed.trucks,
-        warnings: parsed.warnings,
-      );
+        return ParsedSheetResult(
+          sheetName: json['sheetName']?.toString() ?? 'Arkusz',
+          gid: parseNullableInt(json['gid']) ?? defaultGid,
+          fetchedAt: DateTime.tryParse(json['fetchedAt']?.toString() ?? '') ??
+              DateTime.now(),
+          trucks: parsed.trucks,
+          warnings: parsed.warnings,
+        );
+      });
     });
   }
 
@@ -651,7 +658,10 @@ class GoogleSheetsSyncService {
     required bool preserveLocalPrices,
   }) {
     if (!preserveLocalPrices) {
-      return fromSheet.copyWith(anulowane: local.anulowane);
+      return fromSheet.copyWith(
+        anulowane: local.anulowane,
+        dojechalo: local.dojechalo,
+      );
     }
 
     final usedLocalIndices = <int>{};
@@ -716,6 +726,7 @@ class GoogleSheetsSyncService {
       czyKg: local.czyKg,
       vatTransport: local.vatTransport,
       anulowane: local.anulowane,
+      dojechalo: local.dojechalo,
       kosztAgencji: local.kosztAgencji,
       kursEur: local.kursEur,
       iloscKgAuto: local.iloscKgAuto,

@@ -3,8 +3,9 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'dialogs/add_truck.dart';
+import 'dialogs/quick_jump_dialog.dart';
 import 'pages/active_prices_page.dart';
-import 'pages/calendar_panel.dart';
 import 'pages/panel.dart';
 import 'pages/prices.dart';
 import 'pages/profit_page.dart';
@@ -20,6 +21,7 @@ import 'state/app_settings.dart';
 import 'state/pz_list_repository.dart';
 import 'state/truck_repository.dart';
 import 'utils/formatters.dart';
+import 'widgets/expressive.dart';
 import 'widgets/smooth_scroll_behavior.dart';
 
 Future<void> main() async {
@@ -30,8 +32,13 @@ Future<void> main() async {
   // Warm up MySQL shipments asynchronously and poll silently for external changes.
   unawaited(TruckRepository.instance.loadTrucks());
   TruckRepository.instance.startBackgroundSync();
-  // Warm up Symfonia PZ autocomplete lists once off the UI thread at startup.
-  unawaited(PzListRepository.instance.ensureLoaded());
+  // Wait 1 second after startup before querying Symfonia ODBC so startup and
+  // primary MySQL warm-up finish cleanly without transient ODBC errors.
+  unawaited(
+    PzListRepository.instance.ensureLoaded(
+      initialDelay: const Duration(seconds: 1),
+    ),
+  );
   runApp(const MyApp());
 }
 
@@ -90,11 +97,17 @@ class MyHomePage extends StatefulWidget {
   State<MyHomePage> createState() => _MyHomePageState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
+class _MyHomePageState extends State<MyHomePage>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   // Lazily instantiate each tab once on first visit and keep it mounted in
   // IndexedStack so tab switching is instant with preserved scroll/filter state.
   final List<Widget?> _tabPages =
       List<Widget?>.filled(AppTabIndex.totalCount, null);
+
+  late final AnimationController _tabTransitionController;
+  late final Animation<double> _tabFadeAnimation;
+  late final Animation<Offset> _tabSlideAnimation;
+  int? _lastActiveTabIndex;
 
   AppNavigationController get _nav =>
       widget.navigationController ?? AppNavigationController.instance;
@@ -102,12 +115,38 @@ class _MyHomePageState extends State<MyHomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_handleGlobalKeyEvent);
+    _tabTransitionController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 160),
+      value: 1.0,
+    );
+    final curved = CurvedAnimation(
+      parent: _tabTransitionController,
+      curve: Curves.easeOutCubic,
+    );
+    _tabFadeAnimation = Tween<double>(begin: 0.94, end: 1.0).animate(curved);
+    _tabSlideAnimation = Tween<Offset>(
+      begin: const Offset(0, 0.008),
+      end: Offset.zero,
+    ).animate(curved);
+    _lastActiveTabIndex = _nav.activeTabIndex;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final paused = state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached;
+    TruckRepository.instance.setBackgroundSyncPaused(paused);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
+    _tabTransitionController.dispose();
     super.dispose();
   }
 
@@ -133,6 +172,55 @@ class _MyHomePageState extends State<MyHomePage> {
       return _nav.triggerFocusSearchForActiveTab();
     }
 
+    if (isCtrlOnly &&
+        (event.logicalKey == LogicalKeyboardKey.keyK ||
+            event.physicalKey == PhysicalKeyboardKey.keyK)) {
+      showAppDialog(
+        context: context,
+        builder: (_) => const QuickJumpDialog(),
+      );
+      return true;
+    }
+
+    if (isCtrlOnly &&
+        (event.logicalKey == LogicalKeyboardKey.keyN ||
+            event.physicalKey == PhysicalKeyboardKey.keyN)) {
+      final active = _nav.activeTabIndex;
+      if (active == AppTabIndex.panel || active == AppTabIndex.trucks) {
+        showAppDialog(
+          context: context,
+          builder: (_) => const AddTruckDialog(),
+        );
+        return true;
+      }
+    }
+
+    if (isCtrlOnly) {
+      final targetTab = switch (event.logicalKey) {
+        LogicalKeyboardKey.digit1 || LogicalKeyboardKey.numpad1 =>
+          AppTabIndex.panel,
+        LogicalKeyboardKey.digit2 || LogicalKeyboardKey.numpad2 =>
+          AppTabIndex.trucks,
+        LogicalKeyboardKey.digit3 || LogicalKeyboardKey.numpad3 =>
+          AppTabIndex.prices,
+        LogicalKeyboardKey.digit4 || LogicalKeyboardKey.numpad4 =>
+          AppTabIndex.activePrices,
+        LogicalKeyboardKey.digit5 || LogicalKeyboardKey.numpad5 =>
+          AppTabIndex.pz,
+        LogicalKeyboardKey.digit6 || LogicalKeyboardKey.numpad6 =>
+          AppTabIndex.profit,
+        LogicalKeyboardKey.digit7 || LogicalKeyboardKey.numpad7 =>
+          AppTabIndex.profitSummary,
+        LogicalKeyboardKey.digit8 || LogicalKeyboardKey.numpad8 =>
+          AppTabIndex.sync,
+        _ => null,
+      };
+      if (targetTab != null) {
+        _nav.selectTab(targetTab);
+        return true;
+      }
+    }
+
     if (hasNoModifiers && event.logicalKey == LogicalKeyboardKey.f5) {
       final handled = _nav.triggerRefreshForActiveTab();
       if (!handled && !TruckRepository.instance.isLoading) {
@@ -155,29 +243,54 @@ class _MyHomePageState extends State<MyHomePage> {
 
   Widget _createPage(int index) {
     return switch (index) {
-      AppTabIndex.panel => const PanelWidget(),
-      AppTabIndex.trucks => const TrucksPage(),
-      AppTabIndex.prices => const TruckPricesPage(),
+      AppTabIndex.panel => PanelWidget(
+          settingsController: widget.settingsController,
+        ),
+      AppTabIndex.trucks => TrucksPage(
+          settingsController: widget.settingsController,
+        ),
+      AppTabIndex.prices => TruckPricesPage(
+          settingsController: widget.settingsController,
+        ),
       AppTabIndex.activePrices => const ActivePricesPage(),
+      AppTabIndex.pz => const PzPage(),
       AppTabIndex.profit => const ProfitPage(),
       AppTabIndex.profitSummary => const ProfitSummaryPage(),
-      AppTabIndex.pz => const PzPage(),
-      AppTabIndex.calendar => const CalendarPanel(),
       AppTabIndex.sync => SyncPage(onOpenSettings: _nav.openSettings),
       AppTabIndex.settings =>
         SettingsPage(settingsController: widget.settingsController),
-      _ => const PanelWidget(),
+      _ => PanelWidget(
+          settingsController: widget.settingsController,
+        ),
     };
   }
 
   Widget _buildTabStack(int activeIndex) {
     _tabPages[activeIndex] ??= _createPage(activeIndex);
+    if (_lastActiveTabIndex != activeIndex) {
+      _lastActiveTabIndex = activeIndex;
+      final disableAnimations =
+          MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+      if (disableAnimations) {
+        _tabTransitionController.value = 1.0;
+      } else {
+        _tabTransitionController.forward(from: 0.0);
+      }
+    }
 
-    return IndexedStack(
+    final stack = IndexedStack(
       index: activeIndex,
       children: [
         for (final page in _tabPages) page ?? const SizedBox.shrink(),
       ],
+    );
+
+    return FadeTransition(
+      opacity: _tabFadeAnimation,
+      child: SlideTransition(
+        position: _tabSlideAnimation,
+        child: stack,
+      ),
     );
   }
 
@@ -194,7 +307,10 @@ class _MyHomePageState extends State<MyHomePage> {
               _GroupedNavigationRail(
                 selectedIndex: nav.showingSettings ? null : nav.selectedIndex,
                 showingSettings: nav.showingSettings,
+                showingSync:
+                    !nav.showingSettings && nav.selectedIndex == AppTabIndex.sync,
                 onSelectTab: nav.selectTab,
+                onOpenSync: nav.openSync,
                 onOpenSettings: nav.openSettings,
               ),
               const VerticalDivider(thickness: 1, width: 1),
@@ -215,12 +331,14 @@ class _RailDestination {
     required this.icon,
     required this.selectedIcon,
     required this.label,
+    this.tooltip,
   });
 
   final int tabIndex;
   final IconData icon;
   final IconData selectedIcon;
   final String label;
+  final String? tooltip;
 }
 
 class _RailSection {
@@ -242,82 +360,81 @@ const List<_RailSection> _railSections = [
         icon: Icons.dashboard_outlined,
         selectedIcon: Icons.dashboard,
         label: 'Panel',
+        tooltip: 'Panel główny (Ctrl+1)',
       ),
       _RailDestination(
         tabIndex: AppTabIndex.trucks,
         icon: Icons.local_shipping_outlined,
         selectedIcon: Icons.local_shipping,
         label: 'Auta',
-      ),
-      _RailDestination(
-        tabIndex: AppTabIndex.calendar,
-        icon: Icons.calendar_month_outlined,
-        selectedIcon: Icons.calendar_month,
-        label: 'Kalend.',
+        tooltip: 'Baza aut (Ctrl+2)',
       ),
     ],
   ),
   _RailSection(
-    title: 'Rozliczenia',
+    title: 'Ceny',
     destinations: [
       _RailDestination(
         tabIndex: AppTabIndex.prices,
         icon: Icons.monetization_on_outlined,
         selectedIcon: Icons.monetization_on,
         label: 'Zakup',
+        tooltip: 'Zakup i kalkulacja cen (Ctrl+3)',
       ),
       _RailDestination(
         tabIndex: AppTabIndex.activePrices,
         icon: Icons.sell_outlined,
         selectedIcon: Icons.sell,
         label: 'Cennik',
+        tooltip: 'Cennik bieżący (Ctrl+4)',
+      ),
+    ],
+  ),
+  _RailSection(
+    title: 'Wynik',
+    destinations: [
+      _RailDestination(
+        tabIndex: AppTabIndex.pz,
+        icon: Icons.receipt_long_outlined,
+        selectedIcon: Icons.receipt_long,
+        label: 'PZ',
+        tooltip: 'Rozliczanie PZ — Symfonia (Ctrl+5)',
       ),
       _RailDestination(
         tabIndex: AppTabIndex.profit,
         icon: Icons.trending_up_outlined,
         selectedIcon: Icons.trending_up,
         label: 'Zysk',
+        tooltip: 'Kalkulator zysku (Ctrl+6)',
       ),
       _RailDestination(
         tabIndex: AppTabIndex.profitSummary,
         icon: Icons.analytics_outlined,
         selectedIcon: Icons.analytics,
         label: 'Zestaw.',
-      ),
-      _RailDestination(
-        tabIndex: AppTabIndex.pz,
-        icon: Icons.receipt_long_outlined,
-        selectedIcon: Icons.receipt_long,
-        label: 'PZ',
-      ),
-    ],
-  ),
-  _RailSection(
-    title: 'Narzędzia',
-    destinations: [
-      _RailDestination(
-        tabIndex: AppTabIndex.sync,
-        icon: Icons.sync_outlined,
-        selectedIcon: Icons.sync,
-        label: 'Arkusz',
+        tooltip: 'Zestawienie zysków (Ctrl+7)',
       ),
     ],
   ),
 ];
 
 /// Compact desktop navigation rail organized into logical sections with a
-/// live MySQL sync indicator and settings shortcut pinned at the bottom.
+/// live MySQL sync indicator and Arkusz + Ustawienia shortcuts pinned at the bottom.
 class _GroupedNavigationRail extends StatelessWidget {
   const _GroupedNavigationRail({
     required this.selectedIndex,
     required this.showingSettings,
+    required this.showingSync,
     required this.onSelectTab,
+    required this.onOpenSync,
     required this.onOpenSettings,
   });
 
   final int? selectedIndex;
   final bool showingSettings;
+  final bool showingSync;
   final ValueChanged<int> onSelectTab;
+  final VoidCallback onOpenSync;
   final VoidCallback onOpenSettings;
 
   @override
@@ -410,17 +527,24 @@ class _GroupedNavigationRail extends StatelessWidget {
                         children: [
                           const _SyncStatusIndicator(),
                           const SizedBox(height: 8),
-                          showingSettings
-                              ? IconButton.filled(
-                                  tooltip: 'Ustawienia',
-                                  onPressed: onOpenSettings,
-                                  icon: const Icon(Icons.settings),
-                                )
-                              : IconButton.filledTonal(
-                                  tooltip: 'Ustawienia',
-                                  onPressed: onOpenSettings,
-                                  icon: const Icon(Icons.settings_outlined),
-                                ),
+                          _FooterRailIconButton(
+                            buttonKey: const ValueKey(
+                              'sidebar_sync_page_button',
+                            ),
+                            tooltip: 'Arkusz (Synchronizacja)',
+                            selected: showingSync,
+                            icon: Icons.sync_outlined,
+                            selectedIcon: Icons.sync,
+                            onPressed: onOpenSync,
+                          ),
+                          const SizedBox(height: 6),
+                          _FooterRailIconButton(
+                            tooltip: 'Ustawienia',
+                            selected: showingSettings,
+                            icon: Icons.settings_outlined,
+                            selectedIcon: Icons.settings,
+                            onPressed: onOpenSettings,
+                          ),
                         ],
                       ),
                     ),
@@ -431,6 +555,52 @@ class _GroupedNavigationRail extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+class _FooterRailIconButton extends StatelessWidget {
+  const _FooterRailIconButton({
+    this.buttonKey,
+    required this.tooltip,
+    required this.selected,
+    required this.icon,
+    required this.selectedIcon,
+    required this.onPressed,
+  });
+
+  final Key? buttonKey;
+  final String tooltip;
+  final bool selected;
+  final IconData icon;
+  final IconData selectedIcon;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = IconButton.styleFrom(
+      fixedSize: const Size(38, 38),
+      minimumSize: Size.zero,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: EdgeInsets.zero,
+    );
+
+    if (selected) {
+      return IconButton.filled(
+        key: buttonKey,
+        tooltip: tooltip,
+        style: style,
+        onPressed: onPressed,
+        icon: Icon(selectedIcon, size: 20),
+      );
+    }
+
+    return IconButton.filledTonal(
+      key: buttonKey,
+      tooltip: tooltip,
+      style: style,
+      onPressed: onPressed,
+      icon: Icon(icon, size: 20),
     );
   }
 }
@@ -450,7 +620,7 @@ class _RailItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
 
-    return Padding(
+    final item = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       child: Material(
         color: Colors.transparent,
@@ -499,6 +669,14 @@ class _RailItem extends StatelessWidget {
           ),
         ),
       ),
+    );
+
+    final tooltip = destination.tooltip;
+    if (tooltip == null || tooltip.isEmpty) return item;
+    return Tooltip(
+      message: tooltip,
+      waitDuration: const Duration(milliseconds: 450),
+      child: item,
     );
   }
 }

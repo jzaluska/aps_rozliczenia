@@ -1,5 +1,6 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -152,10 +153,15 @@ class ImageClipboardService {
       );
     }
 
-    final dibBytes = buildWindowsDibBytes(
-      rgbaBytes: captured.rgbaBytes,
-      width: captured.width,
-      height: captured.height,
+    final rgbaBytes = captured.rgbaBytes;
+    final width = captured.width;
+    final height = captured.height;
+    final dibBytes = await Isolate.run(
+      () => buildWindowsDibBytes(
+        rgbaBytes: rgbaBytes,
+        width: width,
+        height: height,
+      ),
     );
 
     await _Win32Clipboard.writeImage(

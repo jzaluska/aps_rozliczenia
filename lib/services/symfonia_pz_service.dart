@@ -182,6 +182,30 @@ class SymfoniaPzFetchResult {
   final double totalPzQuantity;
 }
 
+/// Combined details + initial sales result fetched in a single ODBC session.
+class SymfoniaMultiPzBundle {
+  const SymfoniaMultiPzBundle({
+    required this.details,
+    this.initialSales,
+    this.initialSalesError,
+  });
+
+  final SymfoniaMultiPzDetails details;
+  final SymfoniaPzFetchResult? initialSales;
+  final String? initialSalesError;
+}
+
+/// Optional bundled capability implemented by [SymfoniaPzService] to fetch
+/// PZ headers, product list, and initial sales rows in one worker isolate and
+/// one ODBC connection.
+abstract interface class SymfoniaBundledPzClient {
+  Future<SymfoniaMultiPzBundle> fetchMultiPzBundle(
+    List<String> pzCodes, {
+    String? preferredTowar,
+    SymfoniaOdbcConfig? config,
+  });
+}
+
 /// Read-only client interface for Symfonia PZ lookups (mockable in tests).
 abstract class SymfoniaPzClient {
   Future<SymfoniaOdbcConfig> loadConfig();
@@ -218,7 +242,7 @@ abstract class SymfoniaPzClient {
 ///
 /// Every SQL statement passes [assertReadOnlySql] before execution, making it
 /// impossible for this service to modify data in the accounting database.
-class SymfoniaPzService implements SymfoniaPzClient {
+class SymfoniaPzService implements SymfoniaPzClient, SymfoniaBundledPzClient {
   SymfoniaPzService({Directory? baseDirectory})
       : _overrideBaseDir = baseDirectory;
 
@@ -466,67 +490,85 @@ class SymfoniaPzService implements SymfoniaPzClient {
     ];
   }
 
-  /// Opens a short-lived ODBC connection inside a worker isolate.
+  /// Opens a short-lived ODBC connection inside a worker isolate, retrying once
+  /// after [retryDelay] if a transient [ODBCException] occurs.
   ///
   /// `dart_odbc` calls synchronous blocking FFI functions (`SQLConnectW`,
   /// `SQLDriverConnectW`, `SQLExecDirectW`, `SQLDisconnect`), so executing them
   /// via [Isolate.run] keeps the Flutter UI isolate responsive at 60 FPS.
   static Future<T> _withWorkerOdbcConnection<T>(
     SymfoniaOdbcConfig config,
-    Future<T> Function(DartOdbc odbc) action,
-  ) async {
+    Future<T> Function(DartOdbc odbc) action, {
+    int maxRetries = 1,
+    Duration retryDelay = const Duration(seconds: 1),
+  }) async {
     final driverPath = config.pathToDriver.trim();
     final dsn = config.dsn.trim();
-    final odbc = DartOdbc(
-      dsn: dsn.isEmpty ? null : dsn,
-      pathToDriver: driverPath.isEmpty ? null : driverPath,
-    );
 
-    var connected = false;
-    try {
-      if (config.isDirectConfigured) {
-        final connStr = WindowsOdbcHelper.buildDirectConnectionString(
-          server: config.server,
-          database: config.database,
-          username: config.username,
-          password: config.password,
-          preferredDriver: config.odbcDriver,
-          trustServerCertificate: config.trustServerCertificate,
-        );
-        try {
-          await odbc.connectWithConnectionString(connStr);
-        } on ODBCException {
-          // If a local Windows DSN also exists with custom attributes, fall back to it.
-          if (dsn.isNotEmpty && WindowsOdbcHelper.readDsnDetails(dsn) != null) {
-            await odbc.connect(
-              username: config.username.trim(),
-              password: config.password,
-            );
-          } else {
-            rethrow;
-          }
-        }
-      } else {
-        await odbc.connect(
-          username: config.username.trim(),
-          password: config.password,
-        );
-      }
-      connected = true;
-      return await action(odbc);
-    } on ODBCException catch (e) {
-      final target = config.isDirectConfigured
-          ? '${config.server.trim()}/${config.database.trim()}'
-          : dsn;
-      throw StateError(
-        'Błąd połączenia ODBC ($target): ${e.message}',
+    for (var attempt = 0; ; attempt++) {
+      final odbc = DartOdbc(
+        dsn: dsn.isEmpty ? null : dsn,
+        pathToDriver: driverPath.isEmpty ? null : driverPath,
       );
-    } finally {
-      if (connected) {
-        try {
-          await odbc.disconnect();
-        } catch (_) {
-          // Never mask query errors during cleanup.
+
+      var connected = false;
+      try {
+        if (config.isDirectConfigured) {
+          final connStr = WindowsOdbcHelper.buildDirectConnectionString(
+            server: config.server,
+            database: config.database,
+            username: config.username,
+            password: config.password,
+            preferredDriver: config.odbcDriver,
+            trustServerCertificate: config.trustServerCertificate,
+          );
+          try {
+            await odbc.connectWithConnectionString(connStr);
+          } on ODBCException {
+            // If a local Windows DSN also exists with custom attributes, fall back to it.
+            if (dsn.isNotEmpty && WindowsOdbcHelper.readDsnDetails(dsn) != null) {
+              await odbc.connect(
+                username: config.username.trim(),
+                password: config.password,
+              );
+            } else {
+              rethrow;
+            }
+          }
+        } else {
+          await odbc.connect(
+            username: config.username.trim(),
+            password: config.password,
+          );
+        }
+        connected = true;
+        return await action(odbc);
+      } on ODBCException catch (e) {
+        if (attempt < maxRetries) {
+          if (connected) {
+            try {
+              await odbc.disconnect();
+            } catch (_) {}
+            connected = false;
+          }
+          if (retryDelay > Duration.zero) {
+            await Future<void>.delayed(retryDelay);
+          }
+          continue;
+        }
+        final target = config.isDirectConfigured
+            ? '${config.server.trim()}/${config.database.trim()}'
+            : dsn;
+        throw StateError(
+          'Błąd połączenia ODBC ($target): ${e.message}',
+        );
+      } finally {
+        if (connected) {
+          try {
+            await odbc.disconnect();
+          } catch (_) {
+            // Never mask query errors during cleanup.
+          }
         }
       }
     }
@@ -646,9 +688,91 @@ class SymfoniaPzService implements SymfoniaPzClient {
 
     final resolvedConfig = await _resolveConfig(config);
     final pzInList = _buildSqlInList(uniquePzs);
+    final headerSql = _buildMultiPzHeaderSql(pzInList);
+    final goodsSql = _buildMultiPzGoodsSql(pzInList);
 
     final batch = await _runReadOnlyBatchInIsolate(resolvedConfig, [
-      '''
+      headerSql,
+      goodsSql,
+    ]);
+
+    return _parseMultiPzDetails(
+      uniquePzs: uniquePzs,
+      headerResults: batch[0],
+      goodsResults: batch[1],
+    );
+  }
+
+  @override
+  Future<SymfoniaMultiPzBundle> fetchMultiPzBundle(
+    List<String> pzCodes, {
+    String? preferredTowar,
+    SymfoniaOdbcConfig? config,
+  }) async {
+    final uniquePzs = _dedupePzCodes(pzCodes);
+    if (uniquePzs.isEmpty) {
+      return const SymfoniaMultiPzBundle(
+        details: SymfoniaMultiPzDetails(
+          pzCodes: [],
+          headers: [],
+          goods: [],
+        ),
+      );
+    }
+
+    final resolvedConfig = await _resolveConfig(config);
+    final pzInList = _buildSqlInList(uniquePzs);
+    final combinedLabel = formatCombinedPzCodes(uniquePzs);
+    final headerSql = _buildMultiPzHeaderSql(pzInList);
+    final goodsSql = _buildMultiPzGoodsSql(pzInList);
+    final safePreferred = preferredTowar?.trim() ?? '';
+    assertReadOnlySql(headerSql);
+    assertReadOnlySql(goodsSql);
+
+    return Isolate.run(() {
+      return _withWorkerOdbcConnection(resolvedConfig, (odbc) async {
+        final headerResults = await _executeReadOnlyWorker(odbc, headerSql);
+        final goodsResults = await _executeReadOnlyWorker(odbc, goodsSql);
+        final details = _parseMultiPzDetails(
+          uniquePzs: uniquePzs,
+          headerResults: headerResults,
+          goodsResults: goodsResults,
+        );
+
+        if (details.goods.isEmpty) {
+          return SymfoniaMultiPzBundle(details: details);
+        }
+
+        final targetTowar = (safePreferred.isNotEmpty &&
+                details.goods.contains(safePreferred))
+            ? safePreferred
+            : details.goods.first;
+        final safeGoods = escapeSqlLiteral(targetTowar);
+
+        try {
+          final sales = await _executeMultiPzSalesWorker(
+            odbc: odbc,
+            uniquePzs: uniquePzs,
+            combinedLabel: combinedLabel,
+            pzInList: pzInList,
+            trimmedTowar: targetTowar,
+            safeGoods: safeGoods,
+          );
+          return SymfoniaMultiPzBundle(
+            details: details,
+            initialSales: sales,
+          );
+        } on StateError catch (e) {
+          return SymfoniaMultiPzBundle(
+            details: details,
+            initialSalesError: e.message,
+          );
+        }
+      });
+    });
+  }
+
+  static String _buildMultiPzHeaderSql(String pzInList) => '''
       SELECT
         CAST(m.kod AS NVARCHAR(100)) AS kod,
         COALESCE(
@@ -660,19 +784,42 @@ class SymfoniaPzService implements SymfoniaPzClient {
       FROM HM.MG m
       LEFT JOIN SSCommon.STContractors c ON c.Id = m.khid
       WHERE m.kod IN ($pzInList)
-      ''',
-      '''
+      ''';
+
+  static String _buildMultiPzGoodsSql(String pzInList) => '''
       SELECT DISTINCT CAST(t.kod AS NVARCHAR(100)) AS kod
       FROM HM.MZ m
       JOIN HM.TW t ON t.id = m.idtw
       WHERE m.superkoryg IN (SELECT id FROM HM.MG WHERE kod IN ($pzInList))
       ORDER BY kod
-      ''',
-    ]);
+      ''';
 
-    final headerResults = batch[0];
-    final goodsResults = batch[1];
+  static String _buildMultiPzQuantitySql(String pzInList, String safeGoods) => '''
+      SELECT CAST(ilosc AS NVARCHAR(100)) AS ilosc
+      FROM HM.MZ
+      WHERE idtw IN (SELECT id FROM HM.TW WHERE kod = '$safeGoods')
+      AND superkoryg IN (SELECT id FROM HM.MG WHERE kod IN ($pzInList))
+    ''';
 
+  @visibleForTesting
+  static String buildMultiPzGoodsSqlForTest(List<String> pzCodes) =>
+      _buildMultiPzGoodsSql(_buildSqlInList(pzCodes));
+
+  @visibleForTesting
+  static String buildMultiPzQuantitySqlForTest(
+    List<String> pzCodes,
+    String towar,
+  ) =>
+      _buildMultiPzQuantitySql(
+        _buildSqlInList(pzCodes),
+        escapeSqlLiteral(towar),
+      );
+
+  static SymfoniaMultiPzDetails _parseMultiPzDetails({
+    required List<String> uniquePzs,
+    required List<Map<String, dynamic>> headerResults,
+    required List<Map<String, dynamic>> goodsResults,
+  }) {
     final headerByKey = <String, SymfoniaPzItem>{};
     for (final row in headerResults) {
       final kod = _readStringField(row, const ['kod', 'KOD']);
@@ -801,131 +948,142 @@ class SymfoniaPzService implements SymfoniaPzClient {
     required String trimmedTowar,
     required String safeGoods,
   }) {
-    final idsSql = 'SELECT id FROM HM.DW WHERE kod IN ($pzInList)';
-    final iloscSql = '''
-      SELECT CAST(ilosc AS NVARCHAR(100)) AS ilosc
-      FROM HM.MZ
-      WHERE idtw = (SELECT id FROM Symfonia4.HM.TW WHERE kod = '$safeGoods')
-      AND superkoryg IN (SELECT id FROM HM.MG WHERE kod IN ($pzInList))
-    ''';
-    assertReadOnlySql(idsSql);
-    assertReadOnlySql(iloscSql);
-
     return Isolate.run(() {
-      return _withWorkerOdbcConnection(config, (odbc) async {
-        // 1. Resolve internal delivery IDs (`HM.DW.id`) for all requested PZ codes.
-        final pzIdsResults = await _executeReadOnlyWorker(odbc, idsSql);
-
-        final validIds = pzIdsResults
-            .map((row) => _readStringField(row, const ['id', 'ID']))
-            .map((raw) => int.tryParse(raw))
-            .whereType<int>()
-            .toSet()
-            .toList();
-
-        if (validIds.isEmpty) {
-          final label = uniquePzs.length == 1
-              ? 'dokumentu PZ „$combinedLabel”'
-              : 'dokumentów PZ „$combinedLabel”';
-          throw StateError('Nie znaleziono $label w bazie Symfonia.');
-        }
-
-        final pzIdsClause = '(${validIds.join(',')})';
-
-        // 2. Fetch combined WZ / invoice breakdown for all requested PZs and product.
-        // Grouping `pw` by (idtw, iddkmg) merges quantities when a single WZ draws
-        // stock across multiple combined PZs, avoiding false duplicate WZ rows.
-        final salesResults = await _executeReadOnlyWorker(
-          odbc,
-          '''
-          WITH pw AS (
-            SELECT
-              idtw,
-              iddkmg,
-              SUM(ilosc) AS ilosc
-            FROM HM.PW
-            WHERE iddw IN $pzIdsClause
-            GROUP BY idtw, iddkmg
-          ),
-          id_tw AS (
-            SELECT id
-            FROM Symfonia4.HM.TW
-            WHERE kod = '$safeGoods'
-          )
-          SELECT DISTINCT
-            CAST(m.kod AS NVARCHAR(100)) AS wz,
-            CAST(f.kod AS NVARCHAR(100)) AS towar,
-            CAST(CAST(inv.data AS DATE) AS NVARCHAR(100)) AS data,
-            CAST(inv.ilosc AS NVARCHAR(100)) AS ilosc_fv,
-            CAST(pw.ilosc AS NVARCHAR(100)) AS ilosc_pz,
-            CAST(inv.cena AS NVARCHAR(100)) AS cena
-          FROM HM.MZ f
-          JOIN HM.RLKS r ON r.idmz = f.id
-          LEFT JOIN HM.DP inv ON inv.id = r.iddp
-          LEFT JOIN HM.MG m ON m.id = f.super
-          LEFT JOIN pw ON m.id = pw.iddkmg
-          WHERE f.idtw IN (SELECT id FROM id_tw)
-          AND pw.idtw IN (SELECT id FROM id_tw)
-          AND pw.ilosc IS NOT NULL
-          ORDER BY wz DESC
-          ''',
-        );
-
-        // 3. Fetch summed total delivered PZ quantity across all combined PZs for RW.
-        final iloscResults = await _executeReadOnlyWorker(odbc, iloscSql);
-
-        if (iloscResults.isEmpty) {
-          final label = uniquePzs.length == 1
-              ? 'dokumentu „$combinedLabel”'
-              : 'dokumentów „$combinedLabel”';
-          throw StateError(
-            'Brak ilości PZ dla $label i towaru „$trimmedTowar”.',
-          );
-        }
-
-        final rawIloscPz = iloscResults.fold<double>(
-          0.0,
-          (sum, row) => sum + parsePzNumber(row['ilosc'] ?? row['ILOSC']),
-        );
-        final totalPzQuantity = -rawIloscPz;
-
-        if (salesResults.isEmpty) {
-          final label = uniquePzs.length == 1
-              ? 'dokumentu „$combinedLabel”'
-              : 'dokumentów „$combinedLabel”';
-          throw StateError(
-            'Brak danych sprzedaży (WZ/FV) dla $label i towaru „$trimmedTowar”.',
-          );
-        }
-
-        final parsedRows = <PzSaleRow>[];
-        for (var i = 0; i < salesResults.length; i++) {
-          final row = salesResults[i];
-          parsedRows.add(
-            PzSaleRow(
-              index: i,
-              wz: _readStringField(row, const ['wz', 'WZ']),
-              towar: _readStringField(row, const ['towar', 'Towar', 'TOWAR']),
-              data: _readStringField(row, const ['data', 'Data', 'DATA']),
-              iloscFv: parsePzNumber(
-                row['ilosc_fv'] ?? row['Ilość FV'] ?? row['ILOSC_FV'],
-              ),
-              iloscPz: parsePzNumber(
-                row['ilosc_pz'] ?? row['Ilość PZ'] ?? row['ILOSC_PZ'],
-              ),
-              cena: parsePzNumber(row['cena'] ?? row['Cena'] ?? row['CENA']),
-            ),
-          );
-        }
-
-        return SymfoniaPzFetchResult(
-          pz: combinedLabel,
-          towar: trimmedTowar,
-          rows: parsedRows,
-          totalPzQuantity: totalPzQuantity,
+      return _withWorkerOdbcConnection(config, (odbc) {
+        return _executeMultiPzSalesWorker(
+          odbc: odbc,
+          uniquePzs: uniquePzs,
+          combinedLabel: combinedLabel,
+          pzInList: pzInList,
+          trimmedTowar: trimmedTowar,
+          safeGoods: safeGoods,
         );
       });
     });
+  }
+
+  static Future<SymfoniaPzFetchResult> _executeMultiPzSalesWorker({
+    required DartOdbc odbc,
+    required List<String> uniquePzs,
+    required String combinedLabel,
+    required String pzInList,
+    required String trimmedTowar,
+    required String safeGoods,
+  }) async {
+    final idsSql = 'SELECT id FROM HM.DW WHERE kod IN ($pzInList)';
+    final iloscSql = _buildMultiPzQuantitySql(pzInList, safeGoods);
+
+    // 1. Resolve internal delivery IDs (`HM.DW.id`) for all requested PZ codes.
+    final pzIdsResults = await _executeReadOnlyWorker(odbc, idsSql);
+
+    final validIds = pzIdsResults
+        .map((row) => _readStringField(row, const ['id', 'ID']))
+        .map((raw) => int.tryParse(raw))
+        .whereType<int>()
+        .toSet()
+        .toList();
+
+    if (validIds.isEmpty) {
+      final label = uniquePzs.length == 1
+          ? 'dokumentu PZ „$combinedLabel”'
+          : 'dokumentów PZ „$combinedLabel”';
+      throw StateError('Nie znaleziono $label w bazie Symfonia.');
+    }
+
+    final pzIdsClause = '(${validIds.join(',')})';
+
+    // 2. Fetch combined WZ / invoice breakdown for all requested PZs and product.
+    // Grouping `pw` by (idtw, iddkmg) merges quantities when a single WZ draws
+    // stock across multiple combined PZs, avoiding false duplicate WZ rows.
+    final salesResults = await _executeReadOnlyWorker(
+      odbc,
+      '''
+      WITH pw AS (
+        SELECT
+          idtw,
+          iddkmg,
+          SUM(ilosc) AS ilosc
+        FROM HM.PW
+        WHERE iddw IN $pzIdsClause
+        GROUP BY idtw, iddkmg
+      ),
+      id_tw AS (
+        SELECT id
+        FROM HM.TW
+        WHERE kod = '$safeGoods'
+      )
+      SELECT DISTINCT
+        CAST(m.kod AS NVARCHAR(100)) AS wz,
+        CAST(f.kod AS NVARCHAR(100)) AS towar,
+        CAST(CAST(inv.data AS DATE) AS NVARCHAR(100)) AS data,
+        CAST(inv.ilosc AS NVARCHAR(100)) AS ilosc_fv,
+        CAST(pw.ilosc AS NVARCHAR(100)) AS ilosc_pz,
+        CAST(inv.cena AS NVARCHAR(100)) AS cena
+      FROM HM.MZ f
+      JOIN HM.RLKS r ON r.idmz = f.id
+      LEFT JOIN HM.DP inv ON inv.id = r.iddp
+      LEFT JOIN HM.MG m ON m.id = f.super
+      LEFT JOIN pw ON m.id = pw.iddkmg
+      WHERE f.idtw IN (SELECT id FROM id_tw)
+      AND pw.idtw IN (SELECT id FROM id_tw)
+      AND pw.ilosc IS NOT NULL
+      ORDER BY wz DESC
+      ''',
+    );
+
+    // 3. Fetch summed total delivered PZ quantity across all combined PZs for RW.
+    final iloscResults = await _executeReadOnlyWorker(odbc, iloscSql);
+
+    if (iloscResults.isEmpty) {
+      final label = uniquePzs.length == 1
+          ? 'dokumentu „$combinedLabel”'
+          : 'dokumentów „$combinedLabel”';
+      throw StateError(
+        'Brak ilości PZ dla $label i towaru „$trimmedTowar”.',
+      );
+    }
+
+    final rawIloscPz = iloscResults.fold<double>(
+      0.0,
+      (sum, row) => sum + parsePzNumber(row['ilosc'] ?? row['ILOSC']),
+    );
+    final totalPzQuantity = -rawIloscPz;
+
+    if (salesResults.isEmpty) {
+      final label = uniquePzs.length == 1
+          ? 'dokumentu „$combinedLabel”'
+          : 'dokumentów „$combinedLabel”';
+      throw StateError(
+        'Brak danych sprzedaży (WZ/FV) dla $label i towaru „$trimmedTowar”.',
+      );
+    }
+
+    final parsedRows = <PzSaleRow>[];
+    for (var i = 0; i < salesResults.length; i++) {
+      final row = salesResults[i];
+      parsedRows.add(
+        PzSaleRow(
+          index: i,
+          wz: _readStringField(row, const ['wz', 'WZ']),
+          towar: _readStringField(row, const ['towar', 'Towar', 'TOWAR']),
+          data: _readStringField(row, const ['data', 'Data', 'DATA']),
+          iloscFv: parsePzNumber(
+            row['ilosc_fv'] ?? row['Ilość FV'] ?? row['ILOSC_FV'],
+          ),
+          iloscPz: parsePzNumber(
+            row['ilosc_pz'] ?? row['Ilość PZ'] ?? row['ILOSC_PZ'],
+          ),
+          cena: parsePzNumber(row['cena'] ?? row['Cena'] ?? row['CENA']),
+        ),
+      );
+    }
+
+    return SymfoniaPzFetchResult(
+      pz: combinedLabel,
+      towar: trimmedTowar,
+      rows: parsedRows,
+      totalPzQuantity: totalPzQuantity,
+    );
   }
 
   static String _readStringField(

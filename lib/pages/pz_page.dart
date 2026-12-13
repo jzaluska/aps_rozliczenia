@@ -1,11 +1,17 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../dialogs/edit_pz_row_dialog.dart';
 import '../dialogs/save_pz_to_truck_dialog.dart';
+import '../dialogs/show_truck.dart';
 import '../dialogs/symfonia_config_dialog.dart';
 import '../models/truck.dart';
 import '../services/symfonia_pz_service.dart';
 import '../state/app_navigation.dart';
+import '../state/app_settings.dart';
 import '../state/pz_list_repository.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
@@ -109,6 +115,8 @@ class _PzPageState extends State<PzPage> {
 
   // Monotonically increasing request counter to ignore stale async completions.
   int _requestSeq = 0;
+  Timer? _stepLookupTimer;
+  final ScrollController _tableHorizontalController = ScrollController();
 
   // Currently selected / loaded dataset
   String? _selectedTowar;
@@ -186,6 +194,8 @@ class _PzPageState extends State<PzPage> {
 
   @override
   void dispose() {
+    _stepLookupTimer?.cancel();
+    _tableHorizontalController.dispose();
     AppNavigationController.instance.removeListener(_onNavigationChanged);
     AppNavigationController.instance.unregisterTabActions(AppTabIndex.pz);
     _listRepo.removeListener(_onPzListRepoChanged);
@@ -397,6 +407,8 @@ class _PzPageState extends State<PzPage> {
 
     final yearSuffix = parsePzYearSuffix(base);
 
+    _stepLookupTimer?.cancel();
+
     // 1. Check cached recent PZs first (handles month boundaries instantly).
     SymfoniaPzItem? cachedMatch;
     for (final item in _pzItems) {
@@ -418,7 +430,7 @@ class _PzPageState extends State<PzPage> {
       return;
     }
 
-    // 2. Look up in Symfonia by sequence number (e.g. older than top 130 or newly created).
+    // 2. Debounce rapid clicks before querying Symfonia remotely.
     final seq = ++_requestSeq;
     setState(() {
       _isLoadingPzGoods = true;
@@ -431,45 +443,53 @@ class _PzPageState extends State<PzPage> {
       _hasLoadedGoodsForCurrentPz = false;
     });
 
-    SymfoniaPzItem? remoteMatch;
-    try {
-      remoteMatch = await _symfonia.findPzBySequenceNumber(
-        targetNum,
-        preferredYearSuffix: yearSuffix,
-        config: _odbcConfig,
-      );
-    } catch (_) {
-      // Fall back to prefix replacement below.
-    }
+    _stepLookupTimer = Timer(const Duration(milliseconds: 180), () async {
+      if (!mounted || seq != _requestSeq || slotIndex >= _pzSlots.length) {
+        return;
+      }
 
-    if (!mounted || seq != _requestSeq || slotIndex >= _pzSlots.length) return;
+      SymfoniaPzItem? remoteMatch;
+      try {
+        remoteMatch = await _symfonia.findPzBySequenceNumber(
+          targetNum,
+          preferredYearSuffix: yearSuffix,
+          config: _odbcConfig,
+        );
+      } catch (_) {
+        // Fall back to prefix replacement below.
+      }
 
-    if (remoteMatch != null) {
-      _rememberPzMeta(
-        remoteMatch.kod,
-        supplier: remoteMatch.dostawca,
-        opis: remoteMatch.opis,
-      );
-      await _setSlotAndLoadPz(
-        slotIndex,
-        remoteMatch.kod,
-        knownSupplier: remoteMatch.dostawca,
-        knownOpis: remoteMatch.opis,
-      );
-      return;
-    }
+      if (!mounted || seq != _requestSeq || slotIndex >= _pzSlots.length) {
+        return;
+      }
 
-    // 3. Fallback: increment/decrement number before the first slash directly.
-    final fallbackCode = stepPzCode(
-      base,
-      delta,
-      knownCodes: _pzItems.map((e) => e.kod),
-    );
-    if (fallbackCode != null) {
-      await _setSlotAndLoadPz(slotIndex, fallbackCode);
-    } else if (mounted) {
-      setState(() => _isLoadingPzGoods = false);
-    }
+      if (remoteMatch != null) {
+        _rememberPzMeta(
+          remoteMatch.kod,
+          supplier: remoteMatch.dostawca,
+          opis: remoteMatch.opis,
+        );
+        await _setSlotAndLoadPz(
+          slotIndex,
+          remoteMatch.kod,
+          knownSupplier: remoteMatch.dostawca,
+          knownOpis: remoteMatch.opis,
+        );
+        return;
+      }
+
+      // 3. Fallback: increment/decrement number before the first slash directly.
+      final fallbackCode = stepPzCode(
+        base,
+        delta,
+        knownCodes: _pzItems.map((e) => e.kod),
+      );
+      if (fallbackCode != null) {
+        await _setSlotAndLoadPz(slotIndex, fallbackCode);
+      } else if (mounted) {
+        setState(() => _isLoadingPzGoods = false);
+      }
+    });
   }
 
   Future<void> _setSlotAndLoadPz(
@@ -479,6 +499,7 @@ class _PzPageState extends State<PzPage> {
     String? knownOpis,
     String? preferredTowar,
   }) async {
+    _stepLookupTimer?.cancel();
     if (slotIndex < 0 || slotIndex >= _pzSlots.length) return;
     final trimmed = pz.trim();
     final controller = _pzSlots[slotIndex].controller;
@@ -502,6 +523,7 @@ class _PzPageState extends State<PzPage> {
   }
 
   void _clearResultsState() {
+    _stepLookupTimer?.cancel();
     _requestSeq++;
     setState(() {
       _goodsOnSelectedPz = const [];
@@ -521,6 +543,7 @@ class _PzPageState extends State<PzPage> {
     String? preferredTowar,
     bool bypassCache = false,
   }) async {
+    _stepLookupTimer?.cancel();
     final activeCodes = _activePzCodes();
     if (activeCodes.isEmpty) {
       _clearResultsState();
@@ -592,6 +615,90 @@ class _PzPageState extends State<PzPage> {
     });
 
     try {
+      if (_symfonia is SymfoniaBundledPzClient) {
+        final bundled =
+            await (_symfonia as SymfoniaBundledPzClient).fetchMultiPzBundle(
+          activeCodes,
+          preferredTowar: preferredTowar,
+          config: _odbcConfig,
+        );
+        if (!mounted || seq != _requestSeq) return;
+
+        final details = bundled.details;
+        _listRepo.cacheDetails(activeCodes, details);
+        for (final header in details.headers) {
+          _rememberPzMeta(
+            header.kod,
+            supplier: header.dostawca,
+            opis: header.opis,
+          );
+        }
+
+        if (details.goods.isEmpty) {
+          setState(() {
+            _goodsOnSelectedPz = const [];
+            _hasLoadedGoodsForCurrentPz = true;
+            _isLoadingPzGoods = false;
+          });
+          return;
+        }
+
+        final nextTowar = (preferredTowar != null &&
+                details.goods.contains(preferredTowar))
+            ? preferredTowar
+            : details.goods.first;
+
+        final initialSales = bundled.initialSales;
+        if (initialSales != null &&
+            initialSales.towar.trim().toLowerCase() ==
+                nextTowar.trim().toLowerCase()) {
+          _listRepo.cacheSales(activeCodes, nextTowar, initialSales);
+          setState(() {
+            _goodsOnSelectedPz = details.goods;
+            _hasLoadedGoodsForCurrentPz = true;
+            _isLoadingPzGoods = false;
+            _isFetchingSales = false;
+            _fetchError = null;
+            _selectedTowar = nextTowar;
+            _loadedPz = initialSales.pz;
+            _loadedTowar = initialSales.towar;
+            _totalPzFromDb = initialSales.totalPzQuantity;
+            _rows = initialSales.rows;
+            _manualRwOverride = null;
+            _tableFilter = _PzTableFilter.all;
+          });
+          return;
+        }
+
+        if (bundled.initialSalesError != null) {
+          setState(() {
+            _goodsOnSelectedPz = details.goods;
+            _hasLoadedGoodsForCurrentPz = true;
+            _isLoadingPzGoods = false;
+            _isFetchingSales = false;
+            _selectedTowar = nextTowar;
+            _fetchError =
+                AppFormatters.cleanErrorMessage(bundled.initialSalesError!);
+          });
+          return;
+        }
+
+        setState(() {
+          _goodsOnSelectedPz = details.goods;
+          _hasLoadedGoodsForCurrentPz = true;
+          _isLoadingPzGoods = false;
+          _selectedTowar = nextTowar;
+        });
+
+        await _fetchSalesData(
+          pzCodes: activeCodes,
+          towar: nextTowar,
+          requestSeq: seq,
+          bypassCache: bypassCache,
+        );
+        return;
+      }
+
       final details = await _symfonia.fetchMultiPzDetails(
         activeCodes,
         config: _odbcConfig,
@@ -752,7 +859,7 @@ class _PzPageState extends State<PzPage> {
   }
 
   Future<void> _openEditRowDialog(PzRowAnalysis analysis) async {
-    final updated = await showDialog<PzSaleRow>(
+    final updated = await showAppDialog<PzSaleRow>(
       context: context,
       builder: (_) => EditPzRowDialog(analysis: analysis),
     );
@@ -765,7 +872,7 @@ class _PzPageState extends State<PzPage> {
     final controller = TextEditingController(
       text: formatPzQuantity(summary.effectiveRw),
     );
-    final result = await showDialog<({bool resetToAuto, double? value})>(
+    final result = await showAppDialog<({bool resetToAuto, double? value})>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const ExpressiveDialogHeader(
@@ -773,8 +880,9 @@ class _PzPageState extends State<PzPage> {
           title: 'Korekta RW',
           subtitle: 'Domyślnie RW = ilość z PZ minus suma aktywnych wierszy',
         ),
-        content: SizedBox(
-          width: 360,
+        content: ResponsiveDialogContent(
+          preferredWidth: 380,
+          scrollable: true,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -854,7 +962,7 @@ class _PzPageState extends State<PzPage> {
   }
 
   Future<void> _openOdbcConfigDialog() async {
-    final updated = await showDialog<SymfoniaOdbcConfig>(
+    final updated = await showAppDialog<SymfoniaOdbcConfig>(
       context: context,
       builder: (_) => SymfoniaConfigDialog(initial: _odbcConfig),
     );
@@ -869,18 +977,21 @@ class _PzPageState extends State<PzPage> {
 
     final trucks = _trucks.where((t) => !t.anulowane).toList(growable: false);
     if (trucks.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Brak aut w bazie MySQL do przypisania ceny sprzedaży.'),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content:
+                Text('Brak aut w bazie MySQL do przypisania ceny sprzedaży.'),
+          ),
+        );
       return;
     }
 
     final summaryPzCodes = parseStoredPzCodes(summary.pz);
     final pzDescriptions = _uniqueDescriptionsForPzs(summaryPzCodes);
 
-    final selection = await showDialog<SavePzSelection>(
+    final selection = await showAppDialog<SavePzSelection>(
       context: context,
       builder: (_) => SavePzToTruckDialog(
         trucks: trucks,
@@ -966,14 +1077,30 @@ class _PzPageState extends State<PzPage> {
         );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Nie udało się zapisać: ${AppFormatters.cleanErrorMessage(e)}',
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Nie udało się zapisać: ${AppFormatters.cleanErrorMessage(e)}',
+            ),
           ),
-        ),
-      );
+        );
     }
+  }
+
+  bool _linkedGoodHasPrice(Truck linkedTruck, String symfoniaTowar) {
+    final target = symfoniaTowar.trim().toLowerCase();
+    for (final g in linkedTruck.goods) {
+      if (g.cenaSprzedazy.trim().isEmpty) continue;
+      final goodLower = g.towar.trim().toLowerCase();
+      if (goodLower == target ||
+          (target.isNotEmpty &&
+              (goodLower.contains(target) || target.contains(goodLower)))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   Truck? _findLinkedTruck(List<String> activePzCodes) {
@@ -989,26 +1116,23 @@ class _PzPageState extends State<PzPage> {
     return null;
   }
 
-  @override
-  Widget build(BuildContext context) {
-    if (widget.trucksOverride != null) {
-      return _buildScaffold(context);
+  Widget _wrapPageSurface(
+    BuildContext context,
+    Color surfaceColor, {
+    required Widget child,
+  }) {
+    if (Scaffold.maybeOf(context) != null) {
+      return Material(color: surfaceColor, child: child);
     }
-    return ListenableBuilder(
-      listenable: TruckRepository.instance,
-      builder: (context, _) => _buildScaffold(context),
-    );
+    return Scaffold(backgroundColor: surfaceColor, body: child);
   }
 
-  Widget _buildScaffold(BuildContext context) {
+  @override
+  Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
     final activeCodes = _activePzCodes();
-    final effectiveCodes = activeCodes.isNotEmpty
-        ? activeCodes
-        : parseStoredPzCodes(_loadedPz ?? '');
-    final linkedTruck = _findLinkedTruck(effectiveCodes);
 
     final summary = _rows != null
         ? calculatePzSettlement(
@@ -1027,19 +1151,25 @@ class _PzPageState extends State<PzPage> {
     final combinedSummaryOpis =
         _uniqueDescriptionsForPzs(summaryPzCodes).join(' + ');
 
-    return Scaffold(
-      backgroundColor: scheme.surface,
-      body: CustomScrollView(
+    return _wrapPageSurface(
+      context,
+      scheme.surface,
+      child: CustomScrollView(
         scrollCacheExtent: const ScrollCacheExtent.pixels(600),
         slivers: [
+          SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildHeader(scheme, textTheme, activeCodes),
+                Divider(height: 1, color: scheme.outlineVariant),
+              ],
+            ),
+          ),
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+            padding: const EdgeInsets.fromLTRB(24, 18, 24, 28),
             sliver: SliverList(
               delegate: SliverChildListDelegate([
-                // Header
-                _buildHeader(scheme, textTheme),
-                const SizedBox(height: 16),
-
                 // Connection / autocomplete error banner (non-blocking)
                 if (_listsError != null) ...[
                   _buildErrorBanner(
@@ -1051,11 +1181,10 @@ class _PzPageState extends State<PzPage> {
                   const SizedBox(height: 16),
                 ],
 
-                // Query card
+                // Query card (scoped listener for TruckRepository updates)
                 _buildQueryCard(
                   scheme,
                   textTheme,
-                  linkedTruck,
                   activeCodes,
                 ),
                 const SizedBox(height: 16),
@@ -1084,28 +1213,51 @@ class _PzPageState extends State<PzPage> {
                 ],
 
                 // Results & interactive table
-                if (summary != null) ...[
-                  if (_isFetchingSales || _isLoadingPzGoods) ...[
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(999),
-                      child: const LinearProgressIndicator(minHeight: 3),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeOutCubic,
+                  child: KeyedSubtree(
+                    key: ValueKey(
+                      '${summary != null}:$_isFetchingSales:$_isLoadingPzGoods',
                     ),
-                    const SizedBox(height: 10),
-                  ],
-                  _buildSummaryStrip(scheme, textTheme, summary),
-                  const SizedBox(height: 14),
-                  _buildTableCard(
-                    scheme,
-                    textTheme,
-                    summary,
-                    combinedSummarySupplier,
-                    combinedSummaryOpis,
+                    child: summary != null
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (_isFetchingSales || _isLoadingPzGoods) ...[
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(999),
+                                  child: const LinearProgressIndicator(
+                                    minHeight: 3,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                              ],
+                              ArrivalHighlightWrapper(
+                                highlightToken:
+                                    AppNavigationController.instance.pzHighlightSeq,
+                                active: AppNavigationController.instance.activeTabIndex ==
+                                    AppTabIndex.pz,
+                                borderRadius: BorderRadius.circular(22),
+                                child:
+                                    _buildSummaryStrip(scheme, textTheme, summary),
+                              ),
+                              const SizedBox(height: 14),
+                              _buildTableCard(
+                                scheme,
+                                textTheme,
+                                summary,
+                                combinedSummarySupplier,
+                                combinedSummaryOpis,
+                              ),
+                            ],
+                          )
+                        : ((_isFetchingSales || _isLoadingPzGoods)
+                            ? _buildLoadingCard(scheme, textTheme)
+                            : _buildEmptyPromptCard(scheme, textTheme)),
                   ),
-                ] else if (_isFetchingSales || _isLoadingPzGoods) ...[
-                  _buildLoadingCard(scheme, textTheme),
-                ] else ...[
-                  _buildEmptyPromptCard(scheme, textTheme),
-                ],
+                ),
               ]),
             ),
           ),
@@ -1114,102 +1266,93 @@ class _PzPageState extends State<PzPage> {
     );
   }
 
-  Widget _buildHeader(ColorScheme scheme, TextTheme textTheme) {
-    final isDark = scheme.brightness == Brightness.dark;
-    final readOnlyBg =
-        isDark ? const Color(0xFF153826) : const Color(0xFFDDF4E4);
-    final readOnlyFg =
-        isDark ? const Color(0xFFA7E8BE) : const Color(0xFF0E5329);
+  Widget _buildHeader(
+    ColorScheme scheme,
+    TextTheme textTheme,
+    List<String> activeCodes,
+  ) {
+    final sem = AppSemanticColors.of(context);
+    final isBusyCurrent = _isFetchingSales || _isLoadingPzGoods;
+    final connectionTarget = _odbcConfig.isDirectConfigured
+        ? 'Tylko odczyt · ${_odbcConfig.server} / ${_odbcConfig.database}'
+        : 'Tylko odczyt · ${_odbcConfig.dsn}';
 
-    return Wrap(
-      spacing: 12,
-      runSpacing: 12,
-      alignment: WrapAlignment.spaceBetween,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Wrap(
-          spacing: 12,
-          runSpacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: scheme.primaryContainer,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Icon(
-                Icons.receipt_long_rounded,
-                color: scheme.onPrimaryContainer,
-              ),
+    return ExpressivePageHeader(
+      icon: Icons.receipt_long_rounded,
+      title: 'Rozliczenie PZ',
+      subtitle: 'Pobieranie średniej ceny sprzedaży z lokalnej bazy Symfonia',
+      trailing: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: sem.profitContainer,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: sem.profitBorder),
             ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('Rozliczenie PZ', style: textTheme.headlineSmall),
+                Icon(
+                  Icons.lock_outline_rounded,
+                  size: 15,
+                  color: sem.onProfitContainer,
+                ),
+                const SizedBox(width: 6),
                 Text(
-                  'Pobieranie średniej ceny sprzedaży z lokalnej bazy Symfonia',
-                  style: textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
+                  connectionTarget,
+                  style: textTheme.labelMedium?.copyWith(
+                    color: sem.onProfitContainer,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
               ],
             ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: readOnlyBg,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.lock_outline_rounded, size: 15, color: readOnlyFg),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Tylko odczyt · ${_odbcConfig.dsn}',
-                    style: textTheme.labelMedium?.copyWith(
-                      color: readOnlyFg,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
+          ),
+          if (activeCodes.isNotEmpty)
             OutlinedButton.icon(
-              onPressed: _isLoadingLists ? null : () => _refreshAutocompleteLists(),
-              icon: _isLoadingLists
+              onPressed: isBusyCurrent
+                  ? null
+                  : () => _loadActivePzs(
+                        preferredTowar: _selectedTowar,
+                        bypassCache: true,
+                      ),
+              icon: isBusyCurrent
                   ? const SizedBox(
                       width: 15,
                       height: 15,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Icon(Icons.refresh_rounded, size: 18),
-              label: const Text('Odśwież listy'),
+                  : const Icon(Icons.sync_rounded, size: 18),
+              label: const Text('Odśwież bieżącą PZ'),
             ),
-            OutlinedButton.icon(
-              onPressed: _openOdbcConfigDialog,
-              icon: const Icon(Icons.settings_ethernet_rounded, size: 18),
-              label: const Text('Połączenie ODBC'),
-            ),
-          ],
-        ),
-      ],
+          OutlinedButton.icon(
+            onPressed: _isLoadingLists ? null : () => _refreshAutocompleteLists(),
+            icon: _isLoadingLists
+                ? const SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('Odśwież listy'),
+          ),
+          OutlinedButton.icon(
+            onPressed: _openOdbcConfigDialog,
+            icon: const Icon(Icons.settings_ethernet_rounded, size: 18),
+            label: const Text('Połączenie ODBC'),
+          ),
+        ],
+      ),
     );
   }
 
   Widget _buildQueryCard(
     ColorScheme scheme,
     TextTheme textTheme,
-    Truck? linkedTruck,
     List<String> activeCodes,
   ) {
     final isBusy = _isFetchingSales || _isLoadingPzGoods;
@@ -1237,121 +1380,206 @@ class _PzPageState extends State<PzPage> {
               ),
             ],
 
-            // Discovered product chips for the selected PZ(s) (no manual input needed)
-            if (_isLoadingPzGoods ||
-                _goodsOnSelectedPz.isNotEmpty ||
-                (_hasLoadedGoodsForCurrentPz && _fetchError == null)) ...[
-              const SizedBox(height: 14),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    isCombined
-                        ? 'Towary na połączonych PZ (${activeCodes.length}):'
-                        : 'Towary na tej PZ:',
-                    style: textTheme.labelMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  if (_isLoadingPzGoods) ...[
-                    const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                    Text(
-                      'Wczytywanie towarów...',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ] else if (_goodsOnSelectedPz.isEmpty) ...[
-                    Text(
-                      isCombined
-                          ? 'Nie znaleziono towarów na wybranych dokumentach PZ.'
-                          : 'Nie znaleziono towarów na tym dokumencie PZ.',
-                      style: textTheme.bodySmall?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ] else ...[
-                    for (final item in _goodsOnSelectedPz)
-                      ChoiceChip(
-                        label: Text(item),
-                        selected: _selectedTowar == item,
-                        onSelected: _isFetchingSales
-                            ? null
-                            : (_) => _fetchSalesData(
-                                  pzCodes: _activePzCodes(),
-                                  towar: item,
-                                ),
-                      ),
-                  ],
-                ],
-              ),
-            ],
+            // Discovered product chips & linked truck info (scoped listener)
+            Builder(
+              builder: (context) {
+                Widget buildLinkedSection() {
+                  final effectiveCodes = activeCodes.isNotEmpty
+                      ? activeCodes
+                      : parseStoredPzCodes(_loadedPz ?? '');
+                  final linkedTruck = _findLinkedTruck(effectiveCodes);
+                  final showGoods = _isLoadingPzGoods ||
+                      _goodsOnSelectedPz.isNotEmpty ||
+                      (_hasLoadedGoodsForCurrentPz && _fetchError == null);
 
-            // Linked truck banner (if these PZ(s) are already assigned to a truck in MySQL)
-            if (linkedTruck != null) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                  color: scheme.secondaryContainer.withValues(alpha: 0.65),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Wrap(
-                  spacing: 10,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Icon(
-                      Icons.link_rounded,
-                      size: 18,
-                      color: scheme.onSecondaryContainer,
-                    ),
-                    Text(
-                      '${isCombined ? 'Te PZ są powiązane' : 'Ta PZ jest powiązana'} z autem ${linkedTruck.id}'
-                      '${linkedTruck.dostawca.isNotEmpty ? ' (${linkedTruck.dostawca})' : ''}',
-                      style: textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        color: scheme.onSecondaryContainer,
-                      ),
-                    ),
-                    if (linkedTruck.goods.isNotEmpty)
-                      ...linkedTruck.goods.map((g) {
-                        final hasPrice = g.cenaSprzedazy.trim().isNotEmpty;
-                        final unit =
-                            SellingPriceUnit.fromStorageKey(g.cenaSprzedazyJednostka);
-                        return Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
+                  if (!showGoods && linkedTruck == null) {
+                    return const SizedBox.shrink();
+                  }
+
+                  return AnimatedSize(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (showGoods) ...[
+                          const SizedBox(height: 14),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                isCombined
+                                    ? 'Towary na połączonych PZ (${activeCodes.length}):'
+                                    : 'Towary na tej PZ:',
+                                style: textTheme.labelMedium?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              if (_isLoadingPzGoods) ...[
+                                const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                ),
+                                Text(
+                                  'Wczytywanie towarów...',
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ] else if (_goodsOnSelectedPz.isEmpty) ...[
+                                Text(
+                                  isCombined
+                                      ? 'Nie znaleziono towarów na wybranych dokumentach PZ.'
+                                      : 'Nie znaleziono towarów na tym dokumencie PZ.',
+                                  style: textTheme.bodySmall?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ] else ...[
+                                for (final item in _goodsOnSelectedPz)
+                                  ChoiceChip(
+                                    avatar: linkedTruck != null &&
+                                            _linkedGoodHasPrice(
+                                              linkedTruck,
+                                              item,
+                                            )
+                                        ? Icon(
+                                            Icons.check_circle_outline_rounded,
+                                            size: 16,
+                                            color: _selectedTowar == item
+                                                ? scheme.onSecondaryContainer
+                                                : scheme.primary,
+                                          )
+                                        : null,
+                                    label: Text(item),
+                                    selected: _selectedTowar == item,
+                                    onSelected: _isFetchingSales
+                                        ? null
+                                        : (_) => _fetchSalesData(
+                                              pzCodes: _activePzCodes(),
+                                              towar: item,
+                                            ),
+                                  ),
+                              ],
+                            ],
                           ),
-                          decoration: BoxDecoration(
-                            color: scheme.surface.withValues(alpha: 0.8),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            hasPrice
-                                ? '${g.towar}: ${g.cenaSprzedazy.replaceAll('.', ',')} ${unit.shortLabel}'
-                                : '${g.towar}: brak ceny',
-                            style: textTheme.labelSmall?.copyWith(
-                              color: hasPrice
-                                  ? scheme.primary
-                                  : scheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w600,
+                        ],
+                        if (linkedTruck != null) ...[
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.secondaryContainer
+                                  .withValues(alpha: 0.65),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Wrap(
+                              spacing: 10,
+                              runSpacing: 8,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Icon(
+                                  Icons.link_rounded,
+                                  size: 18,
+                                  color: scheme.onSecondaryContainer,
+                                ),
+                                Text(
+                                  '${isCombined ? 'Te PZ są powiązane' : 'Ta PZ jest powiązana'} z autem ${linkedTruck.id}'
+                                  '${linkedTruck.dostawca.isNotEmpty ? ' (${linkedTruck.dostawca})' : ''}',
+                                  style: textTheme.bodyMedium?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                    color: scheme.onSecondaryContainer,
+                                  ),
+                                ),
+                                if (linkedTruck.goods.isNotEmpty)
+                                  ...linkedTruck.goods.map((g) {
+                                    final hasPrice =
+                                        g.cenaSprzedazy.trim().isNotEmpty;
+                                    final unit =
+                                        SellingPriceUnit.fromStorageKey(
+                                      g.cenaSprzedazyJednostka,
+                                    );
+                                    return Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: scheme.surface
+                                            .withValues(alpha: 0.8),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        hasPrice
+                                            ? '${g.towar}: ${g.cenaSprzedazy.replaceAll('.', ',')} ${unit.shortLabel}'
+                                            : '${g.towar}: brak ceny',
+                                        style: textTheme.labelSmall?.copyWith(
+                                          color: hasPrice
+                                              ? scheme.primary
+                                              : scheme.onSurfaceVariant,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    );
+                                  }),
+                                OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  onPressed: () => AppNavigationController
+                                      .instance
+                                      .openProfitForTruck(linkedTruck.id),
+                                  icon: const Icon(
+                                    Icons.trending_up_rounded,
+                                    size: 16,
+                                  ),
+                                  label: const Text('Pokaż w Zysku'),
+                                ),
+                                OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  onPressed: () => showAppDialog(
+                                    context: context,
+                                    builder: (_) => ShowTruckDialog(
+                                      truckId: linkedTruck.id,
+                                    ),
+                                  ),
+                                  icon: const Icon(
+                                    Icons.open_in_new_rounded,
+                                    size: 16,
+                                  ),
+                                  label: const Text('Szczegóły'),
+                                ),
+                              ],
                             ),
                           ),
-                        );
-                      }),
-                  ],
-                ),
-              ),
-            ],
+                        ],
+                      ],
+                    ),
+                  );
+                }
+
+                if (widget.trucksOverride != null) {
+                  return buildLinkedSection();
+                }
+                return ListenableBuilder(
+                  listenable: TruckRepository.instance,
+                  builder: (context, _) => buildLinkedSection(),
+                );
+              },
+            ),
           ],
         ),
       ),
@@ -1461,18 +1689,25 @@ class _PzPageState extends State<PzPage> {
             ),
           ),
           clipBehavior: Clip.antiAlias,
-          child: SizedBox(
-            width: 42,
-            height: 54,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              minWidth: 42,
+              maxWidth: 42,
+              minHeight: 48,
+              maxHeight: 56,
+            ),
             child: InkWell(
               onTap: canAdd ? _addPzSlot : null,
-              child: Center(
-                child: Icon(
-                  Icons.add_rounded,
-                  size: 22,
-                  color: canAdd
-                      ? scheme.onPrimaryContainer
-                      : scheme.onSurfaceVariant.withValues(alpha: 0.4),
+              child: SizedBox(
+                height: 52,
+                child: Center(
+                  child: Icon(
+                    Icons.add_rounded,
+                    size: 22,
+                    color: canAdd
+                        ? scheme.onPrimaryContainer
+                        : scheme.onSurfaceVariant.withValues(alpha: 0.4),
+                  ),
                 ),
               ),
             ),
@@ -1490,16 +1725,23 @@ class _PzPageState extends State<PzPage> {
           side: BorderSide(color: scheme.outlineVariant),
         ),
         clipBehavior: Clip.antiAlias,
-        child: SizedBox(
-          width: 42,
-          height: 54,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            minWidth: 42,
+            maxWidth: 42,
+            minHeight: 48,
+            maxHeight: 56,
+          ),
           child: InkWell(
             onTap: () => _removePzSlot(slotIndex),
-            child: Center(
-              child: Icon(
-                Icons.remove_rounded,
-                size: 20,
-                color: scheme.error,
+            child: SizedBox(
+              height: 52,
+              child: Center(
+                child: Icon(
+                  Icons.remove_rounded,
+                  size: 20,
+                  color: scheme.error,
+                ),
               ),
             ),
           ),
@@ -1521,7 +1763,7 @@ class _PzPageState extends State<PzPage> {
       clipBehavior: Clip.antiAlias,
       child: SizedBox(
         width: 40,
-        height: 54,
+        height: 52,
         child: Column(
           children: [
             Expanded(
@@ -1649,12 +1891,15 @@ class _PzPageState extends State<PzPage> {
         : 'Numer PZ ${slotIndex + 1}';
     final isWaitingForInitialList = _isLoadingLists && _pzItems.isEmpty;
 
-    return RawAutocomplete<SymfoniaPzItem>(
-      key: ValueKey(slot),
-      textEditingController: slot.controller,
-      focusNode: slot.focusNode,
-      displayStringForOption: (item) => item.kod,
-      optionsBuilder: (value) {
+    return LayoutBuilder(
+      builder: (context, fieldConstraints) {
+        final popupWidth = fieldConstraints.maxWidth.clamp(320.0, 620.0);
+        return RawAutocomplete<SymfoniaPzItem>(
+          key: ValueKey(slot),
+          textEditingController: slot.controller,
+          focusNode: slot.focusNode,
+          displayStringForOption: (item) => item.kod,
+          optionsBuilder: (value) {
         final pattern = value.text.trim().toLowerCase();
         if (_pzItems.isEmpty) {
           if (_isLoadingLists) {
@@ -1745,10 +1990,13 @@ class _PzPageState extends State<PzPage> {
           },
           onChanged: (_) => setState(() {}),
           onSubmitted: (val) {
+            final seqBefore = _requestSeq;
             if (!isWaitingForInitialList) {
               onFieldSubmitted();
             }
-            _setSlotAndLoadPz(slotIndex, val);
+            if (_requestSeq == seqBefore) {
+              _setSlotAndLoadPz(slotIndex, val);
+            }
           },
         );
       },
@@ -1775,7 +2023,10 @@ class _PzPageState extends State<PzPage> {
             color: scheme.surfaceContainerHigh,
             clipBehavior: Clip.antiAlias,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 340, maxWidth: 560),
+              constraints: BoxConstraints(
+                maxHeight: 340,
+                maxWidth: popupWidth,
+              ),
               child: isLoadingOnly
                   ? Padding(
                       padding: const EdgeInsets.symmetric(
@@ -1885,6 +2136,8 @@ class _PzPageState extends State<PzPage> {
           ),
         );
       },
+        );
+      },
     );
   }
 
@@ -1947,17 +2200,54 @@ class _PzPageState extends State<PzPage> {
                         ),
                       ),
                       const SizedBox(height: 2),
-                      Text(
-                        avgText,
-                        style: textTheme.headlineSmall?.copyWith(
-                          color: scheme.onPrimaryContainer,
-                          fontWeight: FontWeight.w800,
-                        ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Text(
+                            avgText,
+                            style: textTheme.headlineSmall?.copyWith(
+                              color: scheme.onPrimaryContainer,
+                              fontWeight: FontWeight.w800,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                          if (summary.averagePrice != null) ...[
+                            const SizedBox(width: 6),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'Kopiuj średnią cenę',
+                              icon: Icon(
+                                Icons.copy_rounded,
+                                size: 17,
+                                color: scheme.onPrimaryContainer,
+                              ),
+                              onPressed: () {
+                                final copyText =
+                                    formatPzPln(summary.averagePrice!);
+                                Clipboard.setData(
+                                  ClipboardData(text: copyText),
+                                );
+                                ScaffoldMessenger.of(context)
+                                  ..hideCurrentSnackBar()
+                                  ..showSnackBar(
+                                    SnackBar(
+                                      duration: const Duration(seconds: 2),
+                                      content: Text(
+                                        'Skopiowano średnią: $copyText zł',
+                                      ),
+                                    ),
+                                  );
+                              },
+                            ),
+                          ],
+                        ],
                       ),
                       Text(
                         avgWithoutRw,
                         style: textTheme.labelSmall?.copyWith(
                           color: scheme.onPrimaryContainer.withValues(alpha: 0.8),
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
                     ],
@@ -2217,46 +2507,48 @@ class _PzPageState extends State<PzPage> {
             else
               LayoutBuilder(
                 builder: (context, constraints) {
-                  return SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minWidth: constraints.maxWidth,
-                      ),
-                      child: DataTable(
-                        headingRowColor: WidgetStatePropertyAll(
-                          scheme.surfaceContainerHighest.withValues(alpha: 0.7),
+                  final tableWidth = math.max(constraints.maxWidth, 860.0);
+                  final useBoundedList = visibleRows.length > 20;
+
+                  Widget rowList = ListView.builder(
+                    shrinkWrap: !useBoundedList,
+                    physics: useBoundedList
+                        ? null
+                        : const NeverScrollableScrollPhysics(),
+                    scrollCacheExtent: const ScrollCacheExtent.pixels(400),
+                    itemCount: visibleRows.length,
+                    itemBuilder: (context, index) => _buildVirtualizedSalesRow(
+                      item: visibleRows[index],
+                      scheme: scheme,
+                      grayBg: grayHighlightBg,
+                      redBg: redHighlightBg,
+                      redFg: redHighlightFg,
+                      isLast: index == visibleRows.length - 1,
+                    ),
+                  );
+                  if (useBoundedList) {
+                    rowList = SizedBox(height: 560, child: rowList);
+                  }
+
+                  return Scrollbar(
+                    controller: _tableHorizontalController,
+                    thumbVisibility: tableWidth > constraints.maxWidth + 4,
+                    notificationPredicate: (n) =>
+                        n.metrics.axis == Axis.horizontal,
+                    child: SingleChildScrollView(
+                      controller: _tableHorizontalController,
+                      scrollDirection: Axis.horizontal,
+                      child: SizedBox(
+                        width: tableWidth,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildSalesHeaderRow(scheme, textTheme),
+                            Divider(height: 1, color: scheme.outlineVariant),
+                            rowList,
+                          ],
                         ),
-                        columnSpacing: 20,
-                        horizontalMargin: 12,
-                        dataRowMinHeight: 46,
-                        dataRowMaxHeight: 58,
-                        border: TableBorder(
-                          horizontalInside: BorderSide(
-                            color: scheme.outlineVariant.withValues(alpha: 0.45),
-                          ),
-                        ),
-                        columns: const [
-                          DataColumn(label: Text('Uwzgl.')),
-                          DataColumn(label: Text('WZ')),
-                          DataColumn(label: Text('Towar')),
-                          DataColumn(label: Text('Data')),
-                          DataColumn(label: Text('Ilość FV'), numeric: true),
-                          DataColumn(label: Text('Ilość PZ'), numeric: true),
-                          DataColumn(label: Text('Cena'), numeric: true),
-                          DataColumn(label: Text('Wartość PZ'), numeric: true),
-                          DataColumn(label: Text('Edycja')),
-                        ],
-                        rows: [
-                          for (final item in visibleRows)
-                            _buildDataRow(
-                              item: item,
-                              scheme: scheme,
-                              grayBg: grayHighlightBg,
-                              redBg: redHighlightBg,
-                              redFg: redHighlightFg,
-                            ),
-                        ],
                       ),
                     ),
                   );
@@ -2268,6 +2560,98 @@ class _PzPageState extends State<PzPage> {
             _buildTableFooter(scheme, textTheme, summary),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildSalesHeaderRow(ColorScheme scheme, TextTheme textTheme) {
+    final headerStyle = textTheme.labelMedium?.copyWith(
+      fontWeight: FontWeight.w800,
+      color: scheme.onSurfaceVariant,
+    );
+    return Container(
+      color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 58,
+            child: Text('Uwzgl.', style: headerStyle, textAlign: TextAlign.center),
+          ),
+          Expanded(
+            flex: 15,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text('WZ', style: headerStyle),
+            ),
+          ),
+          Expanded(
+            flex: 22,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text('Towar', style: headerStyle),
+            ),
+          ),
+          SizedBox(
+            width: 96,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text('Data', style: headerStyle),
+            ),
+          ),
+          SizedBox(
+            width: 96,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                'Ilość FV',
+                style: headerStyle,
+                textAlign: TextAlign.right,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 96,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                'Ilość PZ',
+                style: headerStyle,
+                textAlign: TextAlign.right,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 104,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                'Cena',
+                style: headerStyle,
+                textAlign: TextAlign.right,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 118,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                'Wartość PZ',
+                style: headerStyle,
+                textAlign: TextAlign.right,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 82,
+            child: Text(
+              'Edycja',
+              style: headerStyle,
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -2288,20 +2672,23 @@ class _PzPageState extends State<PzPage> {
         'Możesz odznaczyć błędne/zdublowane wiersze lub poprawić je ikoną ołówka.';
   }
 
-  DataRow _buildDataRow({
+  Widget _buildVirtualizedSalesRow({
     required PzRowAnalysis item,
     required ColorScheme scheme,
     required Color grayBg,
     required Color redBg,
     required Color redFg,
+    required bool isLast,
   }) {
     final row = item.row;
     final excluded = !row.included;
     final baseStyle = TextStyle(
+      fontSize: 13.5,
       color: excluded
           ? scheme.onSurfaceVariant.withValues(alpha: 0.55)
           : scheme.onSurface,
       decoration: excluded ? TextDecoration.lineThrough : null,
+      fontFeatures: const [FontFeature.tabularFigures()],
     );
 
     Widget highlightedCell({
@@ -2312,40 +2699,48 @@ class _PzPageState extends State<PzPage> {
       String? tooltip,
       bool bold = false,
       IconData? leadingIcon,
+      Alignment alignment = Alignment.centerLeft,
     }) {
-      Widget content = Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: highlight
-            ? BoxDecoration(
-                color: excluded
-                    ? (bgColor ?? grayBg).withValues(alpha: 0.4)
-                    : (bgColor ?? grayBg),
-                borderRadius: BorderRadius.circular(8),
-              )
-            : null,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (leadingIcon != null) ...[
-              Icon(
-                leadingIcon,
-                size: 15,
-                color: excluded
-                    ? scheme.onSurfaceVariant.withValues(alpha: 0.5)
-                    : (fgColor ?? scheme.onSurface),
+      Widget content = Align(
+        alignment: alignment,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          decoration: highlight
+              ? BoxDecoration(
+                  color: excluded
+                      ? (bgColor ?? grayBg).withValues(alpha: 0.4)
+                      : (bgColor ?? grayBg),
+                  borderRadius: BorderRadius.circular(8),
+                )
+              : null,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (leadingIcon != null) ...[
+                Icon(
+                  leadingIcon,
+                  size: 15,
+                  color: excluded
+                      ? scheme.onSurfaceVariant.withValues(alpha: 0.5)
+                      : (fgColor ?? scheme.onSurface),
+                ),
+                const SizedBox(width: 5),
+              ],
+              Flexible(
+                child: Text(
+                  text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: baseStyle.copyWith(
+                    color: (highlight && fgColor != null && !excluded)
+                        ? fgColor
+                        : baseStyle.color,
+                    fontWeight: bold ? FontWeight.w700 : null,
+                  ),
+                ),
               ),
-              const SizedBox(width: 5),
             ],
-            Text(
-              text,
-              style: baseStyle.copyWith(
-                color: (highlight && fgColor != null && !excluded)
-                    ? fgColor
-                    : baseStyle.color,
-                fontWeight: bold ? FontWeight.w700 : null,
-              ),
-            ),
-          ],
+          ),
         ),
       );
 
@@ -2357,106 +2752,169 @@ class _PzPageState extends State<PzPage> {
 
     final tooltipSummary = item.reasons.join('\n');
 
-    return DataRow(
-      color: excluded
-          ? WidgetStatePropertyAll(
-              scheme.surfaceContainerHighest.withValues(alpha: 0.3),
-            )
-          : null,
-      cells: [
-        DataCell(
-          Checkbox(
-            value: row.included,
-            onChanged: (val) => _toggleRowIncluded(row.index, val ?? true),
-          ),
-        ),
-        DataCell(
-          highlightedCell(
-            text: row.wz,
-            highlight: item.duplicateWzActive ||
-                (item.duplicateWzInAll && excluded),
-            bgColor: redBg,
-            fgColor: redFg,
-            bold: item.duplicateWzActive,
-            leadingIcon:
-                item.duplicateWzActive ? Icons.warning_amber_rounded : null,
-            tooltip: item.duplicateWzInAll ? tooltipSummary : null,
-          ),
-        ),
-        DataCell(Text(row.towar, style: baseStyle)),
-        DataCell(Text(row.data, style: baseStyle)),
-        // Col D: gray if Ilość FV > Ilość PZ
-        DataCell(
-          highlightedCell(
-            text: formatPzQuantity(row.iloscFv),
-            highlight: item.fvGreaterThanPz,
-            bgColor: grayBg,
-            tooltip: item.fvGreaterThanPz ? tooltipSummary : null,
-          ),
-        ),
-        // Col E: gray if Ilość FV < Ilość PZ
-        DataCell(
-          highlightedCell(
-            text: formatPzQuantity(row.effectiveIloscPz),
-            highlight: item.fvLessThanPz,
-            bgColor: grayBg,
-            bold: row.editedIloscPz != null,
-            tooltip: row.editedIloscPz != null
-                ? 'Oryginał: ${formatPzQuantity(row.iloscPz)}'
-                : (item.fvLessThanPz ? tooltipSummary : null),
-          ),
-        ),
-        DataCell(
-          Tooltip(
-            message: row.editedCena != null
-                ? 'Oryginalna cena: ${formatPzPln(row.cena)} zł'
-                : '',
-            child: Text(
-              '${formatPzPln(row.effectiveCena)} zł',
-              style: baseStyle.copyWith(
-                fontWeight: row.editedCena != null ? FontWeight.w700 : null,
-                color: row.editedCena != null && !excluded
-                    ? scheme.primary
-                    : baseStyle.color,
+    return Container(
+      constraints: const BoxConstraints(minHeight: 46),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+      decoration: BoxDecoration(
+        color: excluded
+            ? scheme.surfaceContainerHighest.withValues(alpha: 0.3)
+            : null,
+        border: isLast
+            ? null
+            : Border(
+                bottom: BorderSide(
+                  color: scheme.outlineVariant.withValues(alpha: 0.45),
+                ),
+              ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          SizedBox(
+            width: 58,
+            child: Center(
+              child: Checkbox(
+                value: row.included,
+                onChanged: (val) => _toggleRowIncluded(row.index, val ?? true),
               ),
             ),
           ),
-        ),
-        // Col G: Wartość PZ — gray if Ilość FV < Ilość PZ
-        DataCell(
-          highlightedCell(
-            text: '${formatPzPln(row.wartoscPz)} zł',
-            highlight: item.fvLessThanPz,
-            bgColor: grayBg,
-            bold: true,
-            tooltip: item.fvLessThanPz
-                ? 'Wartość policzona z Ilości FV (${formatPzQuantity(row.iloscFv)} × ${formatPzPln(row.effectiveCena)})'
-                : null,
-          ),
-        ),
-        DataCell(
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                tooltip: 'Edytuj wiersz (ilość PZ / cena)',
-                icon: Icon(
-                  Icons.edit_outlined,
-                  size: 18,
-                  color: row.isModified ? scheme.primary : scheme.onSurfaceVariant,
-                ),
-                onPressed: () => _openEditRowDialog(item),
+          Expanded(
+            flex: 15,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: highlightedCell(
+                text: row.wz,
+                highlight: item.duplicateWzActive ||
+                    (item.duplicateWzInAll && excluded),
+                bgColor: redBg,
+                fgColor: redFg,
+                bold: item.duplicateWzActive,
+                leadingIcon:
+                    item.duplicateWzActive ? Icons.warning_amber_rounded : null,
+                tooltip: item.duplicateWzInAll ? tooltipSummary : null,
               ),
-              if (row.isModified)
-                IconButton(
-                  tooltip: 'Przywróć oryginalny wiersz',
-                  icon: const Icon(Icons.undo_rounded, size: 17),
-                  onPressed: () => _updateRow(row.resetEdits()),
-                ),
-            ],
+            ),
           ),
-        ),
-      ],
+          Expanded(
+            flex: 22,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                row.towar,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: baseStyle,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 96,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Text(
+                AppFormatters.formatCellValue('data_zaladunku', row.data),
+                style: baseStyle,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 96,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: highlightedCell(
+                text: formatPzQuantity(row.iloscFv),
+                highlight: item.fvGreaterThanPz,
+                bgColor: grayBg,
+                tooltip: item.fvGreaterThanPz ? tooltipSummary : null,
+                alignment: Alignment.centerRight,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 96,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: highlightedCell(
+                text: formatPzQuantity(row.effectiveIloscPz),
+                highlight: item.fvLessThanPz,
+                bgColor: grayBg,
+                bold: row.editedIloscPz != null,
+                tooltip: row.editedIloscPz != null
+                    ? 'Oryginał: ${formatPzQuantity(row.iloscPz)}'
+                    : (item.fvLessThanPz ? tooltipSummary : null),
+                alignment: Alignment.centerRight,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 104,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: Tooltip(
+                  message: row.editedCena != null
+                      ? 'Oryginalna cena: ${formatPzPln(row.cena)} zł'
+                      : '',
+                  child: Text(
+                    '${formatPzPln(row.effectiveCena)} zł',
+                    style: baseStyle.copyWith(
+                      fontWeight: row.editedCena != null ? FontWeight.w700 : null,
+                      color: row.editedCena != null && !excluded
+                          ? scheme.primary
+                          : baseStyle.color,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 118,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: highlightedCell(
+                text: '${formatPzPln(row.wartoscPz)} zł',
+                highlight: item.fvLessThanPz,
+                bgColor: grayBg,
+                bold: true,
+                tooltip: item.fvLessThanPz
+                    ? 'Wartość policzona z Ilości FV (${formatPzQuantity(row.iloscFv)} × ${formatPzPln(row.effectiveCena)})'
+                    : null,
+                alignment: Alignment.centerRight,
+              ),
+            ),
+          ),
+          SizedBox(
+            width: 82,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                IconButton(
+                  tooltip: 'Edytuj wiersz (ilość PZ / cena)',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    Icons.edit_outlined,
+                    size: 18,
+                    color: row.isModified
+                        ? scheme.primary
+                        : scheme.onSurfaceVariant,
+                  ),
+                  onPressed: () => _openEditRowDialog(item),
+                ),
+                if (row.isModified)
+                  IconButton(
+                    tooltip: 'Przywróć oryginalny wiersz',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.undo_rounded, size: 17),
+                    onPressed: () => _updateRow(row.resetEdits()),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -2606,35 +3064,11 @@ class _PzPageState extends State<PzPage> {
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: scheme.error.withValues(alpha: 0.4)),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.error_outline_rounded, color: scheme.error),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: textTheme.titleSmall?.copyWith(
-                    color: scheme.onErrorContainer,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  message,
-                  style: textTheme.bodySmall?.copyWith(
-                    color: scheme.onErrorContainer,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 12),
-          Wrap(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final actions = Wrap(
             spacing: 8,
+            runSpacing: 6,
             children: [
               if (onConfigure != null)
                 TextButton(
@@ -2646,8 +3080,57 @@ class _PzPageState extends State<PzPage> {
                 child: const Text('Ponów'),
               ),
             ],
-          ),
-        ],
+          );
+
+          final textBlock = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: textTheme.titleSmall?.copyWith(
+                  color: scheme.onErrorContainer,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                message,
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onErrorContainer,
+                ),
+              ),
+            ],
+          );
+
+          if (constraints.maxWidth >= 620) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.error_outline_rounded, color: scheme.error),
+                const SizedBox(width: 12),
+                Expanded(child: textBlock),
+                const SizedBox(width: 12),
+                actions,
+              ],
+            );
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.error_outline_rounded, color: scheme.error),
+                  const SizedBox(width: 12),
+                  Expanded(child: textBlock),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Align(alignment: Alignment.centerRight, child: actions),
+            ],
+          );
+        },
       ),
     );
   }
@@ -2695,6 +3178,7 @@ class _KpiTile extends StatelessWidget {
             style: textTheme.titleLarge?.copyWith(
               color: foreground,
               fontWeight: FontWeight.w800,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
           Text(
@@ -2787,6 +3271,7 @@ class _FooterStat extends StatelessWidget {
             style: textTheme.titleSmall?.copyWith(
               color: pillFg ?? scheme.onSurface,
               fontWeight: FontWeight.w800,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ),

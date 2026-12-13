@@ -342,31 +342,33 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
       }
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Zapisano rozliczenie cen dla auta ${widget.truck.id} '
-              '(${updates.length} ${_polishGoodsCount(updates.length)}).',
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                'Zapisano rozliczenie cen dla auta ${widget.truck.id} '
+                '(${updates.length} ${AppFormatters.pluralizePl(updates.length, one: 'towar', few: 'towary', many: 'towarów')}).',
+              ),
             ),
-          ),
-        );
+          );
         Navigator.of(context).pop(true);
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Błąd zapisu rozliczenia: $e')),
-        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(
+                'Błąd zapisu rozliczenia: ${AppFormatters.cleanErrorMessage(e)}',
+              ),
+            ),
+          );
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
     }
-  }
-
-  static String _polishGoodsCount(int count) {
-    if (count == 1) return 'towar';
-    if (count >= 2 && count <= 4) return 'towary';
-    return 'towarów';
   }
 
   static String _fmtPln(double value) {
@@ -399,86 +401,89 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
       if (widget.truck.nrRejAuta.trim().isNotEmpty) widget.truck.nrRejAuta.trim(),
     ];
 
-    return AlertDialog(
-      title: ExpressiveDialogHeader(
-        icon: Icons.calculate_outlined,
-        title: 'Rozliczenie cen • Auto ${widget.truck.id}',
-        subtitle: subtitleParts.isNotEmpty
-            ? subtitleParts.join(' • ')
-            : 'Podział kosztów wg palet + 5% VAT na owoce i warzywa',
-      ),
-      content: SizedBox(
-        width: 780,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 620),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _buildSharedCostsCard(context, scheme),
-                if (_showValidation && _result.globalWarning != null) ...[
-                  const SizedBox(height: 12),
-                  _buildErrorBanner(scheme, _result.globalWarning!),
-                ],
-                const SizedBox(height: 18),
-                Row(
-                  children: [
-                    const Expanded(
-                      child: ExpressiveSectionTitle(
-                        title: 'Towary',
-                        icon: Icons.inventory_2_outlined,
+    return PopScope(
+      canPop: !_isSaving,
+      child: AlertDialog(
+        title: ExpressiveDialogHeader(
+          icon: Icons.calculate_outlined,
+          title: 'Rozliczenie cen • Auto ${widget.truck.id}',
+          subtitle: subtitleParts.isNotEmpty
+              ? subtitleParts.join(' • ')
+              : 'Podział kosztów wg palet + 5% VAT na owoce i warzywa',
+        ),
+        content: ResponsiveDialogContent(
+          preferredWidth: 780,
+          maxHeightFraction: 0.85,
+          scrollable: true,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildSharedCostsCard(context, scheme),
+              if (_showValidation && _result.globalWarning != null) ...[
+                const SizedBox(height: 12),
+                _buildErrorBanner(scheme, _result.globalWarning!),
+              ],
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  const Expanded(
+                    child: ExpressiveSectionTitle(
+                      title: 'Towary',
+                      icon: Icons.inventory_2_outlined,
+                    ),
+                  ),
+                  if (_result.totalPalettes > 0)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        'Razem: ${_fmtPalettes(_result.totalPalettes)} pal.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: scheme.onSecondaryContainer,
+                        ),
                       ),
                     ),
-                    if (_result.totalPalettes > 0)
-                      Container(
-                        padding:
-                            const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: scheme.secondaryContainer,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          'Razem: ${_fmtPalettes(_result.totalPalettes)} pal.',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: scheme.onSecondaryContainer,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                if (_goodControllers.isEmpty)
-                  _buildEmptyGoodsCard(scheme)
-                else
-                  for (var i = 0; i < _goodControllers.length; i++) ...[
-                    if (i > 0) const SizedBox(height: 12),
-                    _buildGoodCard(context, scheme, i),
-                  ],
-              ],
-            ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              if (_goodControllers.isEmpty)
+                _buildEmptyGoodsCard(scheme)
+              else
+                for (var i = 0; i < _goodControllers.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 12),
+                  _buildGoodCard(context, scheme, i),
+                ],
+            ],
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: _isSaving ? null : () => Navigator.of(context).pop(false),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton.icon(
+            onPressed:
+                (_isSaving || _goodControllers.isEmpty) ? null : _saveSettlement,
+            icon: _isSaving
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.save_outlined),
+            label: const Text('Zapisz rozliczenie'),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: _isSaving ? null : () => Navigator.of(context).pop(false),
-          child: const Text('Anuluj'),
-        ),
-        FilledButton.icon(
-          onPressed: (_isSaving || _goodControllers.isEmpty) ? null : _saveSettlement,
-          icon: _isSaving
-              ? const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.save_outlined),
-          label: const Text('Zapisz rozliczenie'),
-        ),
-      ],
     );
   }
 
@@ -536,95 +541,128 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
             ],
           ),
           const SizedBox(height: 12),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _transportEurController,
-                  decoration: const InputDecoration(
-                    labelText: 'Transport',
-                    suffixText: '€',
-                    isDense: true,
-                  ),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  inputFormatters: const [NumberInputFormatter()],
-                  onChanged: (_) => _recalculate(),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final transportField = TextField(
+                controller: _transportEurController,
+                decoration: const InputDecoration(
+                  labelText: 'Transport',
+                  suffixText: '€',
+                  isDense: true,
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: TextField(
-                  controller: _agencyPlnController,
-                  decoration: const InputDecoration(
-                    labelText: 'Agencja celna (brutto)',
-                    suffixText: 'zł',
-                    isDense: true,
-                  ),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  inputFormatters: const [NumberInputFormatter()],
-                  onChanged: (_) {
-                    _agencyEditedManually = true;
-                    _recalculate();
-                  },
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: const [NumberInputFormatter()],
+                onChanged: (_) => _recalculate(),
+              );
+              final agencyField = TextField(
+                controller: _agencyPlnController,
+                decoration: const InputDecoration(
+                  labelText: 'Agencja celna (brutto)',
+                  suffixText: 'zł',
+                  isDense: true,
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: TextField(
-                  controller: _kursEurController,
-                  decoration: InputDecoration(
-                    labelText: 'Kurs EUR',
-                    suffixText: 'zł',
-                    isDense: true,
-                    helperText: !_needsEurRate
-                        ? 'Nie wymagany (wszystko w zł)'
-                        : (_isSuggestedEurRate
-                            ? 'Podpowiedziano poprzedni kurs'
-                            : null),
-                  ),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  inputFormatters: const [NumberInputFormatter()],
-                  onChanged: (_) {
-                    if (_isSuggestedEurRate) {
-                      _isSuggestedEurRate = false;
-                    }
-                    _recalculate();
-                  },
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: const [NumberInputFormatter()],
+                onChanged: (_) {
+                  _agencyEditedManually = true;
+                  _recalculate();
+                },
+              );
+              final eurField = TextField(
+                controller: _kursEurController,
+                decoration: InputDecoration(
+                  labelText: 'Kurs EUR',
+                  suffixText: 'zł',
+                  isDense: true,
+                  helperText: !_needsEurRate
+                      ? 'Nie wymagany (wszystko w zł)'
+                      : (_isSuggestedEurRate
+                          ? 'Podpowiedziano poprzedni kurs'
+                          : null),
                 ),
-              ),
-            ],
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: const [NumberInputFormatter()],
+                onChanged: (_) {
+                  if (_isSuggestedEurRate) {
+                    _isSuggestedEurRate = false;
+                  }
+                  _recalculate();
+                },
+              );
+
+              if (constraints.maxWidth >= 520) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: transportField),
+                    const SizedBox(width: 12),
+                    Expanded(child: agencyField),
+                    const SizedBox(width: 12),
+                    Expanded(child: eurField),
+                  ],
+                );
+              }
+              return Column(
+                children: [
+                  transportField,
+                  const SizedBox(height: 10),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: agencyField),
+                      const SizedBox(width: 10),
+                      Expanded(child: eurField),
+                    ],
+                  ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 12),
-          IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: _SettlementToggleCard(
-                    value: _vatTransport,
-                    title: 'VAT na transport',
-                    subtitle: _vatTransport
-                        ? '23% VAT do transportu (agencja brutto)'
-                        : 'Bez 23% VAT do transportu',
-                    badgeText: _vatTransport ? '+23% VAT' : 'Bez VAT',
-                    onChanged: _setVatTransport,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final vatTransportCard = _SettlementToggleCard(
+                value: _vatTransport,
+                title: 'VAT na transport',
+                subtitle: _vatTransport
+                    ? '23% VAT do transportu (agencja brutto)'
+                    : 'Bez 23% VAT do transportu',
+                badgeText: _vatTransport ? '+23% VAT' : 'Bez VAT',
+                onChanged: _setVatTransport,
+              );
+              final produceVatCard = _SettlementToggleCard(
+                value: _includeProduceVat,
+                title: 'VAT na produkt',
+                subtitle: _includeProduceVat
+                    ? 'Ceny zakupu netto (+5% VAT)'
+                    : 'Ceny zakupu brutto (bez 5% VAT)',
+                badgeText: _includeProduceVat ? '+5% VAT' : 'Brutto',
+                onChanged: _setIncludeProduceVat,
+              );
+
+              if (constraints.maxWidth >= 520) {
+                return IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: vatTransportCard),
+                      const SizedBox(width: 10),
+                      Expanded(child: produceVatCard),
+                    ],
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _SettlementToggleCard(
-                    value: _includeProduceVat,
-                    title: 'VAT na produkt',
-                    subtitle: _includeProduceVat
-                        ? 'Ceny zakupu netto (+5% VAT)'
-                        : 'Ceny zakupu brutto (bez 5% VAT)',
-                    badgeText: _includeProduceVat ? '+5% VAT' : 'Brutto',
-                    onChanged: _setIncludeProduceVat,
-                  ),
-                ),
-              ],
-            ),
+                );
+              }
+              return Column(
+                children: [
+                  vatTransportCard,
+                  const SizedBox(height: 8),
+                  produceVatCard,
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -736,116 +774,153 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
             ],
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                flex: 10,
-                child: TextField(
-                  controller: ctrl.palettes,
-                  decoration: const InputDecoration(
-                    labelText: 'Ilość palet',
-                    suffixText: 'pal.',
-                    isDense: true,
-                  ),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  inputFormatters: const [NumberInputFormatter()],
-                  onChanged: (_) => _recalculate(),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final palField = TextField(
+                controller: ctrl.palettes,
+                decoration: const InputDecoration(
+                  labelText: 'Ilość palet',
+                  suffixText: 'pal.',
+                  isDense: true,
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 10,
-                child: TextField(
-                  controller: ctrl.kg,
-                  decoration: const InputDecoration(
-                    labelText: 'Ilość kg',
-                    suffixText: 'kg',
-                    isDense: true,
-                  ),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  inputFormatters: const [NumberInputFormatter()],
-                  onChanged: (_) => _recalculate(),
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: const [NumberInputFormatter()],
+                onChanged: (_) => _recalculate(),
+              );
+              final kgField = TextField(
+                controller: ctrl.kg,
+                decoration: const InputDecoration(
+                  labelText: 'Ilość kg',
+                  suffixText: 'kg',
+                  isDense: true,
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 10,
-                child: TextField(
-                  controller: ctrl.packages,
-                  decoration: const InputDecoration(
-                    labelText: 'Ilość opak.',
-                    suffixText: 'op.',
-                    isDense: true,
-                  ),
-                  keyboardType: TextInputType.number,
-                  inputFormatters: const [NumberInputFormatter(allowDecimal: false)],
-                  onChanged: (_) => _recalculate(),
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: const [NumberInputFormatter()],
+                onChanged: (_) => _recalculate(),
+              );
+              final opField = TextField(
+                controller: ctrl.packages,
+                decoration: const InputDecoration(
+                  labelText: 'Ilość opak.',
+                  suffixText: 'op.',
+                  isDense: true,
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 12,
-                child: TextField(
-                  controller: ctrl.priceEur,
-                  decoration: InputDecoration(
-                    labelText: 'Cena zakupu',
-                    suffixText: ctrl.priceSuffix,
-                    isDense: true,
-                  ),
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  inputFormatters: const [NumberInputFormatter()],
-                  onChanged: (_) => _recalculate(),
+                keyboardType: TextInputType.number,
+                inputFormatters: const [
+                  NumberInputFormatter(allowDecimal: false),
+                ],
+                onChanged: (_) => _recalculate(),
+              );
+              final priceField = TextField(
+                controller: ctrl.priceEur,
+                decoration: InputDecoration(
+                  labelText: 'Cena zakupu',
+                  suffixText: ctrl.priceSuffix,
+                  isDense: true,
                 ),
-              ),
-            ],
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                inputFormatters: const [NumberInputFormatter()],
+                onChanged: (_) => _recalculate(),
+              );
+
+              if (constraints.maxWidth >= 520) {
+                return Row(
+                  children: [
+                    Expanded(flex: 10, child: palField),
+                    const SizedBox(width: 10),
+                    Expanded(flex: 10, child: kgField),
+                    const SizedBox(width: 10),
+                    Expanded(flex: 10, child: opField),
+                    const SizedBox(width: 10),
+                    Expanded(flex: 12, child: priceField),
+                  ],
+                );
+              }
+
+              return Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: palField),
+                      const SizedBox(width: 10),
+                      Expanded(child: kgField),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(child: opField),
+                      const SizedBox(width: 10),
+                      Expanded(child: priceField),
+                    ],
+                  ),
+                ],
+              );
+            },
           ),
           const SizedBox(height: 10),
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Icon(
-                Icons.tune_rounded,
-                size: 15,
-                color: scheme.onSurfaceVariant,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.tune_rounded,
+                    size: 15,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Cena zakupu w:',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                ],
               ),
-              const SizedBox(width: 6),
-              Text(
-                'Cena zakupu w:',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _CompactChoiceToggle<SettlementPriceCurrency>(
+                    value: ctrl.currency,
+                    options: const [
+                      (SettlementPriceCurrency.eur, '€'),
+                      (SettlementPriceCurrency.pln, 'zł'),
+                    ],
+                    onChanged: (next) {
+                      ctrl.currency = next;
+                      _recalculate();
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '/',
+                    style: TextStyle(
+                      fontWeight: FontWeight.w700,
                       color: scheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
                     ),
-              ),
-              const Spacer(),
-              _CompactChoiceToggle<SettlementPriceCurrency>(
-                value: ctrl.currency,
-                options: const [
-                  (SettlementPriceCurrency.eur, '€'),
-                  (SettlementPriceCurrency.pln, 'zł'),
+                  ),
+                  const SizedBox(width: 8),
+                  _CompactChoiceToggle<SettlementPriceUnit>(
+                    value: ctrl.unit,
+                    options: const [
+                      (SettlementPriceUnit.perKg, 'kg'),
+                      (SettlementPriceUnit.perOp, 'op.'),
+                    ],
+                    onChanged: (next) {
+                      ctrl.unit = next;
+                      _recalculate();
+                    },
+                  ),
                 ],
-                onChanged: (next) {
-                  ctrl.currency = next;
-                  _recalculate();
-                },
-              ),
-              const SizedBox(width: 8),
-              Text(
-                '/',
-                style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(width: 8),
-              _CompactChoiceToggle<SettlementPriceUnit>(
-                value: ctrl.unit,
-                options: const [
-                  (SettlementPriceUnit.perKg, 'kg'),
-                  (SettlementPriceUnit.perOp, 'op.'),
-                ],
-                onChanged: (next) {
-                  ctrl.unit = next;
-                  _recalculate();
-                },
               ),
             ],
           ),
@@ -860,59 +935,85 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
                       : scheme.surfaceContainerLow),
               borderRadius: BorderRadius.circular(14),
             ),
-            child: Row(
-              children: [
-                if (res.isValid)
-                  const Spacer()
-                else
-                  Expanded(
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.info_outline,
-                          size: 16,
-                          color: _showValidation && res.warning != null
-                              ? scheme.onErrorContainer
-                              : scheme.onSurfaceVariant,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            res.warning ??
-                                _result.globalWarning ??
-                                'Uzupełnij dane towaru, aby obliczyć cenę.',
-                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                  color: _showValidation && res.warning != null
-                                      ? scheme.onErrorContainer
-                                      : scheme.onSurfaceVariant,
-                                ),
-                          ),
-                        ),
-                      ],
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final infoWidget = Row(
+                  children: [
+                    Icon(
+                      Icons.info_outline,
+                      size: 16,
+                      color: _showValidation && res.warning != null
+                          ? scheme.onErrorContainer
+                          : scheme.onSurfaceVariant,
                     ),
-                  ),
-                const SizedBox(width: 10),
-                if (res.cenaPlPerOp != null) ...[
-                  _ResultPill(
-                    label: 'Cena / op.',
-                    value: _fmtPln(res.cenaPlPerOp!),
-                    background: scheme.secondaryContainer,
-                    foreground: scheme.onSecondaryContainer,
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                _ResultPill(
-                  label: 'Cena PL / kg',
-                  value: res.cenaPlPerKg != null ? _fmtPln(res.cenaPlPerKg!) : '—',
-                  background: res.cenaPlPerKg != null
-                      ? scheme.primary
-                      : scheme.surfaceContainerHighest,
-                  foreground: res.cenaPlPerKg != null
-                      ? scheme.onPrimary
-                      : scheme.onSurfaceVariant,
-                  emphasized: true,
-                ),
-              ],
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        res.warning ??
+                            _result.globalWarning ??
+                            'Uzupełnij dane towaru, aby obliczyć cenę.',
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: _showValidation && res.warning != null
+                                  ? scheme.onErrorContainer
+                                  : scheme.onSurfaceVariant,
+                            ),
+                      ),
+                    ),
+                  ],
+                );
+
+                final pills = Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.end,
+                  children: [
+                    if (res.cenaPlPerOp != null)
+                      _ResultPill(
+                        label: 'Cena / op.',
+                        value: _fmtPln(res.cenaPlPerOp!),
+                        background: scheme.secondaryContainer,
+                        foreground: scheme.onSecondaryContainer,
+                      ),
+                    _ResultPill(
+                      label: 'Cena PL / kg',
+                      value: res.cenaPlPerKg != null
+                          ? _fmtPln(res.cenaPlPerKg!)
+                          : '—',
+                      background: res.cenaPlPerKg != null
+                          ? scheme.primary
+                          : scheme.surfaceContainerHighest,
+                      foreground: res.cenaPlPerKg != null
+                          ? scheme.onPrimary
+                          : scheme.onSurfaceVariant,
+                      emphasized: true,
+                    ),
+                  ],
+                );
+
+                if (constraints.maxWidth >= 460) {
+                  return Row(
+                    children: [
+                      if (res.isValid)
+                        const Spacer()
+                      else
+                        Expanded(child: infoWidget),
+                      const SizedBox(width: 10),
+                      pills,
+                    ],
+                  );
+                }
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!res.isValid) ...[
+                      infoWidget,
+                      const SizedBox(height: 8),
+                    ],
+                    Align(alignment: Alignment.centerRight, child: pills),
+                  ],
+                );
+              },
             ),
           ),
         ],
@@ -1008,6 +1109,7 @@ class _ResultPill extends StatelessWidget {
               fontSize: emphasized ? 15.5 : 13.5,
               fontWeight: FontWeight.w800,
               color: foreground,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
         ],

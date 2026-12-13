@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:mysql1/mysql1.dart';
 
@@ -34,6 +36,13 @@ class DatabaseService {
   static final DatabaseService instance = DatabaseService._();
 
   bool _pricingSchemaEnsured = false;
+  MySqlConnection? _sharedConn;
+  DateTime? _lastUsedAt;
+  Timer? _idleCloseTimer;
+  Future<void> _serialQueue = Future<void>.value();
+
+  static const Duration _idleTimeout = Duration(seconds: 45);
+  static const Duration _probeThreshold = Duration(seconds: 8);
 
   static const Set<String> _allowedTruckColumns = {
     'data_zaladunku',
@@ -49,6 +58,7 @@ class DatabaseService {
     'fv_od_agencji',
     'sad',
     'zc_299_291',
+    'dojechalo',
     'uwagi',
     'czy_kg',
     'vat_transport',
@@ -89,9 +99,25 @@ class DatabaseService {
     'cena_sprzedazy',
   };
 
-  /// Resets the per-session schema check flag after switching database servers.
+  /// Resets the per-session schema check flag after switching database servers
+  /// and closes any cached connection so the next query connects cleanly.
   void resetSchemaCheck() {
     _pricingSchemaEnsured = false;
+    unawaited(closeConnection());
+  }
+
+  /// Closes the cached reusable MySQL connection, if open.
+  Future<void> closeConnection() async {
+    _idleCloseTimer?.cancel();
+    _idleCloseTimer = null;
+    final conn = _sharedConn;
+    _sharedConn = null;
+    _lastUsedAt = null;
+    if (conn != null) {
+      try {
+        await conn.close();
+      } catch (_) {}
+    }
   }
 
   ConnectionSettings _buildSettings({DatabaseConfig? overrideConfig}) {
@@ -132,17 +158,78 @@ class DatabaseService {
     }
   }
 
-  /// Opens a connection for [action] and always closes it afterward, even on error.
-  Future<T> _withConnection<T>(Future<T> Function(MySqlConnection conn) action) async {
-    if (!DatabaseConfigStore.instance.isLoaded) {
-      await DatabaseConfigStore.instance.load();
+  void _scheduleIdleClose() {
+    _idleCloseTimer?.cancel();
+    _idleCloseTimer = Timer(_idleTimeout, () {
+      unawaited(_closeIfIdle());
+    });
+  }
+
+  Future<void> _closeIfIdle() async {
+    final conn = _sharedConn;
+    final lastUsed = _lastUsedAt;
+    if (conn == null || lastUsed == null) return;
+    if (DateTime.now().difference(lastUsed) < _idleTimeout) return;
+    await closeConnection();
+  }
+
+  Future<MySqlConnection> _obtainConnection() async {
+    final existing = _sharedConn;
+    if (existing != null) {
+      final lastUsed = _lastUsedAt;
+      final needsProbe = lastUsed == null ||
+          DateTime.now().difference(lastUsed) >= _probeThreshold;
+      if (!needsProbe) {
+        return existing;
+      }
+      try {
+        await existing.query('SELECT 1');
+        return existing;
+      } catch (_) {
+        _sharedConn = null;
+        _lastUsedAt = null;
+        try {
+          await existing.close();
+        } catch (_) {}
+      }
     }
-    final conn = await MySqlConnection.connect(_buildSettings());
-    try {
-      return await action(conn);
-    } finally {
-      await conn.close();
-    }
+
+    final fresh = await MySqlConnection.connect(_buildSettings());
+    _sharedConn = fresh;
+    return fresh;
+  }
+
+  /// Executes [action] on a serialized reusable MySQL connection, probing stale
+  /// sockets and closing cleanly after an idle period.
+  Future<T> _withConnection<T>(
+    Future<T> Function(MySqlConnection conn) action,
+  ) {
+    final completer = Completer<T>();
+    _serialQueue = _serialQueue.then((_) async {
+      _idleCloseTimer?.cancel();
+      _idleCloseTimer = null;
+      if (!DatabaseConfigStore.instance.isLoaded) {
+        await DatabaseConfigStore.instance.load();
+      }
+      MySqlConnection? conn;
+      try {
+        conn = await _obtainConnection();
+        final result = await action(conn);
+        _lastUsedAt = DateTime.now();
+        _scheduleIdleClose();
+        completer.complete(result);
+      } catch (e, st) {
+        if (conn != null && identical(_sharedConn, conn)) {
+          _sharedConn = null;
+          _lastUsedAt = null;
+          try {
+            await conn.close();
+          } catch (_) {}
+        }
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
   }
 
   /// Idempotently adds/migrates pricing columns (`trucks.koszt_agencji`,
@@ -211,6 +298,14 @@ class DatabaseService {
     if (!truckCols.contains('anulowane')) {
       await conn.query(
         'ALTER TABLE trucks ADD COLUMN anulowane TINYINT(1) NOT NULL DEFAULT 0',
+      );
+    }
+    if (!truckCols.contains('dojechalo')) {
+      await conn.query(
+        'ALTER TABLE trucks ADD COLUMN dojechalo TINYINT(1) NOT NULL DEFAULT 0',
+      );
+      await conn.query(
+        'UPDATE trucks SET dojechalo = 1 WHERE sad = 1 AND zc_299_291 = 1 AND anulowane = 0',
       );
     }
 
@@ -295,7 +390,7 @@ class DatabaseService {
         final id = fields['id']?.toString() ?? '';
         if (id.isEmpty) continue;
 
-        truckRows.putIfAbsent(id, () => Map<String, dynamic>.from(fields));
+        truckRows.putIfAbsent(id, () => fields);
         final list = goodsByTruck.putIfAbsent(id, () => []);
 
         if (fields['good_id'] != null) {
@@ -303,10 +398,11 @@ class DatabaseService {
         }
       }
 
-      final trucks = truckRows.entries
-          .map((e) => Truck.fromRow(e.value, goodsByTruck[e.key] ?? const []))
-          .toList()
-        ..sort((a, b) => compareTruckIdsDesc(a.id, b.id));
+      final trucks = [
+        for (final entry in truckRows.entries)
+          Truck.fromRow(entry.value, goodsByTruck[entry.key] ?? const []),
+      ];
+      sortTrucksByIdDesc(trucks);
 
       return trucks;
     });
@@ -315,6 +411,7 @@ class DatabaseService {
   Future<void> insertTruck({
     required String id,
     required DateTime? dataZaladunku,
+    DateTime? dataRozladunku,
     required String dostawca,
     required String firmaTransportowa,
     String nrRejAuta = '',
@@ -324,11 +421,12 @@ class DatabaseService {
     await _withConnection((conn) async {
       await conn.transaction((tx) async {
         await tx.query(
-          'INSERT INTO trucks (id, data_zaladunku, dostawca, firma_transportowa, nr_rej_auta, uwagi) '
-          'VALUES (?, ?, ?, ?, ?, ?)',
+          'INSERT INTO trucks (id, data_zaladunku, data_rozladunku, dostawca, firma_transportowa, nr_rej_auta, uwagi) '
+          'VALUES (?, ?, ?, ?, ?, ?, ?)',
           [
             id.trim(),
             AppFormatters.toSqlDate(dataZaladunku),
+            AppFormatters.toSqlDate(dataRozladunku),
             dostawca.trim(),
             firmaTransportowa.trim(),
             nrRejAuta.trim(),
@@ -466,6 +564,7 @@ class DatabaseService {
     required bool dok,
     required bool sad,
     required bool zc299291,
+    required bool dojechalo,
     bool anulowane = false,
   }) async {
     await _withConnection((conn) async {
@@ -473,7 +572,7 @@ class DatabaseService {
       await conn.query(
         'UPDATE trucks SET '
         'data_zaladunku = ?, dostawca = ?, firma_transportowa = ?, nr_rej_auta = ?, uwagi = ?, '
-        'data_rozladunku = ?, fv_za_transport = ?, dok = ?, sad = ?, zc_299_291 = ?, anulowane = ? '
+        'data_rozladunku = ?, fv_za_transport = ?, dok = ?, sad = ?, zc_299_291 = ?, dojechalo = ?, anulowane = ? '
         'WHERE id = ?',
         [
           AppFormatters.toSqlDate(dataZaladunku),
@@ -486,6 +585,7 @@ class DatabaseService {
           dok ? 1 : 0,
           sad ? 1 : 0,
           zc299291 ? 1 : 0,
+          dojechalo ? 1 : 0,
           anulowane ? 1 : 0,
           truckId,
         ],
@@ -622,7 +722,7 @@ class DatabaseService {
             'data_zaladunku = ?, dostawca = ?, firma_transportowa = ?, '
             'stawka_za_fracht_euro = ?, koszt_agencji = ?, nr_rej_auta = ?, '
             'fv_za_transport = ?, data_rozladunku = ?, agencja_celna = ?, dok = ?, '
-            'fv_od_agencji = ?, sad = ?, zc_299_291 = ?, uwagi = ?, czy_kg = ?, '
+            'fv_od_agencji = ?, sad = ?, zc_299_291 = ?, dojechalo = ?, uwagi = ?, czy_kg = ?, '
             'vat_transport = ?, anulowane = ?, kurs_eur = ?, ilosc_kg_auto = ?, nr_pz = ?, '
             'korekta = ?, korekta_notatka = ? '
             'WHERE id = ?',
@@ -640,6 +740,7 @@ class DatabaseService {
               truck.fvOdAgencji.trim(),
               truck.sad ? 1 : 0,
               truck.zc299291 ? 1 : 0,
+              truck.dojechalo ? 1 : 0,
               truck.uwagi.trim(),
               truck.czyKg ? 1 : 0,
               truck.vatTransport ? 1 : 0,
@@ -744,9 +845,9 @@ class DatabaseService {
       'INSERT INTO trucks ('
       'id, data_zaladunku, dostawca, firma_transportowa, stawka_za_fracht_euro, '
       'koszt_agencji, nr_rej_auta, fv_za_transport, data_rozladunku, agencja_celna, '
-      'dok, fv_od_agencji, sad, zc_299_291, uwagi, czy_kg, vat_transport, anulowane, kurs_eur, '
+      'dok, fv_od_agencji, sad, zc_299_291, dojechalo, uwagi, czy_kg, vat_transport, anulowane, kurs_eur, '
       'ilosc_kg_auto, nr_pz, korekta, korekta_notatka'
-      ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         truck.id.trim(),
         AppFormatters.toSqlDate(truck.dataZaladunku),
@@ -762,6 +863,7 @@ class DatabaseService {
         truck.fvOdAgencji.trim(),
         truck.sad ? 1 : 0,
         truck.zc299291 ? 1 : 0,
+        truck.dojechalo ? 1 : 0,
         truck.uwagi.trim(),
         truck.czyKg ? 1 : 0,
         truck.vatTransport ? 1 : 0,
