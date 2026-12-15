@@ -85,6 +85,8 @@ class _SyncPageState extends State<SyncPage> {
 
   static final DateFormat _dateTimeFmt = DateFormat('dd.MM.yyyy HH:mm:ss');
 
+  String _activeSeason = AppSettingsController.instance.activeSeason;
+
   bool get _isExcel => _source == SyncSource.microsoftExcel;
 
   bool get _isActiveSourceConfigured =>
@@ -94,6 +96,7 @@ class _SyncPageState extends State<SyncPage> {
   void initState() {
     super.initState();
     _store.addListener(_onConfigChanged);
+    AppSettingsController.instance.addListener(_onSeasonSettingsChanged);
     _loadInitialConfig();
     AppNavigationController.instance.registerTabActions(
       AppTabIndex.sync,
@@ -118,10 +121,27 @@ class _SyncPageState extends State<SyncPage> {
   void dispose() {
     _searchDebounce?.cancel();
     AppNavigationController.instance.unregisterTabActions(AppTabIndex.sync);
+    AppSettingsController.instance.removeListener(_onSeasonSettingsChanged);
     _store.removeListener(_onConfigChanged);
     _searchController.dispose();
     _searchFocusNode.dispose();
     super.dispose();
+  }
+
+  void _onSeasonSettingsChanged() {
+    final nextSeason = AppSettingsController.instance.activeSeason;
+    if (nextSeason == _activeSeason) return;
+    _activeSeason = nextSeason;
+    setState(() {
+      _plan = null;
+      _lastFetchedSheet = null;
+      _pingResult = null;
+      _excelPingResult = null;
+      _syncError = null;
+      _lastSuccessBanner = null;
+      _expandedTruckIds.clear();
+    });
+    _loadInitialConfig();
   }
 
   void _onSearchInputChanged(String value, int totalItemsCount) {
@@ -146,9 +166,11 @@ class _SyncPageState extends State<SyncPage> {
   }
 
   Future<void> _loadInitialConfig() async {
-    final loaded = await _store.loadConfig();
+    final season = AppSettingsController.instance.activeSeason;
+    final loaded = await _store.loadConfig(season: season);
     if (!mounted) return;
     setState(() {
+      _activeSeason = season;
       final googleChanged = loaded.webAppUrl != _config.webAppUrl ||
           loaded.sheetGid != _config.sheetGid;
       final msChanged =
@@ -233,7 +255,7 @@ class _SyncPageState extends State<SyncPage> {
             result.updatedConfig.refreshToken !=
                 _config.microsoftExcel.refreshToken) {
           final updated = _config.copyWith(microsoftExcel: result.updatedConfig);
-          await _store.saveConfig(updated);
+          await _store.saveConfig(updated, season: _activeSeason);
           if (!mounted) return;
           _config = updated;
         }
@@ -335,7 +357,8 @@ class _SyncPageState extends State<SyncPage> {
       if (plan.direction == SyncDirection.importFromSheet) {
         final backup = await _store.saveBackup(
           _repo.trucks,
-          reason: 'Automatyczna kopia przed importem z „${plan.sheetName}”',
+          reason:
+              'Automatyczna kopia przed importem z „${plan.sheetName}” (sezon $_activeSeason)',
         );
 
         final toInsert =
@@ -348,6 +371,7 @@ class _SyncPageState extends State<SyncPage> {
           trucksToInsert: toInsert,
           trucksToUpdate: toUpdate,
           truckIdsToDelete: toDelete,
+          season: _activeSeason,
         );
         await _repo.refresh();
 
@@ -402,7 +426,7 @@ class _SyncPageState extends State<SyncPage> {
         store: _store,
         onRestore: (meta) async {
           final snapshot = await _store.loadBackup(meta.filePath);
-          await _db.restoreSnapshot(snapshot);
+          await _db.restoreSnapshot(snapshot, season: _activeSeason);
           await _repo.refresh();
           if (!mounted) return;
           _rebuildPlanFromCache();
@@ -501,12 +525,36 @@ class _SyncPageState extends State<SyncPage> {
             icon: Icons.sync_alt_rounded,
             title: 'Synchronizacja arkuszy',
             subtitle:
-                'Google Sheets (import/eksport) lub Excel / OneDrive (tylko odczyt).',
+                'Sezon $_activeSeason • Google Sheets (import/eksport) lub Excel / OneDrive (tylko odczyt).',
             trailing: Wrap(
               spacing: 10,
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppSettingsController.instance.isArchivedSeason
+                        ? sem.warningContainer
+                        : scheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    AppSettingsController.instance.isArchivedSeason
+                        ? 'Sezon $_activeSeason (archiwum)'
+                        : 'Sezon $_activeSeason',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: AppSettingsController.instance.isArchivedSeason
+                          ? sem.onWarningContainer
+                          : scheme.onSecondaryContainer,
+                    ),
+                  ),
+                ),
                 if (connectedBadgeText != null)
                   Container(
                     padding: const EdgeInsets.symmetric(

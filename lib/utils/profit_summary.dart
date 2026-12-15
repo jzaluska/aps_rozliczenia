@@ -1,4 +1,5 @@
 import '../models/truck.dart';
+import '../widgets/produce_icon.dart';
 import 'profit_calculator.dart';
 
 /// Sorting options available on the Profit Summary analysis page.
@@ -116,9 +117,9 @@ class ProfitSummaryTruckEntry {
 
   static String _computePrimaryProductSortKey(List<GoodProfitResult> goods) {
     if (goods.isEmpty) return '';
-    var best = normalizeProfitFilterKey(goods.first.good.towar);
+    var best = resolveCanonicalProductGroup(goods.first.good.towar).key;
     for (var i = 1; i < goods.length; i++) {
-      final candidate = normalizeProfitFilterKey(goods[i].good.towar);
+      final candidate = resolveCanonicalProductGroup(goods[i].good.towar).key;
       if (candidate.compareTo(best) < 0) {
         best = candidate;
       }
@@ -287,11 +288,11 @@ ProfitSummaryReport buildProfitSummaryReport({
         (supplierTruckCounts[supplierKey] ?? 0) + 1;
 
     for (final g in calculatedGoods) {
-      final prodLabel =
-          formatProfitFilterLabel(g.good.towar, fallback: 'Inny towar');
-      final prodKey = normalizeProfitFilterKey(prodLabel);
-      productLabels.putIfAbsent(prodKey, () => prodLabel);
-      productItemCounts[prodKey] = (productItemCounts[prodKey] ?? 0) + 1;
+      final prodGroup =
+          resolveCanonicalProductGroup(g.good.towar, fallback: 'Inny towar');
+      productLabels.putIfAbsent(prodGroup.key, () => prodGroup.label);
+      productItemCounts[prodGroup.key] =
+          (productItemCounts[prodGroup.key] ?? 0) + 1;
     }
 
     // Apply independent Month filter.
@@ -309,10 +310,11 @@ ProfitSummaryReport buildProfitSummaryReport({
     final matchedGoods = selectedProductKeys.isEmpty
         ? calculatedGoods
         : calculatedGoods.where((g) {
-            final prodLabel =
-                formatProfitFilterLabel(g.good.towar, fallback: 'Inny towar');
-            return selectedProductKeys
-                .contains(normalizeProfitFilterKey(prodLabel));
+            final prodGroup = resolveCanonicalProductGroup(
+              g.good.towar,
+              fallback: 'Inny towar',
+            );
+            return selectedProductKeys.contains(prodGroup.key);
           }).toList();
 
     if (matchedGoods.isEmpty) continue;
@@ -500,10 +502,10 @@ List<ProfitGroupAggregate> _aggregateByProduct(
   final buckets = <String, _GroupAcc>{};
   for (final e in entries) {
     for (final g in e.goods) {
-      final label =
-          formatProfitFilterLabel(g.good.towar, fallback: 'Inny towar');
-      final key = normalizeProfitFilterKey(label);
-      final acc = buckets.putIfAbsent(key, () => _GroupAcc(label));
+      final prodGroup =
+          resolveCanonicalProductGroup(g.good.towar, fallback: 'Inny towar');
+      final acc =
+          buckets.putIfAbsent(prodGroup.key, () => _GroupAcc(prodGroup.label));
       acc.addItem(
         truckId: e.truck.id,
         revenue: g.revenuePln ?? 0.0,

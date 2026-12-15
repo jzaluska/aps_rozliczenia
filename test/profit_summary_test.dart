@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:aps_rozliczenia/models/truck.dart';
 import 'package:aps_rozliczenia/pages/profit_summary_page.dart';
 import 'package:aps_rozliczenia/utils/profit_summary.dart';
+import 'package:aps_rozliczenia/widgets/produce_icon.dart';
 
 List<Truck> _buildSampleTrucks() => [
       // Globus, Dec 2026: mixed truck with Pomidor (+10 000 zł) and Ogórek (-2 000 zł) -> truck net +8 000 zł
@@ -412,5 +413,151 @@ void main() {
     expect(find.text('A-32'), findsOneWidget);
     expect(find.text('A-20'), findsOneWidget);
     expect(find.textContaining('do rozliczenia'), findsNothing);
+  });
+
+  group('2025-2026 produce icons and canonical product grouping', () {
+    test('resolveProduceTypes and resolveCanonicalProductGroup map all 2025-2026 varieties cleanly', () {
+      final expectedTypes = <String, List<ProduceType>>{
+        'Śliwka': [ProduceType.plum],
+        'Śliwka Leticia': [ProduceType.plum],
+        'truskawka': [ProduceType.strawberry],
+        'truskawka 5 kg': [ProduceType.strawberry],
+        'borówka': [ProduceType.blueberry],
+        'borówka karton': [ProduceType.blueberry],
+        'borówka plastik': [ProduceType.blueberry],
+        'czereśnia': [ProduceType.sweetCherry],
+        'czereśnia redpearl': [ProduceType.sweetCherry],
+        'wiśnia': [ProduceType.sourCherry],
+        'morela': [ProduceType.apricot],
+        'arbuz': [ProduceType.watermelon],
+        'arbuz 18 kg': [ProduceType.watermelon],
+        'arbuz FR': [ProduceType.watermelon],
+        'granat': [ProduceType.pomegranate],
+        'kaki': [ProduceType.persimmon],
+        'ziemniak': [ProduceType.potato],
+        'ziemniak 10kg': [ProduceType.potato],
+        'ziemniaki': [ProduceType.potato],
+        'ziemniak Majorka': [ProduceType.potato],
+        'marchew': [ProduceType.carrot],
+        'sałata lodowa': [ProduceType.lettuce],
+        'kalafior (6 główek)': [ProduceType.cauliflower],
+        'cebula': [ProduceType.onion],
+        'cebula żółta': [ProduceType.onion],
+        'cebula czerwona': [ProduceType.redOnion],
+        'cebula czer. 10kg': [ProduceType.redOnion],
+        'mayer': [ProduceType.lemon],
+        'lamas': [ProduceType.lemon],
+        'cytryna ARG': [ProduceType.lemon],
+        'cytryna UR': [ProduceType.lemon],
+        'cherry trójkąt 12 x 250 g': [ProduceType.tomato],
+        'pomidor cherry 250g': [ProduceType.tomato],
+        'papryka czer. Fr.Matillas 5kg': [ProduceType.redPepper],
+        'papryka IXAN': [ProduceType.redPepper],
+        'papryka żółta': [ProduceType.yellowPepper],
+        'mandarynka murcott': [ProduceType.mandarin],
+        'Pomarańcz navel': [ProduceType.orange],
+        'winogrono': [ProduceType.whiteGrape],
+      };
+
+      for (final entry in expectedTypes.entries) {
+        expect(
+          resolveProduceTypes(entry.key),
+          entry.value,
+          reason: 'Unexpected ProduceTypes for "${entry.key}"',
+        );
+      }
+
+      expect(resolveCanonicalProductGroup('Śliwka Leticia').label, 'Śliwka');
+      expect(resolveCanonicalProductGroup('śliwka').label, 'Śliwka');
+      expect(resolveCanonicalProductGroup('truskawka 5 kg').label, 'Truskawka');
+      expect(resolveCanonicalProductGroup('truskawka').label, 'Truskawka');
+      expect(resolveCanonicalProductGroup('cebula').label, 'Cebula');
+      expect(
+        resolveCanonicalProductGroup('cebula czer. 10kg').label,
+        'Cebula czerwona',
+      );
+      expect(
+        resolveCanonicalProductGroup('cebula czerwona').label,
+        'Cebula czerwona',
+      );
+      expect(resolveCanonicalProductGroup('czereśnia redpearl').label, 'Czereśnia');
+      expect(resolveCanonicalProductGroup('wiśnia').label, 'Wiśnia');
+    });
+
+    test('buildProfitSummaryReport groups varieties while keeping red and regular onions distinct', () {
+      Truck makeTruck(String id, String towar, double revenue) => Truck(
+            id: id,
+            dostawca: 'Dostawca',
+            dataRozladunku: DateTime(2026, 6, 10),
+            goods: [
+              GoodItem(
+                id: id.hashCode,
+                truckId: id,
+                towar: towar,
+                iloscKg: '1000',
+                cenaPl: '5.00',
+                cenaSprzedazy: (revenue / 1000.0).toStringAsFixed(2),
+                cenaSprzedazyJednostka: 'kg',
+              ),
+            ],
+          );
+
+      final trucks = [
+        makeTruck('A-1', 'Śliwka Leticia', 7000),
+        makeTruck('A-2', 'śliwka', 6000),
+        makeTruck('A-3', 'truskawka 5 kg', 8000),
+        makeTruck('A-4', 'TRUSKAWKA', 7000),
+        makeTruck('A-5', 'cebula czer. 10kg', 6500),
+        makeTruck('A-6', 'cebula', 5500),
+      ];
+
+      final report = buildProfitSummaryReport(trucks: trucks);
+      expect(
+        report.availableProducts.map((p) => p.label).toSet(),
+        {'Śliwka', 'Truskawka', 'Cebula czerwona', 'Cebula'},
+      );
+
+      final plum = report.byProduct.firstWhere((p) => p.label == 'Śliwka');
+      expect(plum.itemCount, 2);
+      expect(plum.truckCount, 2);
+      expect(plum.profitPln, closeTo(3000.0, 0.01));
+
+      final strawberry = report.byProduct.firstWhere((p) => p.label == 'Truskawka');
+      expect(strawberry.itemCount, 2);
+      expect(strawberry.profitPln, closeTo(5000.0, 0.01));
+
+      final onionFiltered = buildProfitSummaryReport(
+        trucks: trucks,
+        selectedProductKeys: const {'cebula'},
+      );
+      expect(onionFiltered.entries.map((e) => e.truck.id), ['A-6']);
+
+      final redOnionFiltered = buildProfitSummaryReport(
+        trucks: trucks,
+        selectedProductKeys: const {'cebula czerwona'},
+      );
+      expect(redOnionFiltered.entries.map((e) => e.truck.id), ['A-5']);
+    });
+
+    testWidgets('all 26 ProduceType vector icons render without errors', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final t in ProduceType.values)
+                  ProduceIcon(type: t, size: 22, tooltip: t.polishName),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(ProduceType.values.length, 26);
+      expect(find.byType(ProduceIcon), findsNWidgets(26));
+    });
   });
 }

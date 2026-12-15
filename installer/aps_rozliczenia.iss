@@ -2,7 +2,7 @@
 ; Preserves per-user encrypted configuration in %APPDATA%\aps_rozliczenia.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.2.0"
 #endif
 
 #define AppName "APS Rozliczenia"

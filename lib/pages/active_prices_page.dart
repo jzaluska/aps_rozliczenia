@@ -7,6 +7,7 @@ import '../dialogs/show_truck.dart';
 import '../models/truck.dart';
 import '../services/image_clipboard_service.dart';
 import '../state/app_navigation.dart';
+import '../state/app_settings.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
 import '../utils/price_calculator.dart';
@@ -26,6 +27,7 @@ class ActivePricesPage extends StatefulWidget {
     this.trucksOverride,
     this.todayOverride,
     this.onCopyScreenshotOverride,
+    this.settingsController,
   });
 
   /// Optional truck list override used by widget tests.
@@ -37,6 +39,9 @@ class ActivePricesPage extends StatefulWidget {
   /// Optional screenshot copy override used by widget tests.
   final Future<void> Function(BuildContext context, Widget screenshotWidget)?
       onCopyScreenshotOverride;
+
+  /// Optional settings controller override used by widget tests.
+  final AppSettingsController? settingsController;
 
   @override
   State<ActivePricesPage> createState() => _ActivePricesPageState();
@@ -113,7 +118,11 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
     });
   }
 
-  Future<void> _copyTruckScreenshot(Truck truck, DateTime today) async {
+  Future<void> _copyTruckScreenshot(
+    Truck truck,
+    DateTime today, {
+    bool showScheduleBanner = true,
+  }) async {
     if (_copyingTruckId != null) return;
     setState(() => _copyingTruckId = truck.id);
 
@@ -127,6 +136,7 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
         child: _TruckPriceShowcaseCard(
           truck: truck,
           today: today,
+          showScheduleBanner: showScheduleBanner,
           forScreenshot: true,
         ),
       );
@@ -274,19 +284,25 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
     final scheme = Theme.of(context).colorScheme;
     final repo = TruckRepository.instance;
     final today = (widget.todayOverride ?? DateTime.now()).toLocal();
+    final settings = widget.settingsController ?? AppSettingsController.instance;
 
     return ListenableBuilder(
-      listenable: repo,
+      listenable: Listenable.merge([repo, settings]),
       builder: (context, _) {
+        final isArchivedSeason = widget.trucksOverride != null
+            ? (widget.settingsController?.isArchivedSeason ?? false)
+            : settings.isArchivedSeason;
         final sourceTrucks = widget.trucksOverride ?? repo.trucks;
         final counts = _computeCounts(sourceTrucks, today);
         final totalCount = counts.total;
         final todayCount = counts.todayCount;
         final inTransitCount = counts.inTransitCount;
-        final activeFilter = _userSelectedFilter ??
-            (todayCount > 0
-                ? _PriceBoardFilter.todayOnly
-                : _PriceBoardFilter.inTransitOnly);
+        final activeFilter = isArchivedSeason
+            ? _PriceBoardFilter.all
+            : (_userSelectedFilter ??
+                (todayCount > 0
+                    ? _PriceBoardFilter.todayOnly
+                    : _PriceBoardFilter.inTransitOnly));
         final visibleTrucks =
             _selectAndSortTrucks(sourceTrucks, today, activeFilter);
 
@@ -295,7 +311,9 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
             'Auta z rozładunkiem w dniu ${AppFormatters.formatDotDate(today)}',
           _PriceBoardFilter.inTransitOnly =>
             'Auta w drodze oraz z przyszłą datą rozładunku',
-          _PriceBoardFilter.all => 'Wszystkie auta z bazy danych',
+          _PriceBoardFilter.all => isArchivedSeason
+              ? 'Archiwum sezonu ${settings.activeSeason}'
+              : 'Wszystkie auta z bazy danych',
         };
 
         return Column(
@@ -358,22 +376,24 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
                 runSpacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  ChoiceChip(
-                    label: Text('Dzisiaj ($todayCount)'),
-                    selected: activeFilter == _PriceBoardFilter.todayOnly,
-                    onSelected: (_) => setState(
-                      () => _userSelectedFilter = _PriceBoardFilter.todayOnly,
+                  if (!isArchivedSeason) ...[
+                    ChoiceChip(
+                      label: Text('Dzisiaj ($todayCount)'),
+                      selected: activeFilter == _PriceBoardFilter.todayOnly,
+                      onSelected: (_) => setState(
+                        () => _userSelectedFilter = _PriceBoardFilter.todayOnly,
+                      ),
                     ),
-                  ),
-                  ChoiceChip(
-                    label: Text('W drodze ($inTransitCount)'),
-                    selected:
-                        activeFilter == _PriceBoardFilter.inTransitOnly,
-                    onSelected: (_) => setState(
-                      () => _userSelectedFilter =
-                          _PriceBoardFilter.inTransitOnly,
+                    ChoiceChip(
+                      label: Text('W drodze ($inTransitCount)'),
+                      selected:
+                          activeFilter == _PriceBoardFilter.inTransitOnly,
+                      onSelected: (_) => setState(
+                        () => _userSelectedFilter =
+                            _PriceBoardFilter.inTransitOnly,
+                      ),
                     ),
-                  ),
+                  ],
                   ChoiceChip(
                     label: Text('Wszystkie ($totalCount)'),
                     selected: activeFilter == _PriceBoardFilter.all,
@@ -401,6 +421,7 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
                     visibleTrucks,
                     today,
                     activeFilter,
+                    isArchivedSeason: isArchivedSeason,
                   ),
                 ),
               ),
@@ -417,8 +438,9 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
     TruckRepository repo,
     List<Truck> visibleTrucks,
     DateTime today,
-    _PriceBoardFilter activeFilter,
-  ) {
+    _PriceBoardFilter activeFilter, {
+    bool isArchivedSeason = false,
+  }) {
     if (widget.trucksOverride == null && repo.isLoading && !repo.hasLoadedOnce) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -456,8 +478,13 @@ class _ActivePricesPageState extends State<ActivePricesPage> {
         return _TruckPriceShowcaseCard(
           truck: truck,
           today: today,
+          showScheduleBanner: !isArchivedSeason,
           isCopying: _copyingTruckId == truck.id,
-          onCopyScreenshot: () => _copyTruckScreenshot(truck, today),
+          onCopyScreenshot: () => _copyTruckScreenshot(
+            truck,
+            today,
+            showScheduleBanner: !isArchivedSeason,
+          ),
           onOpenDetails: () => showAppDialog(
             context: context,
             builder: (_) => ShowTruckDialog(truckId: truck.id),
@@ -479,6 +506,7 @@ class _TruckPriceShowcaseCard extends StatelessWidget {
   const _TruckPriceShowcaseCard({
     required this.truck,
     required this.today,
+    this.showScheduleBanner = true,
     this.forScreenshot = false,
     this.isCopying = false,
     this.onCopyScreenshot,
@@ -488,6 +516,7 @@ class _TruckPriceShowcaseCard extends StatelessWidget {
 
   final Truck truck;
   final DateTime today;
+  final bool showScheduleBanner;
   final bool forScreenshot;
   final bool isCopying;
   final VoidCallback? onCopyScreenshot;
@@ -722,7 +751,7 @@ class _TruckPriceShowcaseCard extends StatelessWidget {
             ),
           ],
         ),
-        if (truck.dataRozladunku != null) ...[
+        if (showScheduleBanner && truck.dataRozladunku != null) ...[
           const SizedBox(height: 12),
           UnloadingScheduleBanner(
             date: truck.dataRozladunku!,
@@ -756,7 +785,7 @@ class _TruckPriceShowcaseCard extends StatelessWidget {
     required String? transportLabel,
     required bool isTodayUnloading,
   }) {
-    final scheduleBanner = truck.dataRozladunku != null
+    final scheduleBanner = showScheduleBanner && truck.dataRozladunku != null
         ? UnloadingScheduleBanner(
             date: truck.dataRozladunku!,
             isToday: isTodayUnloading,

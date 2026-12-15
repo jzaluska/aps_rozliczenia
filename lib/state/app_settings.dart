@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../models/season.dart';
 import '../services/app_data_paths.dart';
 
 /// Column width scaling preset for desktop data tables (`Auta` and `Zakup`).
@@ -206,6 +207,8 @@ class AppSettingsController extends ChangeNotifier {
   double _panelSplitRatio = defaultPanelSplitRatio;
   TableLayoutPreset _trucksTablePreset = TableLayoutPreset.fitContent;
   TableLayoutPreset _pricesTablePreset = TableLayoutPreset.fitContent;
+  String _activeSeason = SeasonHelper.defaultSeason;
+  List<String> _availableSeasons = const [SeasonHelper.defaultSeason];
 
   int? _cachedSeedValue;
   ThemeData? _cachedLightTheme;
@@ -217,6 +220,11 @@ class AppSettingsController extends ChangeNotifier {
   double get panelSplitRatio => _panelSplitRatio;
   TableLayoutPreset get trucksTablePreset => _trucksTablePreset;
   TableLayoutPreset get pricesTablePreset => _pricesTablePreset;
+  String get activeSeason => _activeSeason;
+  List<String> get availableSeasons => List.unmodifiable(_availableSeasons);
+  String get latestSeason => _availableSeasons.first;
+  bool get isArchivedSeason =>
+      SeasonHelper.isSeasonArchived(_activeSeason, _availableSeasons);
 
   TableLayoutPreset tablePresetFor(String tableId) =>
       tableId == 'prices' ? _pricesTablePreset : _trucksTablePreset;
@@ -285,6 +293,23 @@ class AppSettingsController extends ChangeNotifier {
         decoded['pricesTablePreset']?.toString(),
       );
 
+      final rawAvailable = decoded['availableSeasons'];
+      final loadedSeasons = <String>[
+        if (rawAvailable is List)
+          for (final item in rawAvailable) item?.toString() ?? '',
+      ];
+      final rawActive = decoded['activeSeason']?.toString() ?? '';
+      if (SeasonHelper.isValidSeasonId(rawActive)) {
+        _activeSeason = SeasonHelper.normalizeOrDefault(rawActive);
+      } else {
+        _activeSeason = SeasonHelper.defaultSeason;
+      }
+      _availableSeasons = SeasonHelper.sortSeasonsDesc([
+        if (loadedSeasons.isEmpty) SeasonHelper.defaultSeason,
+        ...loadedSeasons,
+        _activeSeason,
+      ]);
+
       _ensureThemeCache();
       notifyListeners();
     } catch (_) {
@@ -335,6 +360,63 @@ class AppSettingsController extends ChangeNotifier {
         : setTrucksTablePreset(preset);
   }
 
+  /// Switches the active season, adding it to [availableSeasons] if needed.
+  Future<void> setActiveSeason(String season) async {
+    if (!SeasonHelper.isValidSeasonId(season)) return;
+    final normalized = SeasonHelper.normalizeOrDefault(season);
+    final nextAvailable = SeasonHelper.sortSeasonsDesc([
+      ..._availableSeasons,
+      normalized,
+    ]);
+    final listChanged = !_listsEqual(_availableSeasons, nextAvailable);
+    if (_activeSeason == normalized && !listChanged) return;
+    _activeSeason = normalized;
+    _availableSeasons = nextAvailable;
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Registers a season (forward or backward in time) and optionally selects it.
+  Future<void> addSeason(String season, {bool select = true}) async {
+    if (!SeasonHelper.isValidSeasonId(season)) return;
+    final normalized = SeasonHelper.normalizeOrDefault(season);
+    final nextAvailable = SeasonHelper.sortSeasonsDesc([
+      ..._availableSeasons,
+      normalized,
+    ]);
+    final listChanged = !_listsEqual(_availableSeasons, nextAvailable);
+    final activeChanged = select && _activeSeason != normalized;
+    if (!listChanged && !activeChanged) return;
+    _availableSeasons = nextAvailable;
+    if (select) {
+      _activeSeason = normalized;
+    }
+    notifyListeners();
+    await _persist();
+  }
+
+  /// Merges season identifiers discovered in MySQL or imported bundles into
+  /// [availableSeasons] without altering the currently selected [activeSeason].
+  Future<void> mergeDatabaseSeasons(Iterable<String> dbSeasons) async {
+    final nextAvailable = SeasonHelper.sortSeasonsDesc([
+      ..._availableSeasons,
+      ...dbSeasons,
+      _activeSeason,
+    ]);
+    if (_listsEqual(_availableSeasons, nextAvailable)) return;
+    _availableSeasons = nextAvailable;
+    notifyListeners();
+    await _persist();
+  }
+
+  static bool _listsEqual(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
   Future<void> _persist() async {
     if (!persistToDisk) return;
     try {
@@ -348,6 +430,8 @@ class AppSettingsController extends ChangeNotifier {
         'panelSplitRatio': double.parse(_panelSplitRatio.toStringAsFixed(4)),
         'trucksTablePreset': _trucksTablePreset.storageKey,
         'pricesTablePreset': _pricesTablePreset.storageKey,
+        'activeSeason': _activeSeason,
+        'availableSeasons': _availableSeasons,
       };
       await _settingsFile.writeAsString(
         const JsonEncoder.withIndent('  ').convert(payload),

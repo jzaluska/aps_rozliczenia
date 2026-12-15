@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/season.dart';
 import '../models/sledzik.dart';
 import '../state/app_settings.dart';
 import 'database_config_store.dart';
@@ -39,6 +40,9 @@ class SettingsBundle {
     this.database,
     this.symfonia,
     this.sync,
+    this.seasonSyncConfigs,
+    this.activeSeason,
+    this.availableSeasons,
     this.sledzik,
     this.themeMode,
     this.seedColorValue,
@@ -48,16 +52,26 @@ class SettingsBundle {
   final DatabaseConfig? database;
   final SymfoniaOdbcConfig? symfonia;
   final SyncConfig? sync;
+  final Map<String, SyncConfig>? seasonSyncConfigs;
+  final String? activeSeason;
+  final List<String>? availableSeasons;
   final SledzikConfig? sledzik;
   final ThemeMode? themeMode;
   final int? seedColorValue;
 
   bool get hasDatabase => database != null && database!.isConfigured;
   bool get hasSymfonia => symfonia != null && symfonia!.isValid;
-  bool get hasGoogleSheets => sync != null && sync!.isGoogleConfigured;
-  bool get hasMicrosoftExcel => sync != null && sync!.isMicrosoftConfigured;
+  bool get hasGoogleSheets =>
+      (sync != null && sync!.isGoogleConfigured) ||
+      (seasonSyncConfigs?.values.any((c) => c.isGoogleConfigured) ?? false);
+  bool get hasMicrosoftExcel =>
+      (sync != null && sync!.isMicrosoftConfigured) ||
+      (seasonSyncConfigs?.values.any((c) => c.isMicrosoftConfigured) ?? false);
   bool get hasSledzik => sledzik != null && sledzik!.imap.isConfigured;
   bool get hasAppearance => themeMode != null || seedColorValue != null;
+  bool get hasSeasons =>
+      (activeSeason != null && SeasonHelper.isValidSeasonId(activeSeason!)) ||
+      (availableSeasons != null && availableSeasons!.isNotEmpty);
 
   bool get isEmpty =>
       !hasDatabase &&
@@ -65,9 +79,74 @@ class SettingsBundle {
       !hasGoogleSheets &&
       !hasMicrosoftExcel &&
       !hasSledzik &&
-      !hasAppearance;
+      !hasAppearance &&
+      !hasSeasons;
+
+  static Map<String, dynamic> _syncConfigToJson(SyncConfig cfg) => {
+        'webAppUrl': cfg.webAppUrl.trim(),
+        'token': cfg.token.trim(),
+        'sheetGid': cfg.sheetGid,
+        'spreadsheetUrl': cfg.spreadsheetUrl.trim(),
+        if (cfg.microsoftExcel.mode == ExcelSourceMode.microsoft365 &&
+            cfg.isMicrosoftConfigured)
+          'microsoftExcel': {
+            'mode': cfg.microsoftExcel.mode.name,
+            'clientId': cfg.microsoftExcel.clientId.trim(),
+            'tenantId': cfg.microsoftExcel.tenantId.trim(),
+            'oneDriveFileUrl': cfg.microsoftExcel.oneDriveFileUrl.trim(),
+            'sheetName': cfg.microsoftExcel.sheetName.trim(),
+            'accountEmail': cfg.microsoftExcel.accountEmail.trim(),
+            'accessToken': cfg.microsoftExcel.accessToken.trim(),
+            'refreshToken': cfg.microsoftExcel.refreshToken.trim(),
+            'tokenExpiresAt':
+                cfg.microsoftExcel.tokenExpiresAt?.toIso8601String(),
+          },
+      };
+
+  static SyncConfig? _syncConfigFromJson(Map<String, dynamic> rawSync) {
+    final rawMs = rawSync['microsoftExcel'];
+    var ms = const MicrosoftExcelConfig();
+    if (rawMs is Map<String, dynamic> &&
+        rawMs['mode']?.toString() == ExcelSourceMode.microsoft365.name) {
+      ms = MicrosoftExcelConfig(
+        mode: ExcelSourceMode.microsoft365,
+        localFilePath: '',
+        clientId: rawMs['clientId']?.toString() ?? '',
+        tenantId: rawMs['tenantId']?.toString().trim().isNotEmpty == true
+            ? rawMs['tenantId'].toString().trim()
+            : 'common',
+        oneDriveFileUrl: rawMs['oneDriveFileUrl']?.toString() ?? '',
+        sheetName: rawMs['sheetName']?.toString() ?? '',
+        accountEmail: rawMs['accountEmail']?.toString() ?? '',
+        accessToken: rawMs['accessToken']?.toString() ?? '',
+        refreshToken: rawMs['refreshToken']?.toString() ?? '',
+        tokenExpiresAt:
+            DateTime.tryParse(rawMs['tokenExpiresAt']?.toString() ?? ''),
+      );
+    }
+    final candidate = SyncConfig(
+      webAppUrl: rawSync['webAppUrl']?.toString().trim() ?? '',
+      token: rawSync['token']?.toString().trim() ?? '',
+      sheetGid: int.tryParse(rawSync['sheetGid']?.toString() ?? '') ??
+          SyncConfig.defaultSheetGid,
+      spreadsheetUrl: rawSync['spreadsheetUrl']?.toString().trim() ?? '',
+      microsoftExcel: ms,
+    );
+    return candidate.hasAnySourceConfigured ? candidate : null;
+  }
 
   Map<String, dynamic> toPayloadJson() {
+    final exportSeasonConfigs = <String, Map<String, dynamic>>{};
+    if (seasonSyncConfigs != null) {
+      for (final entry in seasonSyncConfigs!.entries) {
+        if (entry.value.hasAnySourceConfigured &&
+            SeasonHelper.isValidSeasonId(entry.key)) {
+          exportSeasonConfigs[SeasonHelper.normalizeOrDefault(entry.key)] =
+              _syncConfigToJson(entry.value);
+        }
+      }
+    }
+
     return {
       'exportedAt': (exportedAt ?? DateTime.now()).toIso8601String(),
       'app': 'APS Rozliczenia',
@@ -91,26 +170,13 @@ class SettingsBundle {
           'pathToDriver': symfonia!.pathToDriver.trim(),
         },
       if (sync != null && sync!.hasAnySourceConfigured)
-        'sync': {
-          'webAppUrl': sync!.webAppUrl.trim(),
-          'token': sync!.token.trim(),
-          'sheetGid': sync!.sheetGid,
-          'spreadsheetUrl': sync!.spreadsheetUrl.trim(),
-          if (sync!.microsoftExcel.mode == ExcelSourceMode.microsoft365 &&
-              sync!.isMicrosoftConfigured)
-            'microsoftExcel': {
-              'mode': sync!.microsoftExcel.mode.name,
-              'clientId': sync!.microsoftExcel.clientId.trim(),
-              'tenantId': sync!.microsoftExcel.tenantId.trim(),
-              'oneDriveFileUrl': sync!.microsoftExcel.oneDriveFileUrl.trim(),
-              'sheetName': sync!.microsoftExcel.sheetName.trim(),
-              'accountEmail': sync!.microsoftExcel.accountEmail.trim(),
-              'accessToken': sync!.microsoftExcel.accessToken.trim(),
-              'refreshToken': sync!.microsoftExcel.refreshToken.trim(),
-              'tokenExpiresAt':
-                  sync!.microsoftExcel.tokenExpiresAt?.toIso8601String(),
-            },
-        },
+        'sync': _syncConfigToJson(sync!),
+      if (exportSeasonConfigs.isNotEmpty)
+        'seasonSyncConfigs': exportSeasonConfigs,
+      if (activeSeason != null && SeasonHelper.isValidSeasonId(activeSeason!))
+        'activeSeason': SeasonHelper.normalizeOrDefault(activeSeason),
+      if (availableSeasons != null && availableSeasons!.isNotEmpty)
+        'availableSeasons': SeasonHelper.sortSeasonsDesc(availableSeasons!),
       if (hasSledzik) 'sledzik': sledzik!.toBundleJson(),
       if (themeMode != null || seedColorValue != null)
         'appearance': {
@@ -165,38 +231,39 @@ class SettingsBundle {
     SyncConfig? sync;
     final rawSync = json['sync'];
     if (rawSync is Map<String, dynamic>) {
-      final rawMs = rawSync['microsoftExcel'];
-      var ms = const MicrosoftExcelConfig();
-      if (rawMs is Map<String, dynamic> &&
-          rawMs['mode']?.toString() == ExcelSourceMode.microsoft365.name) {
-        ms = MicrosoftExcelConfig(
-          mode: ExcelSourceMode.microsoft365,
-          localFilePath: '',
-          clientId: rawMs['clientId']?.toString() ?? '',
-          tenantId: rawMs['tenantId']?.toString().trim().isNotEmpty == true
-              ? rawMs['tenantId'].toString().trim()
-              : 'common',
-          oneDriveFileUrl: rawMs['oneDriveFileUrl']?.toString() ?? '',
-          sheetName: rawMs['sheetName']?.toString() ?? '',
-          accountEmail: rawMs['accountEmail']?.toString() ?? '',
-          accessToken: rawMs['accessToken']?.toString() ?? '',
-          refreshToken: rawMs['refreshToken']?.toString() ?? '',
-          tokenExpiresAt:
-              DateTime.tryParse(rawMs['tokenExpiresAt']?.toString() ?? ''),
-        );
+      sync = _syncConfigFromJson(rawSync);
+    }
+
+    Map<String, SyncConfig>? seasonSyncConfigs;
+    final rawSeasonSync = json['seasonSyncConfigs'];
+    if (rawSeasonSync is Map<String, dynamic>) {
+      final parsedMap = <String, SyncConfig>{};
+      for (final entry in rawSeasonSync.entries) {
+        if (!SeasonHelper.isValidSeasonId(entry.key)) continue;
+        final rawCfg = entry.value;
+        if (rawCfg is Map<String, dynamic>) {
+          final parsedCfg = _syncConfigFromJson(rawCfg);
+          if (parsedCfg != null) {
+            parsedMap[SeasonHelper.normalizeOrDefault(entry.key)] = parsedCfg;
+          }
+        }
       }
-      final candidate = SyncConfig(
-        webAppUrl: rawSync['webAppUrl']?.toString().trim() ?? '',
-        token: rawSync['token']?.toString().trim() ?? '',
-        sheetGid: int.tryParse(rawSync['sheetGid']?.toString() ?? '') ??
-            SyncConfig.defaultSheetGid,
-        spreadsheetUrl: rawSync['spreadsheetUrl']?.toString().trim() ?? '',
-        microsoftExcel: ms,
-      );
-      if (candidate.hasAnySourceConfigured) {
-        sync = candidate;
+      if (parsedMap.isNotEmpty) {
+        seasonSyncConfigs = parsedMap;
       }
     }
+
+    final rawActiveSeason = json['activeSeason']?.toString() ?? '';
+    final activeSeason = SeasonHelper.isValidSeasonId(rawActiveSeason)
+        ? SeasonHelper.normalizeOrDefault(rawActiveSeason)
+        : null;
+    final rawSeasons = json['availableSeasons'];
+    final availableSeasons = rawSeasons is List
+        ? SeasonHelper.sortSeasonsDesc([
+            for (final item in rawSeasons) item?.toString() ?? '',
+            ?activeSeason,
+          ])
+        : null;
 
     SledzikConfig? sledzik;
     final rawSledzik = json['sledzik'];
@@ -228,11 +295,31 @@ class SettingsBundle {
       database: db,
       symfonia: sym,
       sync: sync,
+      seasonSyncConfigs: seasonSyncConfigs,
+      activeSeason: activeSeason,
+      availableSeasons: availableSeasons,
       sledzik: sledzik,
       themeMode: themeMode,
       seedColorValue: seedColorValue,
     );
   }
+}
+
+/// Decoded contents of an `APSDB1:` encrypted QR code for the Android companion app.
+class AndroidQrPayload {
+  const AndroidQrPayload({
+    required this.database,
+    this.imap,
+    this.activeSeason,
+    this.availableSeasons,
+  });
+
+  final DatabaseConfig database;
+  final SledzikImapConfig? imap;
+  final String? activeSeason;
+  final List<String>? availableSeasons;
+
+  bool get hasImap => imap != null && imap!.isConfigured;
 }
 
 /// Summary returned after applying an imported [SettingsBundle].
@@ -283,7 +370,8 @@ class SettingsBundleService {
   /// - `bytes[68..]`   : ciphertext = UTF-8 JSON XOR HMAC-SHA256-CTR(encKey, nonce)
   ///
   /// Plaintext JSON keys: `h` (host), `p` (port), `u` (user), `w` (password),
-  /// `d` (database).
+  /// `d` (database), and optional `imap` (`h`, `p`, `s`, `u`, `w`, `f`, `l`)
+  /// when Śledzik IMAP is configured.
   static const String dbQrPrefix = 'APSDB1:';
   static const String _dbQrMacDomain = 'APSDB1';
   static const int dbQrIterations = 10000;
@@ -293,11 +381,15 @@ class SettingsBundleService {
   static bool isDatabaseQrPayload(String rawText) =>
       rawText.trim().startsWith(dbQrPrefix);
 
-  /// Encrypts ONLY the primary MySQL [config] (never Symfonia or spreadsheets)
+  /// Encrypts the primary MySQL [config], optional Śledzik [imapConfig],
+  /// and optional season list (`sz`, `szs`) (never Symfonia or spreadsheets)
   /// using the built-in shared app key into a compact `APSDB1:<base64url>`
   /// string for immediate 1-step QR scanning in the Android app.
   static String encodeDatabaseForQr(
     DatabaseConfig config, {
+    SledzikImapConfig? imapConfig,
+    String? activeSeason,
+    List<String>? availableSeasons,
     int iterations = dbQrIterations,
   }) {
     if (!config.isConfigured) {
@@ -313,13 +405,34 @@ class SettingsBundleService {
       );
     }
 
-    final payloadJson = jsonEncode({
+    final payloadMap = <String, dynamic>{
       'h': config.host.trim(),
       'p': config.port,
       'u': config.user.trim(),
       'w': config.password,
       'd': config.database.trim(),
-    });
+    };
+    if (imapConfig != null && imapConfig.isConfigured) {
+      payloadMap['imap'] = {
+        'h': imapConfig.host.trim(),
+        'p': imapConfig.port,
+        's': imapConfig.security.name,
+        'u': imapConfig.username.trim(),
+        'w': imapConfig.password,
+        'f': imapConfig.folder.trim().isEmpty
+            ? SledzikImapConfig.defaultFolder
+            : imapConfig.folder.trim(),
+        'l': imapConfig.maxLookbackDays.clamp(1, 7).toInt(),
+      };
+    }
+    if (activeSeason != null && SeasonHelper.isValidSeasonId(activeSeason)) {
+      payloadMap['sz'] = SeasonHelper.normalizeOrDefault(activeSeason);
+    }
+    if (availableSeasons != null && availableSeasons.isNotEmpty) {
+      final sortedSeasons = SeasonHelper.sortSeasonsDesc(availableSeasons);
+      payloadMap['szs'] = sortedSeasons;
+    }
+    final payloadJson = jsonEncode(payloadMap);
 
     final rng = Random.secure();
     final salt = Uint8List.fromList(
@@ -362,7 +475,13 @@ class SettingsBundleService {
 
   /// Decrypts an `APSDB1:<base64url>` QR payload back into [DatabaseConfig]
   /// using the built-in shared app key.
-  static DatabaseConfig decodeDatabaseFromQr(String rawQrText) {
+  static DatabaseConfig decodeDatabaseFromQr(String rawQrText) =>
+      decodeAndroidQrPayload(rawQrText).database;
+
+  /// Decrypts an `APSDB1:<base64url>` QR payload back into [AndroidQrPayload]
+  /// containing the primary MySQL [DatabaseConfig] and optional
+  /// [SledzikImapConfig].
+  static AndroidQrPayload decodeAndroidQrPayload(String rawQrText) {
     final trimmed = rawQrText.trim();
     if (!trimmed.startsWith(dbQrPrefix)) {
       throw const FormatException(
@@ -438,7 +557,49 @@ class SettingsBundleService {
     if (!config.isConfigured) {
       throw const FormatException('Kod QR zawiera niekompletne dane bazy MySQL.');
     }
-    return config;
+
+    SledzikImapConfig? imap;
+    final rawImap = decoded['imap'];
+    if (rawImap is Map<String, dynamic>) {
+      final security = ImapSecurityMode.fromName(rawImap['s']?.toString());
+      final imapPort = int.tryParse(rawImap['p']?.toString() ?? '');
+      final lookback = int.tryParse(rawImap['l']?.toString() ?? '') ??
+          SledzikImapConfig.defaultMaxLookbackDays;
+      final folder = rawImap['f']?.toString().trim() ?? '';
+      final candidate = SledzikImapConfig(
+        host: rawImap['h']?.toString().trim() ?? '',
+        port: (imapPort != null && imapPort > 0 && imapPort <= 65535)
+            ? imapPort
+            : security.defaultPort,
+        security: security,
+        username: rawImap['u']?.toString().trim() ?? '',
+        password: rawImap['w']?.toString() ?? '',
+        folder: folder.isEmpty ? SledzikImapConfig.defaultFolder : folder,
+        maxLookbackDays: lookback.clamp(1, 7).toInt(),
+      );
+      if (candidate.isConfigured) {
+        imap = candidate;
+      }
+    }
+
+    final rawSz = decoded['sz']?.toString() ?? '';
+    final activeSeason = SeasonHelper.isValidSeasonId(rawSz)
+        ? SeasonHelper.normalizeOrDefault(rawSz)
+        : null;
+    final rawSzs = decoded['szs'];
+    final availableSeasons = rawSzs is List
+        ? SeasonHelper.sortSeasonsDesc([
+            for (final item in rawSzs) item?.toString() ?? '',
+            ?activeSeason,
+          ])
+        : null;
+
+    return AndroidQrPayload(
+      database: config,
+      imap: imap,
+      activeSeason: activeSeason,
+      availableSeasons: availableSeasons,
+    );
   }
 
   /// Collects current settings into a [SettingsBundle], enriching DSN-only
@@ -458,22 +619,35 @@ class SettingsBundleService {
     final results = await Future.wait<Object>([
       databaseStore.load(),
       symfoniaService.loadConfig(),
-      syncStore.loadConfig(),
+      syncStore.loadConfig(season: settingsController.activeSeason),
+      syncStore.loadAllSeasonConfigs(),
       if (sledzikStore != null) sledzikStore.load(),
     ]);
 
     final db = results[0] as DatabaseConfig;
     var sym = results[1] as SymfoniaOdbcConfig;
     final rawSync = results[2] as SyncConfig;
+    final allSeasonRaw = results[3] as Map<String, SyncConfig>;
     final sledzik =
-        sledzikStore != null ? results[3] as SledzikConfig : null;
+        sledzikStore != null ? results[4] as SledzikConfig : null;
+
+    SyncConfig sanitizeSync(SyncConfig src) {
+      final sanitizedMs =
+          src.microsoftExcel.mode == ExcelSourceMode.microsoft365
+              ? src.microsoftExcel.copyWith(localFilePath: '')
+              : const MicrosoftExcelConfig();
+      return src.copyWith(microsoftExcel: sanitizedMs);
+    }
 
     // Never export machine-specific local Excel file paths.
-    final sanitizedMs =
-        rawSync.microsoftExcel.mode == ExcelSourceMode.microsoft365
-            ? rawSync.microsoftExcel.copyWith(localFilePath: '')
-            : const MicrosoftExcelConfig();
-    final sync = rawSync.copyWith(microsoftExcel: sanitizedMs);
+    final sync = sanitizeSync(rawSync);
+    final sanitizedSeasons = <String, SyncConfig>{};
+    for (final entry in allSeasonRaw.entries) {
+      final sanitized = sanitizeSync(entry.value);
+      if (sanitized.hasAnySourceConfigured) {
+        sanitizedSeasons[entry.key] = sanitized;
+      }
+    }
 
     if (sym.isValid) {
       sym = SymfoniaPzService.enrichFromWindowsRegistry(
@@ -487,6 +661,10 @@ class SettingsBundleService {
       database: db.isConfigured ? db : null,
       symfonia: sym.isValid ? sym : null,
       sync: sync.hasAnySourceConfigured ? sync : null,
+      seasonSyncConfigs:
+          sanitizedSeasons.isNotEmpty ? sanitizedSeasons : null,
+      activeSeason: settingsController.activeSeason,
+      availableSeasons: settingsController.availableSeasons,
       sledzik: sledzik != null && sledzik.imap.isConfigured ? sledzik : null,
       themeMode: settingsController.themeMode,
       seedColorValue: settingsController.seedColor.toARGB32(),
@@ -561,6 +739,9 @@ class SettingsBundleService {
         database: restored.database,
         symfonia: restored.symfonia,
         sync: restored.sync,
+        seasonSyncConfigs: restored.seasonSyncConfigs,
+        activeSeason: restored.activeSeason,
+        availableSeasons: restored.availableSeasons,
         sledzik: restored.sledzik,
         themeMode: restored.themeMode,
         seedColorValue: restored.seedColorValue,
@@ -681,15 +862,23 @@ class SettingsBundleService {
       importedSymDirect = bundle.symfonia!.isDirectConfigured;
     }
 
+    if (bundle.availableSeasons != null && bundle.availableSeasons!.isNotEmpty) {
+      await settingsController.mergeDatabaseSeasons(bundle.availableSeasons!);
+    }
+    if (bundle.activeSeason != null &&
+        SeasonHelper.isValidSeasonId(bundle.activeSeason!)) {
+      await settingsController.setActiveSeason(bundle.activeSeason!);
+    }
+
     var importedGoogle = false;
     var importedExcel = false;
-    if (bundle.sync != null && bundle.sync!.hasAnySourceConfigured) {
-      final existing = await syncStore.loadConfig();
-      final incoming = bundle.sync!;
+    SyncConfig mergeSyncConfig(SyncConfig existing, SyncConfig incoming) {
       final incomingCloudExcel =
           incoming.microsoftExcel.mode == ExcelSourceMode.microsoft365 &&
               incoming.isMicrosoftConfigured;
-      final merged = existing.copyWith(
+      if (incoming.isGoogleConfigured) importedGoogle = true;
+      if (incomingCloudExcel) importedExcel = true;
+      return existing.copyWith(
         webAppUrl:
             incoming.isGoogleConfigured ? incoming.webAppUrl : existing.webAppUrl,
         token: incoming.isGoogleConfigured ? incoming.token : existing.token,
@@ -702,9 +891,24 @@ class SettingsBundleService {
             ? incoming.microsoftExcel.copyWith(localFilePath: '')
             : existing.microsoftExcel,
       );
-      await syncStore.saveConfig(merged);
-      importedGoogle = incoming.isGoogleConfigured;
-      importedExcel = incomingCloudExcel;
+    }
+
+    final bundleSeasonMap = bundle.seasonSyncConfigs;
+    if (bundleSeasonMap != null && bundleSeasonMap.isNotEmpty) {
+      final existingMap = await syncStore.loadAllSeasonConfigs();
+      final updatedMap = <String, SyncConfig>{};
+      for (final entry in bundleSeasonMap.entries) {
+        final existing = existingMap[entry.key] ?? const SyncConfig();
+        updatedMap[entry.key] = mergeSyncConfig(existing, entry.value);
+      }
+      await syncStore.saveAllSeasonConfigs(updatedMap);
+    }
+    if (bundle.sync != null && bundle.sync!.hasAnySourceConfigured) {
+      final targetSeason =
+          bundle.activeSeason ?? settingsController.activeSeason;
+      final existing = await syncStore.loadConfig(season: targetSeason);
+      final merged = mergeSyncConfig(existing, bundle.sync!);
+      await syncStore.saveConfig(merged, season: targetSeason);
     }
 
     var importedSledzik = false;

@@ -2,7 +2,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:syncfusion_flutter_calendar/calendar.dart';
 
 import '../dialogs/show_truck.dart';
+import '../models/season.dart';
 import '../models/truck.dart';
+import '../state/app_settings.dart';
 import '../state/truck_repository.dart';
 import 'expressive.dart';
 import 'produce_icon.dart';
@@ -60,9 +62,11 @@ class CalendarWidget extends StatefulWidget {
   const CalendarWidget({
     super.key,
     required this.appointmentDisplayCount,
+    this.settingsController,
   });
 
   final int appointmentDisplayCount;
+  final AppSettingsController? settingsController;
 
   @override
   State<CalendarWidget> createState() => _CalendarWidgetState();
@@ -88,18 +92,81 @@ class _CalendarWidgetState extends State<CalendarWidget> {
   List<Truck>? _cachedTrucks;
   _TruckCalendarDataSource? _cachedDataSource;
   DateTime _displayedMonth = DateTime.now();
+  String? _lastSyncedSeason;
+  bool _pendingSeasonJump = false;
+
+  AppSettingsController get _settings =>
+      widget.settingsController ?? AppSettingsController.instance;
 
   @override
   void initState() {
     super.initState();
+    _lastSyncedSeason = _settings.activeSeason;
+    final initialTarget = _resolveMonthForSeason(
+      _settings.activeSeason,
+      TruckRepository.instance.trucks,
+    );
+    _displayedMonth = initialTarget;
     _calendarController.displayDate = _displayedMonth;
+    _settings.addListener(_onSeasonSettingsChanged);
     TruckRepository.instance.loadTrucks();
   }
 
   @override
   void dispose() {
+    _settings.removeListener(_onSeasonSettingsChanged);
     _calendarController.dispose();
     super.dispose();
+  }
+
+  void _onSeasonSettingsChanged() {
+    if (!mounted) return;
+    final nextSeason = _settings.activeSeason;
+    if (nextSeason != _lastSyncedSeason) {
+      _lastSyncedSeason = nextSeason;
+      _pendingSeasonJump = true;
+      _syncMonthToSeason(nextSeason, TruckRepository.instance.trucks);
+    }
+  }
+
+  DateTime _resolveMonthForSeason(String season, List<Truck> trucks) {
+    final now = DateTime.now();
+    if (SeasonHelper.isDateInSeason(now, season)) {
+      return DateTime(now.year, now.month, 1);
+    }
+    DateTime? latestUnloading;
+    for (final t in trucks) {
+      final unloading = t.dataRozladunku;
+      if (unloading == null) continue;
+      if (!SeasonHelper.isDateInSeason(unloading, season)) continue;
+      if (latestUnloading == null || unloading.isAfter(latestUnloading)) {
+        latestUnloading = unloading;
+      }
+    }
+    if (latestUnloading != null) {
+      return DateTime(latestUnloading.year, latestUnloading.month, 1);
+    }
+    final startYear =
+        SeasonHelper.parseStartYear(season) ?? SeasonHelper.parseStartYear(SeasonHelper.defaultSeason)!;
+    return DateTime(startYear, 9, 1);
+  }
+
+  void _syncMonthToSeason(String season, List<Truck> trucks) {
+    final target = _resolveMonthForSeason(season, trucks);
+    if (_displayedMonth.year == target.year &&
+        _displayedMonth.month == target.month) {
+      if (trucks.isNotEmpty) _pendingSeasonJump = false;
+      return;
+    }
+    setState(() => _displayedMonth = target);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _calendarController.displayDate = target;
+      }
+    });
+    if (trucks.isNotEmpty) {
+      _pendingSeasonJump = false;
+    }
   }
 
   Future<void> _openMonthYearPicker() async {
@@ -195,6 +262,14 @@ class _CalendarWidgetState extends State<CalendarWidget> {
       builder: (context, _) {
         if (repo.isLoading && !repo.hasLoadedOnce) {
           return const Center(child: CircularProgressIndicator());
+        }
+
+        if (_pendingSeasonJump && repo.trucks.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _pendingSeasonJump) {
+              _syncMonthToSeason(_settings.activeSeason, repo.trucks);
+            }
+          });
         }
 
         final isDark = scheme.brightness == Brightness.dark;

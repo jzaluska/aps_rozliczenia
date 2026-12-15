@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../models/season.dart';
 import '../models/truck.dart';
 import '../services/database_service.dart';
 import '../utils/pz_calculator.dart';
+import 'app_settings.dart';
 
 /// Shared in-memory store for all screens so tab switches are instant and
 /// edits in any dialog/table propagate across the dashboard, tables, and calendar.
@@ -80,6 +82,7 @@ class TruckRepository extends ChangeNotifier {
   Future<void> _performLoad({bool showMinFeedback = false}) async {
     _isLoading = true;
     _error = null;
+    final requestedSeason = AppSettingsController.instance.activeSeason;
     if (showMinFeedback) {
       if (!_disposed) notifyListeners();
     } else {
@@ -91,7 +94,12 @@ class TruckRepository extends ChangeNotifier {
 
     final startedAt = DateTime.now();
     try {
-      final fresh = await _db.fetchAllTrucks();
+      final fresh = await _db.fetchAllTrucks(season: requestedSeason);
+      if (_disposed) return;
+      if (AppSettingsController.instance.activeSeason != requestedSeason) {
+        return;
+      }
+      await _syncSeasonsFromDbSafe();
       if (showMinFeedback && minRefreshFeedbackDuration > Duration.zero) {
         final remaining =
             minRefreshFeedbackDuration - DateTime.now().difference(startedAt);
@@ -118,6 +126,65 @@ class TruckRepository extends ChangeNotifier {
 
   Future<void> refresh() => loadTrucks(force: true, showMinFeedback: true);
 
+  /// Silently fetches registered seasons from MySQL and merges them into
+  /// [AppSettingsController]. Swallows transient/mock errors safely.
+  Future<void> _syncSeasonsFromDbSafe() async {
+    try {
+      final dbSeasons = await _db.fetchSeasons();
+      if (dbSeasons.isNotEmpty) {
+        await AppSettingsController.instance.mergeDatabaseSeasons(dbSeasons);
+      }
+    } catch (_) {
+      // Ignore errors in widget tests or mocks that don't implement fetchSeasons.
+    }
+  }
+
+  /// Switches the active season and reloads trucks for that season.
+  Future<void> switchSeason(String season) async {
+    if (!SeasonHelper.isValidSeasonId(season)) return;
+    final normalized = SeasonHelper.normalizeOrDefault(season);
+    final previousSeason = AppSettingsController.instance.activeSeason;
+    await AppSettingsController.instance.setActiveSeason(normalized);
+    if (previousSeason != normalized) {
+      _inFlightLoad = null;
+      _trucks = const [];
+      _hasLoadedOnce = false;
+      _error = null;
+      notifyListeners();
+    }
+    await loadTrucks(force: true, showMinFeedback: true);
+  }
+
+  /// Creates a new season (forward or backward in time), registers it in
+  /// MySQL when online, and optionally switches to it immediately.
+  Future<void> createSeason(String season, {bool switchToNew = true}) async {
+    if (!SeasonHelper.isValidSeasonId(season)) {
+      throw ArgumentError.value(
+        season,
+        'season',
+        'Nieprawidłowy identyfikator sezonu (oczekiwano RRRR-RRRR).',
+      );
+    }
+    final normalized = SeasonHelper.normalizeOrDefault(season);
+    try {
+      await _db.createSeason(normalized);
+    } catch (_) {
+      // Keep local season creation working even when MySQL is temporarily offline.
+    }
+    await AppSettingsController.instance.addSeason(
+      normalized,
+      select: switchToNew,
+    );
+    if (switchToNew) {
+      _inFlightLoad = null;
+      _trucks = const [];
+      _hasLoadedOnce = false;
+      _error = null;
+      notifyListeners();
+      await loadTrucks(force: true, showMinFeedback: true);
+    }
+  }
+
   /// Silently checks MySQL in the background and notifies UI listeners ONLY if
   /// the fetched truck/goods dataset actually differs from the cached copy.
   ///
@@ -128,9 +195,14 @@ class TruckRepository extends ChangeNotifier {
     }
 
     _isBackgroundChecking = true;
+    final requestedSeason = AppSettingsController.instance.activeSeason;
     try {
-      final fresh = await _db.fetchAllTrucks();
+      final fresh = await _db.fetchAllTrucks(season: requestedSeason);
       if (_disposed) return false;
+      if (AppSettingsController.instance.activeSeason != requestedSeason) {
+        return false;
+      }
+      await _syncSeasonsFromDbSafe();
       final hadError = _error != null;
       final dataChanged = !_hasLoadedOnce || !trucksDataEquals(_trucks, fresh);
       _hasLoadedOnce = true;

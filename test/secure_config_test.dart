@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:aps_rozliczenia/models/sledzik.dart';
 import 'package:aps_rozliczenia/pages/settings_page.dart';
 import 'package:aps_rozliczenia/services/database_config_store.dart';
 import 'package:aps_rozliczenia/services/settings_bundle_service.dart';
+import 'package:aps_rozliczenia/services/sledzik_store.dart';
 import 'package:aps_rozliczenia/services/symfonia_pz_service.dart';
 import 'package:aps_rozliczenia/services/sync_config_store.dart';
 import 'package:aps_rozliczenia/services/windows_dpapi_crypto.dart';
@@ -840,6 +842,60 @@ void main() {
         expect(decoded.user, 'aps_mobile');
         expect(decoded.password, 'TajneHasloMySQL!2026');
         expect(decoded.database, 'aps_rozliczenia');
+
+        final payloadOnlyDb = SettingsBundleService.decodeAndroidQrPayload(qrText);
+        expect(payloadOnlyDb.hasImap, isFalse);
+        expect(payloadOnlyDb.imap, isNull);
+      },
+    );
+
+    test(
+      'encodeDatabaseForQr optionally bundles encrypted IMAP config while remaining backward compatible',
+      () {
+        const db = DatabaseConfig(
+          host: 'mysql.aps-external.pl',
+          port: 3306,
+          user: 'aps_mobile',
+          password: 'TajneHasloMySQL!2026',
+          database: 'aps_rozliczenia',
+        );
+        const imap = SledzikImapConfig(
+          host: 'imap.aps-mail.pl',
+          port: 993,
+          security: ImapSecurityMode.sslTls,
+          username: 'sledzik@aps-mail.pl',
+          password: 'TajneHasloIMAP!2026',
+          folder: 'INBOX',
+          maxLookbackDays: 3,
+        );
+
+        final qrText = SettingsBundleService.encodeDatabaseForQr(
+          db,
+          imapConfig: imap,
+          iterations: 5000,
+        );
+
+        expect(SettingsBundleService.isDatabaseQrPayload(qrText), isTrue);
+        expect(qrText.startsWith('APSDB1:'), isTrue);
+        expect(qrText.contains('TajneHasloIMAP'), isFalse);
+        expect(qrText.contains('imap.aps-mail.pl'), isFalse);
+
+        // Legacy decoder still extracts MySQL config cleanly.
+        final dbOnly = SettingsBundleService.decodeDatabaseFromQr(qrText);
+        expect(dbOnly.host, 'mysql.aps-external.pl');
+        expect(dbOnly.database, 'aps_rozliczenia');
+
+        // Full Android payload decoder extracts both MySQL and IMAP.
+        final decoded = SettingsBundleService.decodeAndroidQrPayload(qrText);
+        expect(decoded.database.host, 'mysql.aps-external.pl');
+        expect(decoded.hasImap, isTrue);
+        expect(decoded.imap!.host, 'imap.aps-mail.pl');
+        expect(decoded.imap!.port, 993);
+        expect(decoded.imap!.security, ImapSecurityMode.sslTls);
+        expect(decoded.imap!.username, 'sledzik@aps-mail.pl');
+        expect(decoded.imap!.password, 'TajneHasloIMAP!2026');
+        expect(decoded.imap!.folder, 'INBOX');
+        expect(decoded.imap!.maxLookbackDays, 3);
       },
     );
 
@@ -858,6 +914,7 @@ void main() {
         final dbStore = DatabaseConfigStore(baseDirectory: tempDir);
         final symService = SymfoniaPzService(baseDirectory: tempDir);
         final syncStore = SyncConfigStore(baseDirectory: tempDir);
+        final sledzikStore = SledzikStore(baseDirectory: tempDir);
         final settings = AppSettingsController(persistToDisk: false);
 
         await dbStore.save(
@@ -878,13 +935,14 @@ void main() {
                 configStore: syncStore,
                 databaseConfigStore: dbStore,
                 symfoniaService: symService,
+                sledzikStore: sledzikStore,
               ),
             ),
           ),
         );
         await tester.pumpAndSettle();
 
-        final qrButton = find.byTooltip('Kod QR — główna baza MySQL (Android)');
+        final qrButton = find.byTooltip('Kod QR — MySQL i IMAP (Android)');
         expect(qrButton, findsOneWidget);
         await tester.tap(qrButton);
         await tester.pumpAndSettle();
@@ -899,6 +957,79 @@ void main() {
         // No password prompt or SSL checkbox should be shown.
         expect(find.text('Hasło do kodu QR'), findsNothing);
         expect(find.textContaining('SSL'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'SettingsPage QR dialog includes IMAP summary when Śledzik IMAP is configured',
+      (tester) async {
+        tester.view.physicalSize = const Size(1400, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final tempDir =
+            Directory.systemTemp.createTempSync('aps_qr_imap_widget_test_');
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+
+        final dbStore = DatabaseConfigStore(baseDirectory: tempDir);
+        final symService = SymfoniaPzService(baseDirectory: tempDir);
+        final syncStore = SyncConfigStore(baseDirectory: tempDir);
+        final sledzikStore = SledzikStore(baseDirectory: tempDir);
+        final settings = AppSettingsController(persistToDisk: false);
+
+        await dbStore.save(
+          const DatabaseConfig(
+            host: 'db.aps-example.pl',
+            port: 3306,
+            user: 'aps_ro',
+            password: 'MySqlSecretPassword',
+            database: 'rozliczenia',
+          ),
+        );
+        await sledzikStore.saveConfig(
+          SledzikConfig.defaults().copyWith(
+            imap: const SledzikImapConfig(
+              host: 'imap.aps-example.pl',
+              port: 993,
+              security: ImapSecurityMode.sslTls,
+              username: 'biuro@aps-example.pl',
+              password: 'ImapSecretPassword',
+              folder: 'INBOX',
+              maxLookbackDays: 2,
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SettingsPage(
+                settingsController: settings,
+                configStore: syncStore,
+                databaseConfigStore: dbStore,
+                symfoniaService: symService,
+                sledzikStore: sledzikStore,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final qrButton = find.byTooltip('Kod QR — MySQL i IMAP (Android)');
+        expect(qrButton, findsOneWidget);
+        await tester.tap(qrButton);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Kod QR — MySQL i IMAP'), findsOneWidget);
+        expect(
+          find.textContaining('MySQL: db.aps-example.pl:3306 • rozliczenia'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('IMAP: imap.aps-example.pl:993 • biuro@aps-example.pl'),
+          findsOneWidget,
+        );
       },
     );
   });

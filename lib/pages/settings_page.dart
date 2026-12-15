@@ -6,6 +6,7 @@ import '../dialogs/google_sheets_setup_wizard_dialog.dart';
 import '../dialogs/microsoft_excel_setup_wizard_dialog.dart';
 import '../dialogs/settings_transfer_dialogs.dart';
 import '../dialogs/sledzik_settings_dialog.dart';
+import '../models/season.dart';
 import '../models/sledzik.dart';
 import '../services/database_config_store.dart';
 import '../services/database_service.dart';
@@ -43,6 +44,7 @@ class SettingsPage extends StatefulWidget {
     this.onSymfoniaSaved,
     this.pickExportFilePath,
     this.pickImportFilePath,
+    this.onSeasonChanged,
   });
 
   final AppSettingsController? settingsController;
@@ -60,6 +62,7 @@ class SettingsPage extends StatefulWidget {
   final Future<void> Function(SymfoniaOdbcConfig config)? onSymfoniaSaved;
   final Future<String?> Function()? pickExportFilePath;
   final Future<String?> Function()? pickImportFilePath;
+  final Future<void> Function(String season)? onSeasonChanged;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -112,6 +115,8 @@ class _SettingsPageState extends State<SettingsPage> {
   final TextEditingController _symDriverController = TextEditingController();
 
   bool _isTransferringSettings = false;
+  bool _isSwitchingSeason = false;
+  late String _lastKnownSeason;
 
   SyncConfig _config = const SyncConfig();
   bool _configLoaded = false;
@@ -155,6 +160,8 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    _lastKnownSeason = _settings.activeSeason;
+    _settings.addListener(_onExternalSettingsChanged);
     _store.addListener(_onExternalSyncConfigChanged);
     _dbStore.addListener(_onExternalDbConfigChanged);
     _sledzikStore.addListener(_onExternalSledzikChanged);
@@ -166,6 +173,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   void dispose() {
+    _settings.removeListener(_onExternalSettingsChanged);
     _store.removeListener(_onExternalSyncConfigChanged);
     _dbStore.removeListener(_onExternalDbConfigChanged);
     _sledzikStore.removeListener(_onExternalSledzikChanged);
@@ -221,8 +229,9 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _loadConfig() async {
+    final activeSeason = _settings.activeSeason;
     final results = await Future.wait<Object>([
-      _store.loadConfig(),
+      _store.loadConfig(season: activeSeason),
       _dbStore.load(),
       _symfonia.loadConfig(),
       _sledzikStore.load(),
@@ -233,6 +242,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final symLoaded = results[2] as SymfoniaOdbcConfig;
     final sledzikLoaded = results[3] as SledzikConfig;
     setState(() {
+      _lastKnownSeason = activeSeason;
       _config = loaded;
       _urlController.text = loaded.webAppUrl;
       _tokenController.text = loaded.token;
@@ -253,8 +263,32 @@ class _SettingsPageState extends State<SettingsPage> {
     });
   }
 
+  Future<void> _onExternalSettingsChanged() async {
+    if (!mounted) return;
+    final nextSeason = _settings.activeSeason;
+    if (nextSeason == _lastKnownSeason) return;
+    _lastKnownSeason = nextSeason;
+    final loaded = await _store.loadConfig(season: nextSeason);
+    if (!mounted) return;
+    setState(() {
+      _config = loaded;
+      _configLoaded = true;
+      _isEditingConnection = false;
+      _isEditingMicrosoft = false;
+      _pingResult = null;
+      _excelPingResult = null;
+      _detectedExcelSheets = const [];
+      _connectionError = null;
+      _microsoftError = null;
+      _urlController.text = loaded.webAppUrl;
+      _tokenController.text = loaded.token;
+      _gidController.text = loaded.sheetGid.toString();
+      _syncMicrosoftControllersFromConfig(loaded.microsoftExcel);
+    });
+  }
+
   Future<void> _onExternalSyncConfigChanged() async {
-    final loaded = await _store.loadConfig();
+    final loaded = await _store.loadConfig(season: _settings.activeSeason);
     if (!mounted) return;
     setState(() {
       _config = loaded;
@@ -488,7 +522,7 @@ class _SettingsPageState extends State<SettingsPage> {
       }
 
       final ping = await _sync.testConnection(updated);
-      await _store.saveConfig(updated);
+      await _store.saveConfig(updated, season: _settings.activeSeason);
       if (!mounted) return;
       setState(() {
         _config = updated;
@@ -543,7 +577,7 @@ class _SettingsPageState extends State<SettingsPage> {
     if (!confirmed || !mounted) return;
 
     final cleared = _config.copyWith(webAppUrl: '', token: '');
-    await _store.saveConfig(cleared);
+    await _store.saveConfig(cleared, season: _settings.activeSeason);
     if (!mounted) return;
     setState(() {
       _config = cleared;
@@ -588,7 +622,7 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final signedIn = await _microsoft.signInMicrosoft365(draft);
       final updated = _config.copyWith(microsoftExcel: signedIn);
-      await _store.saveConfig(updated);
+      await _store.saveConfig(updated, season: _settings.activeSeason);
       if (!mounted) return;
       setState(() {
         _config = updated;
@@ -640,7 +674,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
       final result = await _microsoft.testConnection(draft);
       final persisted = _config.copyWith(microsoftExcel: result.updatedConfig);
-      await _store.saveConfig(persisted);
+      await _store.saveConfig(persisted, season: _settings.activeSeason);
       if (!mounted) return;
       setState(() {
         _config = persisted;
@@ -672,7 +706,7 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final result = await _microsoft.testConnection(ms);
       final persisted = _config.copyWith(microsoftExcel: result.updatedConfig);
-      await _store.saveConfig(persisted);
+      await _store.saveConfig(persisted, season: _settings.activeSeason);
       if (!mounted) return;
       setState(() {
         _config = persisted;
@@ -705,7 +739,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final cleared = _config.copyWith(
       microsoftExcel: const MicrosoftExcelConfig(),
     );
-    await _store.saveConfig(cleared);
+    await _store.saveConfig(cleared, season: _settings.activeSeason);
     if (!mounted) return;
     setState(() {
       _config = cleared;
@@ -1128,6 +1162,7 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _showDatabaseQrDialog() async {
     if (_isTransferringSettings) return;
     final db = await _dbStore.load();
+    final sledzik = await _sledzikStore.load();
     if (!mounted) return;
     if (!db.isConfigured) {
       _showSnack(
@@ -1137,8 +1172,80 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     await showAppDialog<void>(
       context: context,
-      builder: (context) => DatabaseQrExportDialog(config: db),
+      builder: (context) => DatabaseQrExportDialog(
+        config: db,
+        imapConfig: sledzik.imap.isConfigured ? sledzik.imap : null,
+        activeSeason: _settings.activeSeason,
+        availableSeasons: _settings.availableSeasons,
+      ),
     );
+  }
+
+  Future<void> _switchSeason(String season) async {
+    if (_isSwitchingSeason) return;
+    final normalized = SeasonHelper.normalizeOrDefault(season);
+    if (normalized == _settings.activeSeason) return;
+
+    setState(() => _isSwitchingSeason = true);
+    try {
+      if (widget.onSeasonChanged != null) {
+        await _settings.setActiveSeason(normalized);
+        await widget.onSeasonChanged!(normalized);
+      } else if (widget.databaseConfigStore == null &&
+          widget.configStore == null) {
+        await TruckRepository.instance.switchSeason(normalized);
+      } else {
+        await _settings.setActiveSeason(normalized);
+      }
+      await _onExternalSettingsChanged();
+      if (!mounted) return;
+      _showSnack('Przełączono na sezon $normalized.');
+    } finally {
+      if (mounted) setState(() => _isSwitchingSeason = false);
+    }
+  }
+
+  Future<void> _createAndSelectSeason(String season) async {
+    if (_isSwitchingSeason) return;
+    if (!SeasonHelper.isValidSeasonId(season)) return;
+    final normalized = SeasonHelper.normalizeOrDefault(season);
+
+    setState(() => _isSwitchingSeason = true);
+    try {
+      if (widget.databaseConfigStore == null && widget.configStore == null) {
+        await TruckRepository.instance.createSeason(
+          normalized,
+          switchToNew: true,
+        );
+      } else {
+        await _settings.addSeason(normalized, select: true);
+        if (widget.onSeasonChanged != null) {
+          await widget.onSeasonChanged!(normalized);
+        }
+      }
+      await _onExternalSettingsChanged();
+      if (!mounted) return;
+      _showSnack('Dodano i wybrano sezon $normalized.');
+    } catch (e) {
+      if (!mounted) return;
+      _showSnack(
+        'Nie udało się utworzyć sezonu: ${AppFormatters.cleanErrorMessage(e)}',
+      );
+    } finally {
+      if (mounted) setState(() => _isSwitchingSeason = false);
+    }
+  }
+
+  Future<void> _showAddCustomSeasonDialog() async {
+    final defaultStartYear =
+        (SeasonHelper.parseStartYear(_settings.availableSeasons.last) ?? 2026) -
+            1;
+    final createdYear = await showAppDialog<int>(
+      context: context,
+      builder: (ctx) => _CustomSeasonDialog(initialStartYear: defaultStartYear),
+    );
+    if (createdYear == null || !mounted) return;
+    await _createAndSelectSeason(SeasonHelper.formatSeason(createdYear));
   }
 
   Future<void> _openSetupWizard() async {
@@ -1195,6 +1302,10 @@ class _SettingsPageState extends State<SettingsPage> {
                           children: [
                             // Section 0: Single-file export / import for transferring setup
                             _buildTransferSection(scheme, textTheme),
+                            const SizedBox(height: 18),
+
+                            // Section 0.5: Active season selector & creation (Sep–Aug)
+                            _buildSeasonSection(scheme, textTheme),
                             const SizedBox(height: 18),
 
                             // Section 1: Theme & accent color
@@ -1289,7 +1400,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         IconButton.filledTonal(
           onPressed: busy ? null : _showDatabaseQrDialog,
-          tooltip: 'Kod QR — główna baza MySQL (Android)',
+          tooltip: 'Kod QR — MySQL i IMAP (Android)',
           icon: const Icon(Icons.qr_code_2_rounded, size: 20),
         ),
       ],
@@ -1325,6 +1436,168 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
             );
           },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSeasonSection(ColorScheme scheme, TextTheme textTheme) {
+    final sem = AppSemanticColors.of(context);
+    final seasons = _settings.availableSeasons;
+    final activeSeason = _settings.activeSeason;
+    final isArchived = _settings.isArchivedSeason;
+    final oldest = seasons.last;
+    final newest = seasons.first;
+    final prevCandidate = SeasonHelper.previousSeason(oldest);
+    final nextCandidate = SeasonHelper.nextSeason(newest);
+    final activeRange = SeasonHelper.dateRangeForSeason(activeSeason);
+
+    final badgeBg = isArchived ? sem.warningContainer : sem.profitContainer;
+    final badgeFg = isArchived ? sem.onWarningContainer : sem.onProfitContainer;
+    final badgeText =
+        isArchived ? 'Sezon archiwalny (zakończony)' : 'Aktualny sezon';
+
+    return Card(
+      key: const ValueKey('settings_season_section'),
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(22),
+        side: BorderSide(
+          color: isArchived
+              ? badgeFg.withValues(alpha: 0.45)
+              : scheme.outlineVariant.withValues(alpha: 0.7),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Icon(
+                  Icons.date_range_rounded,
+                  color: scheme.primary,
+                  size: 22,
+                ),
+                Text('Sezon rozliczeniowy', style: textTheme.titleMedium),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: badgeBg,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    badgeText,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: badgeFg,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Wybrany sezon: $activeSeason '
+              '(${AppFormatters.formatDotDate(activeRange.start)} – '
+              '${AppFormatters.formatDotDate(activeRange.end)}). '
+              'Auta w bazie MySQL oraz źródła Excel / Google Sheets są przypisane osobno do każdego sezonu.',
+              style: textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            if (isArchived) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: sem.warningContainer.withValues(alpha: 0.8),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.inventory_2_outlined,
+                      size: 18,
+                      color: sem.onWarningContainer,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Istnieje nowszy sezon (${_settings.latestSeason}). '
+                        'Funkcje bieżące (np. Śledzik) są ukryte; rozliczenia, PZ i zyski pozostają dostępne.',
+                        style: textTheme.bodySmall?.copyWith(
+                          color: sem.onWarningContainer,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final season in seasons)
+                  ChoiceChip(
+                    avatar: SeasonHelper.isSeasonArchived(season, seasons)
+                        ? const Icon(Icons.inventory_2_outlined, size: 16)
+                        : const Icon(Icons.bolt_rounded, size: 16),
+                    label: Text(season),
+                    selected: season == activeSeason,
+                    onSelected: _isSwitchingSeason
+                        ? null
+                        : (_) => _switchSeason(season),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (prevCandidate != oldest)
+                  OutlinedButton.icon(
+                    onPressed: _isSwitchingSeason
+                        ? null
+                        : () => _createAndSelectSeason(prevCandidate),
+                    icon: const Icon(Icons.history_rounded, size: 18),
+                    label: Text('Dodaj poprzedni ($prevCandidate)'),
+                  ),
+                if (nextCandidate != newest)
+                  FilledButton.tonalIcon(
+                    onPressed: _isSwitchingSeason
+                        ? null
+                        : () => _createAndSelectSeason(nextCandidate),
+                    icon: const Icon(Icons.upcoming_rounded, size: 18),
+                    label: Text('Dodaj następny ($nextCandidate)'),
+                  ),
+                OutlinedButton.icon(
+                  onPressed:
+                      _isSwitchingSeason ? null : _showAddCustomSeasonDialog,
+                  icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
+                  label: const Text('Inny sezon...'),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );
@@ -1480,6 +1753,24 @@ class _SettingsPageState extends State<SettingsPage> {
                                 vertical: 4,
                               ),
                               decoration: BoxDecoration(
+                                color: scheme.secondaryContainer,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                'Sezon ${_settings.activeSeason}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: scheme.onSecondaryContainer,
+                                ),
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
                                 color: badgeBg,
                                 borderRadius: BorderRadius.circular(999),
                               ),
@@ -1573,8 +1864,8 @@ class _SettingsPageState extends State<SettingsPage> {
                                               const SizedBox(height: 2),
                                               Text(
                                                 isLoggedIn
-                                                    ? 'Możesz synchronizować dane na stronie „Arkusz”.'
-                                                    : 'Podłącz swój arkusz, aby importować i eksportować auta.',
+                                                    ? 'Możesz synchronizować dane sezonu ${_settings.activeSeason} na stronie „Arkusz”.'
+                                                    : 'Podłącz arkusz dla sezonu ${_settings.activeSeason}, aby importować i eksportować auta.',
                                                 style: textTheme.bodySmall
                                                     ?.copyWith(
                                                   color:
@@ -1851,6 +2142,25 @@ class _SettingsPageState extends State<SettingsPage> {
                                 vertical: 4,
                               ),
                               decoration: BoxDecoration(
+                                color: scheme.primaryContainer
+                                    .withValues(alpha: 0.75),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                'Sezon ${_settings.activeSeason}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: scheme.onPrimaryContainer,
+                                ),
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
                                 color: scheme.secondaryContainer,
                                 borderRadius: BorderRadius.circular(999),
                               ),
@@ -1960,8 +2270,8 @@ class _SettingsPageState extends State<SettingsPage> {
                                               const SizedBox(height: 2),
                                               Text(
                                                 isConfigured
-                                                    ? modeSummary
-                                                    : 'Podłącz plik .xlsx z folderu OneDrive lub zaloguj przez Microsoft 365 (bez zapisu do pliku).',
+                                                    ? '$modeSummary • sezon ${_settings.activeSeason}'
+                                                    : 'Podłącz plik .xlsx dla sezonu ${_settings.activeSeason} (z dysku lub Microsoft 365, tylko odczyt).',
                                                 style: textTheme.bodySmall
                                                     ?.copyWith(
                                                   color:
@@ -3360,6 +3670,123 @@ class _SettingsPageState extends State<SettingsPage> {
             icon: Icon(connectIcon, size: 18),
             label: Text(connectLabel),
           ),
+      ],
+    );
+  }
+}
+
+class _CustomSeasonDialog extends StatefulWidget {
+  const _CustomSeasonDialog({required this.initialStartYear});
+
+  final int initialStartYear;
+
+  @override
+  State<_CustomSeasonDialog> createState() => _CustomSeasonDialogState();
+}
+
+class _CustomSeasonDialogState extends State<_CustomSeasonDialog> {
+  late final TextEditingController _yearCtrl = TextEditingController(
+    text: '${widget.initialStartYear}',
+  );
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _yearCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final p = int.tryParse(_yearCtrl.text.trim());
+    if (p == null ||
+        p < SeasonHelper.minStartYear ||
+        p > SeasonHelper.maxStartYear) {
+      setState(
+        () => _errorText =
+            'Podaj rok początkowy między ${SeasonHelper.minStartYear} a ${SeasonHelper.maxStartYear}.',
+      );
+      return;
+    }
+    Navigator.of(context).pop(p);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final parsed = int.tryParse(_yearCtrl.text.trim());
+    final valid = parsed != null &&
+        parsed >= SeasonHelper.minStartYear &&
+        parsed <= SeasonHelper.maxStartYear;
+    final preview = valid ? SeasonHelper.formatSeason(parsed) : null;
+
+    return AlertDialog(
+      title: const ExpressiveDialogHeader(
+        icon: Icons.date_range_rounded,
+        title: 'Nowy sezon rozliczeniowy',
+        subtitle:
+            'Sezon trwa od 1 września wybranego roku do 31 sierpnia kolejnego',
+      ),
+      content: ResponsiveDialogContent(
+        preferredWidth: 420,
+        scrollable: true,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _yearCtrl,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              onSubmitted: (_) => _submit(),
+              onChanged: (_) => setState(() => _errorText = null),
+              decoration: const InputDecoration(
+                labelText: 'Rok rozpoczęcia sezonu (wrzesień)',
+                hintText: 'np. 2024',
+                prefixIcon: Icon(Icons.calendar_today_outlined),
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (preview != null && parsed != null)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  'Utworzy sezon $preview (01.09.$parsed – 31.08.${parsed + 1})',
+                  style: textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            if (_errorText != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _errorText!,
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.error,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Anuluj'),
+        ),
+        FilledButton.icon(
+          onPressed: _submit,
+          icon: const Icon(Icons.add_rounded, size: 18),
+          label: const Text('Dodaj sezon'),
+        ),
       ],
     );
   }

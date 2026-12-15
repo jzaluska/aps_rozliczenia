@@ -114,6 +114,8 @@ class _MyHomePageState extends State<MyHomePage>
 
   AppNavigationController get _nav =>
       widget.navigationController ?? AppNavigationController.instance;
+  AppSettingsController get _settings =>
+      widget.settingsController ?? AppSettingsController.instance;
 
   @override
   void initState() {
@@ -205,7 +207,7 @@ class _MyHomePageState extends State<MyHomePage>
         LogicalKeyboardKey.digit2 || LogicalKeyboardKey.numpad2 =>
           AppTabIndex.trucks,
         LogicalKeyboardKey.digit3 || LogicalKeyboardKey.numpad3 =>
-          AppTabIndex.sledzik,
+          _settings.isArchivedSeason ? null : AppTabIndex.sledzik,
         LogicalKeyboardKey.digit4 || LogicalKeyboardKey.numpad4 =>
           AppTabIndex.prices,
         LogicalKeyboardKey.digit5 || LogicalKeyboardKey.numpad5 =>
@@ -303,25 +305,54 @@ class _MyHomePageState extends State<MyHomePage>
   @override
   Widget build(BuildContext context) {
     final nav = _nav;
+    final settings = _settings;
 
     return ListenableBuilder(
-      listenable: nav,
+      listenable: Listenable.merge([nav, settings]),
       builder: (context, _) {
+        final isArchived = settings.isArchivedSeason;
+        if (isArchived) {
+          _tabPages[AppTabIndex.sledzik] = null;
+        }
+        if (isArchived &&
+            !nav.showingSettings &&
+            nav.selectedIndex == AppTabIndex.sledzik) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted &&
+                _settings.isArchivedSeason &&
+                !_nav.showingSettings &&
+                _nav.selectedIndex == AppTabIndex.sledzik) {
+              _nav.selectTab(AppTabIndex.panel);
+            }
+          });
+        }
+
+        final effectiveSelectedIndex =
+            (isArchived && nav.selectedIndex == AppTabIndex.sledzik)
+                ? AppTabIndex.panel
+                : nav.selectedIndex;
+        final effectiveActiveTabIndex = nav.showingSettings
+            ? AppTabIndex.settings
+            : effectiveSelectedIndex;
+
         return Scaffold(
           body: Row(
             children: [
               _GroupedNavigationRail(
-                selectedIndex: nav.showingSettings ? null : nav.selectedIndex,
+                selectedIndex:
+                    nav.showingSettings ? null : effectiveSelectedIndex,
                 showingSettings: nav.showingSettings,
                 showingSync:
-                    !nav.showingSettings && nav.selectedIndex == AppTabIndex.sync,
+                    !nav.showingSettings && effectiveSelectedIndex == AppTabIndex.sync,
+                activeSeason: settings.activeSeason,
+                isArchivedSeason: isArchived,
                 onSelectTab: nav.selectTab,
                 onOpenSync: nav.openSync,
                 onOpenSettings: nav.openSettings,
               ),
               const VerticalDivider(thickness: 1, width: 1),
               Expanded(
-                child: _buildTabStack(nav.activeTabIndex),
+                child: _buildTabStack(effectiveActiveTabIndex),
               ),
             ],
           ),
@@ -438,6 +469,8 @@ class _GroupedNavigationRail extends StatelessWidget {
     required this.selectedIndex,
     required this.showingSettings,
     required this.showingSync,
+    required this.activeSeason,
+    required this.isArchivedSeason,
     required this.onSelectTab,
     required this.onOpenSync,
     required this.onOpenSettings,
@@ -446,6 +479,8 @@ class _GroupedNavigationRail extends StatelessWidget {
   final int? selectedIndex;
   final bool showingSettings;
   final bool showingSync;
+  final String activeSeason;
+  final bool isArchivedSeason;
   final ValueChanged<int> onSelectTab;
   final VoidCallback onOpenSync;
   final VoidCallback onOpenSettings;
@@ -453,6 +488,12 @@ class _GroupedNavigationRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final sem = AppSemanticColors.of(context);
+    final seasonBg = isArchivedSeason
+        ? sem.warningContainer
+        : scheme.secondaryContainer.withValues(alpha: 0.78);
+    final seasonFg =
+        isArchivedSeason ? sem.onWarningContainer : scheme.onSecondaryContainer;
 
     return Container(
       width: 84,
@@ -498,6 +539,62 @@ class _GroupedNavigationRail extends StatelessWidget {
                         ),
                       ),
                     ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Tooltip(
+                        message: isArchivedSeason
+                            ? 'Sezon archiwalny: $activeSeason (kliknij, aby zmienić)'
+                            : 'Aktualny sezon: $activeSeason (kliknij, aby zmienić)',
+                        child: Material(
+                          key: const ValueKey('sidebar_season_badge'),
+                          color: seasonBg,
+                          borderRadius: BorderRadius.circular(10),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: onOpenSettings,
+                            child: Container(
+                              width: 70,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 3,
+                              ),
+                              decoration: isArchivedSeason
+                                  ? BoxDecoration(
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: seasonFg.withValues(alpha: 0.45),
+                                      ),
+                                    )
+                                  : null,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (isArchivedSeason) ...[
+                                      Icon(
+                                        Icons.inventory_2_outlined,
+                                        size: 11,
+                                        color: seasonFg,
+                                      ),
+                                      const SizedBox(width: 2),
+                                    ],
+                                    Text(
+                                      activeSeason,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w800,
+                                        color: seasonFg,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                     for (var s = 0; s < _railSections.length; s++) ...[
                       if (s > 0)
                         Padding(
@@ -526,11 +623,13 @@ class _GroupedNavigationRail extends StatelessWidget {
                         ),
                       ),
                       for (final dest in _railSections[s].destinations)
-                        _RailItem(
-                          destination: dest,
-                          selected: selectedIndex == dest.tabIndex,
-                          onTap: () => onSelectTab(dest.tabIndex),
-                        ),
+                        if (!isArchivedSeason ||
+                            dest.tabIndex != AppTabIndex.sledzik)
+                          _RailItem(
+                            destination: dest,
+                            selected: selectedIndex == dest.tabIndex,
+                            onTap: () => onSelectTab(dest.tabIndex),
+                          ),
                     ],
                     const Spacer(),
                     Padding(

@@ -28,7 +28,7 @@ class _FakeDatabaseService implements DatabaseService {
   Completer<void>? updateGate;
 
   @override
-  Future<List<Truck>> fetchAllTrucks() async {
+  Future<List<Truck>> fetchAllTrucks({String? season}) async {
     fetchCount++;
     final gate = fetchGate;
     if (gate != null && !gate.isCompleted) {
@@ -41,11 +41,18 @@ class _FakeDatabaseService implements DatabaseService {
   }
 
   @override
+  Future<List<String>> fetchSeasons() async => const [];
+
+  @override
+  Future<void> createSeason(String season) async {}
+
+  @override
   Future<void> updateTruckField(
     String truckId,
     String columnName,
-    dynamic value,
-  ) async {
+    dynamic value, {
+    String? season,
+  }) async {
     updateTruckCount++;
     final gate = updateGate;
     if (gate != null && !gate.isCompleted) {

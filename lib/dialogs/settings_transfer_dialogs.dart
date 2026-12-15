@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr/qr.dart';
 
+import '../models/sledzik.dart';
 import '../services/database_config_store.dart';
 import '../services/settings_bundle_service.dart';
 import '../widgets/expressive.dart';
@@ -105,11 +106,21 @@ class _SettingsExportDialogState extends State<SettingsExportDialog> {
               ),
               _IncludedRow(
                 included: widget.bundle.hasMicrosoftExcel,
-                label: 'Microsoft Excel / OneDrive',
+                label: widget.bundle.seasonSyncConfigs != null &&
+                        widget.bundle.seasonSyncConfigs!.length > 1
+                    ? 'Microsoft Excel / OneDrive (${widget.bundle.seasonSyncConfigs!.length} sezony)'
+                    : 'Microsoft Excel / OneDrive',
               ),
               _IncludedRow(
                 included: widget.bundle.hasSledzik,
                 label: 'Śledzik (IMAP i reguły ETA)',
+              ),
+              _IncludedRow(
+                included: widget.bundle.hasSeasons,
+                label: widget.bundle.availableSeasons != null &&
+                        widget.bundle.availableSeasons!.isNotEmpty
+                    ? 'Sezony (${widget.bundle.availableSeasons!.join(", ")})'
+                    : 'Sezony rozliczeniowe',
               ),
               _IncludedRow(
                 included: widget.bundle.hasAppearance,
@@ -389,11 +400,21 @@ class _SettingsImportDialogState extends State<SettingsImportDialog> {
                     ),
                     _IncludedRow(
                       included: bundle.hasMicrosoftExcel,
-                      label: 'Microsoft Excel / OneDrive',
+                      label: bundle.seasonSyncConfigs != null &&
+                              bundle.seasonSyncConfigs!.length > 1
+                          ? 'Microsoft Excel / OneDrive (${bundle.seasonSyncConfigs!.length} sezony)'
+                          : 'Microsoft Excel / OneDrive',
                     ),
                     _IncludedRow(
                       included: bundle.hasSledzik,
                       label: 'Śledzik (IMAP i reguły ETA)',
+                    ),
+                    _IncludedRow(
+                      included: bundle.hasSeasons,
+                      label: bundle.availableSeasons != null &&
+                              bundle.availableSeasons!.isNotEmpty
+                          ? 'Sezony (${bundle.availableSeasons!.join(", ")})'
+                          : 'Sezony rozliczeniowe',
                     ),
                     _IncludedRow(
                       included: bundle.hasAppearance,
@@ -500,16 +521,23 @@ class _IncludedRow extends StatelessWidget {
   }
 }
 
-/// Modal dialog that immediately encrypts ONLY the primary MySQL [DatabaseConfig]
-/// with the built-in shared app key and displays it as a scannable QR code
+/// Modal dialog that immediately encrypts the primary MySQL [DatabaseConfig],
+/// optional Śledzik [SledzikImapConfig], and active season metadata
+/// with the built-in shared app key and displays them as a scannable QR code
 /// (`APSDB1:...`) for the Android companion app.
 class DatabaseQrExportDialog extends StatefulWidget {
   const DatabaseQrExportDialog({
     super.key,
     required this.config,
+    this.imapConfig,
+    this.activeSeason,
+    this.availableSeasons,
   });
 
   final DatabaseConfig config;
+  final SledzikImapConfig? imapConfig;
+  final String? activeSeason;
+  final List<String>? availableSeasons;
 
   @override
   State<DatabaseQrExportDialog> createState() => _DatabaseQrExportDialogState();
@@ -519,10 +547,18 @@ class _DatabaseQrExportDialogState extends State<DatabaseQrExportDialog> {
   late final String _qrPayload;
   bool _copied = false;
 
+  bool get _hasImap =>
+      widget.imapConfig != null && widget.imapConfig!.isConfigured;
+
   @override
   void initState() {
     super.initState();
-    _qrPayload = SettingsBundleService.encodeDatabaseForQr(widget.config);
+    _qrPayload = SettingsBundleService.encodeDatabaseForQr(
+      widget.config,
+      imapConfig: _hasImap ? widget.imapConfig : null,
+      activeSeason: widget.activeSeason,
+      availableSeasons: widget.availableSeasons,
+    );
   }
 
   Future<void> _copyPayload() async {
@@ -536,13 +572,15 @@ class _DatabaseQrExportDialogState extends State<DatabaseQrExportDialog> {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final cfg = widget.config;
+    final imap = _hasImap ? widget.imapConfig! : null;
 
     return AlertDialog(
-      title: const ExpressiveDialogHeader(
+      title: ExpressiveDialogHeader(
         icon: Icons.qr_code_2_rounded,
-        title: 'Kod QR — baza MySQL',
-        subtitle:
-            'Zaszyfrowane dane połączenia do głównej bazy danych (bez Symfonii)',
+        title: _hasImap ? 'Kod QR — MySQL i IMAP' : 'Kod QR — baza MySQL',
+        subtitle: _hasImap
+            ? 'Zaszyfrowane dane bazy MySQL i serwera IMAP (bez Symfonii)'
+            : 'Zaszyfrowane dane połączenia do głównej bazy danych (bez Symfonii)',
       ),
       content: ResponsiveDialogContent(
         preferredWidth: 380,
@@ -574,12 +612,32 @@ class _DatabaseQrExportDialogState extends State<DatabaseQrExportDialog> {
             ),
             const SizedBox(height: 6),
             Text(
-              '${cfg.host}:${cfg.port} • ${cfg.database}',
+              'MySQL: ${cfg.host}:${cfg.port} • ${cfg.database}',
               textAlign: TextAlign.center,
               style: textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
               ),
             ),
+            if (imap != null) ...[
+              const SizedBox(height: 2),
+              Text(
+                'IMAP: ${imap.host}:${imap.port} • ${imap.username}',
+                textAlign: TextAlign.center,
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+            if (widget.activeSeason != null) ...[
+              const SizedBox(height: 2),
+              Text(
+                'Sezon: ${widget.activeSeason}',
+                textAlign: TextAlign.center,
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
           ],
         ),
       ),

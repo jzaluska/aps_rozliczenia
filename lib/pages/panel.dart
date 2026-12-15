@@ -297,6 +297,8 @@ class _PanelWidgetState extends State<PanelWidget> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+    final sem = AppSemanticColors.of(context);
     final repo = TruckRepository.instance;
     final settings = widget.settingsController ?? AppSettingsController.instance;
 
@@ -312,6 +314,7 @@ class _PanelWidgetState extends State<PanelWidget> {
 
         final visibleTrucks = _applyFilters(trucks);
         final splitRatio = _dragSplitRatio ?? settings.panelSplitRatio;
+        final isArchived = settings.isArchivedSeason;
 
         final leftColumn = Column(
           children: [
@@ -342,6 +345,31 @@ class _PanelWidgetState extends State<PanelWidget> {
                   ),
                 ),
                 const SizedBox(width: 8),
+                if (!isArchived) ...[
+                  Tooltip(
+                    message:
+                        'Aktywny sezon rozliczeniowy (kliknij, aby zmienić w Ustawieniach)',
+                    child: ActionChip(
+                      key: const ValueKey('panel_active_season_badge'),
+                      avatar: Icon(
+                        Icons.date_range_rounded,
+                        size: 16,
+                        color: scheme.primary,
+                      ),
+                      label: Text(
+                        'Sezon ${settings.activeSeason}',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () =>
+                          AppNavigationController.instance.openSettings(),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 IconButton.filledTonal(
                   tooltip: 'Odśwież (F5)',
                   onPressed: repo.isLoading ? null : () => repo.refresh(),
@@ -469,6 +497,7 @@ class _PanelWidgetState extends State<PanelWidget> {
                       ),
                       child: CalendarWidget(
                         appointmentDisplayCount: displayAppointments,
+                        settingsController: widget.settingsController,
                       ),
                     ),
                   ),
@@ -480,7 +509,7 @@ class _PanelWidgetState extends State<PanelWidget> {
               final leftWidth = usableWidth * splitRatio;
               final rightWidth = usableWidth - leftWidth;
 
-              return Row(
+              final mainColumns = Row(
                 children: [
                   SizedBox(width: leftWidth, child: leftColumn),
                   _PanelSplitHandle(
@@ -529,6 +558,120 @@ class _PanelWidgetState extends State<PanelWidget> {
                     },
                   ),
                   SizedBox(width: rightWidth, child: rightColumn),
+                ],
+              );
+
+              if (!isArchived) return mainColumns;
+
+              final warnBg = sem.warningContainer;
+              final warnFg = sem.onWarningContainer;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    key: const ValueKey('panel_archived_season_banner'),
+                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: warnBg,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: warnFg.withValues(alpha: 0.35),
+                        width: 1.5,
+                      ),
+                    ),
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 10,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      alignment: WrapAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
+                                color: warnFg.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                              child: Icon(
+                                Icons.inventory_2_rounded,
+                                color: warnFg,
+                                size: 22,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Flexible(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    'SEZON ARCHIWALNY: ${settings.activeSeason} (ZAKOŃCZONY)',
+                                    style: textTheme.titleSmall?.copyWith(
+                                      color: warnFg,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.3,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Przeglądasz dane zakończonego sezonu. Aktualny sezon to ${settings.latestSeason}.',
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: warnFg.withValues(alpha: 0.9),
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: () =>
+                                  AppNavigationController.instance.openSettings(),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: warnFg,
+                                side: BorderSide(
+                                  color: warnFg.withValues(alpha: 0.45),
+                                ),
+                              ),
+                              icon: const Icon(Icons.settings_outlined, size: 17),
+                              label: const Text('Ustawienia sezonu'),
+                            ),
+                            FilledButton.icon(
+                              onPressed: () {
+                                if (widget.settingsController != null) {
+                                  widget.settingsController!.setActiveSeason(
+                                    settings.latestSeason,
+                                  );
+                                } else {
+                                  TruckRepository.instance.switchSeason(
+                                    settings.latestSeason,
+                                  );
+                                }
+                              },
+                              icon: const Icon(
+                                Icons.fast_forward_rounded,
+                                size: 18,
+                              ),
+                              label: Text('Wróć do ${settings.latestSeason}'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(child: mainColumns),
                 ],
               );
             },

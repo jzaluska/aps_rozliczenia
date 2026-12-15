@@ -231,6 +231,37 @@ void main() {
         expect(byId['A-12']!.zc299291, isFalse); // NIE -> false
       },
     );
+
+    test(
+      'accepts euro-pallet counts above 26 and sums additive pallet notation',
+      () {
+        const headers = [
+          'NR AUTA',
+          'Dostawca',
+          'towar',
+          'ilość palet',
+          'cena',
+        ];
+        final rows = <List<dynamic>>[
+          ['A-283', 'La bonita fruta', 'śliwka', '33', '1'],
+          ['A-12', 'Bicofresh', 'mandarynka', '4 + 1', '16'],
+          ['A-19', 'Bicofresh', 'mandarynka', '2+3', '15,5'],
+        ];
+
+        final parsed = GoogleSheetsSyncService.parseSheetRows(
+          headers: headers,
+          rows: rows,
+        );
+
+        final byId = {for (final t in parsed.trucks) t.id: t};
+        expect(byId['A-283']!.goods.single.iloscPalet, '33');
+        expect(byId['A-12']!.goods.single.iloscPalet, '5');
+        expect(byId['A-19']!.goods.single.iloscPalet, '5');
+        expect(parsed.warnings.length, 2);
+        expect(parsed.warnings[0], contains('zsumowano do 5'));
+        expect(parsed.warnings[1], contains('zsumowano do 5'));
+      },
+    );
   });
 
   group('GoogleSheetsSyncService diff engine', () {
@@ -540,11 +571,15 @@ void main() {
     expect(find.text('Instrukcja i skrypt'), findsOneWidget);
 
     // Clicking "Połącz arkusz" reveals the form; "Anuluj" collapses it again.
+    await tester.ensureVisible(find.text('Połącz arkusz'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Połącz arkusz'));
     await tester.pumpAndSettle();
     expect(find.text('Link Web App (Google Apps Script)'), findsOneWidget);
     expect(find.text('Skąd wziąć ten link?'), findsNothing);
 
+    await tester.ensureVisible(find.text('Anuluj'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Anuluj'));
     await tester.pumpAndSettle();
     expect(find.text('Link Web App (Google Apps Script)'), findsNothing);
@@ -559,15 +594,21 @@ void main() {
     }
 
     // Switch to dark mode and pick a color preset.
+    await tester.ensureVisible(find.text('Ciemny'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Ciemny'));
     await tester.pumpAndSettle();
     expect(settings.themeMode, ThemeMode.dark);
 
+    await tester.ensureVisible(find.text('Morski'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Morski'));
     await tester.pumpAndSettle();
     expect(settings.seedColor.toARGB32(), const Color(0xFF0E7490).toARGB32());
 
     // Opens setup wizard dialog from Settings.
+    await tester.ensureVisible(find.text('Instrukcja i skrypt'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Instrukcja i skrypt'));
     await tester.pumpAndSettle();
 
@@ -606,6 +647,8 @@ void main() {
     expect(find.textContaining('script.google.com'), findsNothing);
     expect(find.text('Link Web App (Google Apps Script)'), findsNothing);
 
+    await tester.ensureVisible(find.text('Zmień'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Zmień'));
     await tester.pumpAndSettle();
     expect(find.text('Link Web App (Google Apps Script)'), findsOneWidget);
@@ -775,6 +818,13 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Jesteś zalogowany do Arkusza Google'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Microsoft Excel / OneDrive'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
       expect(find.text('Microsoft Excel / OneDrive'), findsOneWidget);
       expect(find.text('Tylko odczyt'), findsOneWidget);
       expect(find.text('Połączono z arkuszem Excel'), findsOneWidget);
@@ -812,6 +862,7 @@ void main() {
       expect(find.text('Ścieżka do pliku Excel (.xlsx)'), findsNothing);
 
       await tester.ensureVisible(excelChangeBtn);
+      await tester.pumpAndSettle();
       await tester.tap(excelChangeBtn);
       await tester.pumpAndSettle();
 
@@ -820,6 +871,8 @@ void main() {
       expect(find.text('Ścieżka do pliku Excel (.xlsx)'), findsOneWidget);
 
       // Switch to Microsoft 365 cloud mode inside the form.
+      await tester.ensureVisible(find.text('Microsoft 365 (chmura)'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Microsoft 365 (chmura)'));
       await tester.pumpAndSettle();
       expect(find.text('Application (Client) ID'), findsOneWidget);
@@ -827,6 +880,7 @@ void main() {
 
       // Opens Microsoft setup instructions dialog.
       await tester.ensureVisible(find.text('Instrukcja'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Instrukcja'));
       await tester.pumpAndSettle();
       expect(
@@ -1138,14 +1192,32 @@ Uint8List _buildSamplePolishXlsx() {
 }
 
 class _InMemorySyncConfigStore extends SyncConfigStore {
-  SyncConfig _config = const SyncConfig();
+  final Map<String, SyncConfig> _configs = {};
+
+  SyncConfig get _config => _configs['2026-2027'] ?? const SyncConfig();
+  set _config(SyncConfig value) => _configs['2026-2027'] = value;
+
+  String _keyFor(String? season) => season?.trim().isNotEmpty == true
+      ? season!.trim()
+      : '2026-2027';
 
   @override
-  Future<SyncConfig> loadConfig() async => _config;
+  Future<SyncConfig> loadConfig({String? season}) async =>
+      season == null ? _config : (_configs[_keyFor(season)] ?? const SyncConfig());
 
   @override
-  Future<void> saveConfig(SyncConfig config) async {
-    _config = config;
+  Future<void> saveConfig(SyncConfig config, {String? season}) async {
+    _configs[_keyFor(season)] = config;
+    notifyListeners();
+  }
+
+  @override
+  Future<Map<String, SyncConfig>> loadAllSeasonConfigs() async =>
+      Map<String, SyncConfig>.from(_configs);
+
+  @override
+  Future<void> saveAllSeasonConfigs(Map<String, SyncConfig> configs) async {
+    _configs.addAll(configs);
     notifyListeners();
   }
 

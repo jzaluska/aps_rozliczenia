@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../models/season.dart';
 import '../models/truck.dart';
+import '../state/app_settings.dart';
 import '../utils/formatters.dart';
 import 'app_data_paths.dart';
 import 'windows_dpapi_crypto.dart';
@@ -237,42 +239,261 @@ class SyncConfigStore with ChangeNotifier {
   Directory get _backupsDir =>
       AppDataPaths.subDir('backups', overrideBaseDir: _overrideBaseDir);
 
-  Future<SyncConfig> loadConfig() async {
+  Future<SyncConfig> loadConfig({String? season}) async {
+    final targetSeason = _resolveSeason(season);
+    final envFallback = _envFallback();
+    final diskData = _readDiskData();
+
+    final seasonMap = Map<String, SyncConfig>.from(diskData.seasonConfigs);
+    var resolved = seasonMap[targetSeason];
+    if (resolved == null) {
+      resolved = targetSeason == SeasonHelper.defaultSeason
+          ? envFallback
+          : const SyncConfig();
+    } else if (targetSeason == SeasonHelper.defaultSeason) {
+      resolved = resolved.copyWith(
+        webAppUrl:
+            resolved.webAppUrl.isNotEmpty ? resolved.webAppUrl : envFallback.webAppUrl,
+        token: resolved.token.isNotEmpty ? resolved.token : envFallback.token,
+      );
+    }
+
+    final sharedAuth = _findSharedMicrosoftAuth(
+      explicitShared: diskData.sharedMicrosoftAuth,
+      seasonConfigs: seasonMap,
+    );
+    if (sharedAuth != null) {
+      resolved = _applySharedMicrosoftAuthIfMissing(resolved, sharedAuth);
+    }
+    return resolved;
+  }
+
+  Future<void> saveConfig(SyncConfig config, {String? season}) async {
+    final targetSeason = _resolveSeason(season);
+    final diskData = _readDiskData();
+    final seasonMap = Map<String, SyncConfig>.from(diskData.seasonConfigs);
+    seasonMap[targetSeason] = config;
+
+    var sharedAuth = diskData.sharedMicrosoftAuth;
+    if (config.microsoftExcel.isSignedInToMicrosoft ||
+        config.microsoftExcel.clientId.trim().isNotEmpty) {
+      sharedAuth = _extractSharedMicrosoftAuth(config.microsoftExcel);
+    }
+
+    await _writeDiskData(
+      seasonConfigs: seasonMap,
+      sharedMicrosoftAuth: sharedAuth,
+    );
+    notifyListeners();
+  }
+
+  /// Loads every season's stored sync/Excel configuration keyed by season ID.
+  Future<Map<String, SyncConfig>> loadAllSeasonConfigs() async {
+    final diskData = _readDiskData();
+    final result = <String, SyncConfig>{};
+    final envFallback = _envFallback();
+    final sharedAuth = _findSharedMicrosoftAuth(
+      explicitShared: diskData.sharedMicrosoftAuth,
+      seasonConfigs: diskData.seasonConfigs,
+    );
+
+    if (diskData.seasonConfigs.isEmpty &&
+        (envFallback.webAppUrl.isNotEmpty || envFallback.token.isNotEmpty)) {
+      result[SeasonHelper.defaultSeason] = envFallback;
+    }
+
+    for (final entry in diskData.seasonConfigs.entries) {
+      var cfg = entry.value;
+      if (entry.key == SeasonHelper.defaultSeason) {
+        cfg = cfg.copyWith(
+          webAppUrl: cfg.webAppUrl.isNotEmpty ? cfg.webAppUrl : envFallback.webAppUrl,
+          token: cfg.token.isNotEmpty ? cfg.token : envFallback.token,
+        );
+      }
+      if (sharedAuth != null) {
+        cfg = _applySharedMicrosoftAuthIfMissing(cfg, sharedAuth);
+      }
+      result[entry.key] = cfg;
+    }
+    return result;
+  }
+
+  /// Replaces/merges all per-season sync/Excel configurations on disk.
+  Future<void> saveAllSeasonConfigs(Map<String, SyncConfig> configs) async {
+    final diskData = _readDiskData();
+    final merged = Map<String, SyncConfig>.from(diskData.seasonConfigs);
+    var sharedAuth = diskData.sharedMicrosoftAuth;
+
+    for (final entry in configs.entries) {
+      if (!SeasonHelper.isValidSeasonId(entry.key)) continue;
+      final normalized = SeasonHelper.normalizeOrDefault(entry.key);
+      merged[normalized] = entry.value;
+      if (entry.value.microsoftExcel.isSignedInToMicrosoft ||
+          entry.value.microsoftExcel.clientId.trim().isNotEmpty) {
+        sharedAuth = _extractSharedMicrosoftAuth(entry.value.microsoftExcel);
+      }
+    }
+
+    await _writeDiskData(
+      seasonConfigs: merged,
+      sharedMicrosoftAuth: sharedAuth,
+    );
+    notifyListeners();
+  }
+
+  String _resolveSeason(String? season) {
+    final raw = season?.trim();
+    if (raw != null && SeasonHelper.isValidSeasonId(raw)) {
+      return SeasonHelper.normalizeOrDefault(raw);
+    }
+    return SeasonHelper.normalizeOrDefault(
+      AppSettingsController.instance.activeSeason,
+    );
+  }
+
+  SyncConfig _envFallback() {
     final env = Platform.environment;
     final envUrl = env['GOOGLE_APPS_SCRIPT_URL'] ?? '';
     final envToken = env['GOOGLE_APPS_SCRIPT_TOKEN'] ?? '';
     final envGid = int.tryParse(env['GOOGLE_SHEET_GID'] ?? '');
-
-    final fallback = SyncConfig(
+    return SyncConfig(
       webAppUrl: envUrl.trim(),
       token: envToken.trim(),
       sheetGid: envGid ?? SyncConfig.defaultSheetGid,
     );
+  }
 
+  ({
+    Map<String, SyncConfig> seasonConfigs,
+    MicrosoftExcelConfig? sharedMicrosoftAuth,
+  }) _readDiskData() {
     try {
       final file = _configFile;
-      if (!file.existsSync()) return fallback;
+      if (!file.existsSync()) {
+        return (seasonConfigs: const {}, sharedMicrosoftAuth: null);
+      }
       final decoded = jsonDecode(file.readAsStringSync());
-      if (decoded is! Map<String, dynamic>) return fallback;
-      final stored = SyncConfig.fromJson(decoded);
-      return stored.copyWith(
-        webAppUrl: stored.webAppUrl.isNotEmpty ? stored.webAppUrl : fallback.webAppUrl,
-        token: stored.token.isNotEmpty ? stored.token : fallback.token,
+      if (decoded is! Map<String, dynamic>) {
+        return (seasonConfigs: const {}, sharedMicrosoftAuth: null);
+      }
+
+      final seasonConfigs = <String, SyncConfig>{};
+      final rawSeasonConfigs = decoded['seasonConfigs'];
+      if (rawSeasonConfigs is Map<String, dynamic>) {
+        for (final entry in rawSeasonConfigs.entries) {
+          if (!SeasonHelper.isValidSeasonId(entry.key)) continue;
+          final rawVal = entry.value;
+          if (rawVal is Map<String, dynamic>) {
+            seasonConfigs[SeasonHelper.normalizeOrDefault(entry.key)] =
+                SyncConfig.fromJson(rawVal);
+          }
+        }
+      }
+
+      // Backward compatibility: top-level fields map to defaultSeason when
+      // defaultSeason isn't explicitly defined in seasonConfigs.
+      final hasLegacyTopLevel = decoded.containsKey('webAppUrl') ||
+          decoded.containsKey('microsoftExcel') ||
+          decoded.containsKey('spreadsheetUrl') ||
+          decoded.containsKey('token');
+      if (hasLegacyTopLevel &&
+          !seasonConfigs.containsKey(SeasonHelper.defaultSeason)) {
+        seasonConfigs[SeasonHelper.defaultSeason] = SyncConfig.fromJson(decoded);
+      }
+
+      MicrosoftExcelConfig? sharedAuth;
+      final rawSharedAuth = decoded['sharedMicrosoftAuth'];
+      if (rawSharedAuth is Map<String, dynamic>) {
+        sharedAuth = MicrosoftExcelConfig.fromJson(rawSharedAuth);
+      }
+
+      return (
+        seasonConfigs: seasonConfigs,
+        sharedMicrosoftAuth: sharedAuth,
       );
     } catch (_) {
-      return fallback;
+      return (seasonConfigs: const {}, sharedMicrosoftAuth: null);
     }
   }
 
-  Future<void> saveConfig(SyncConfig config) async {
+  Future<void> _writeDiskData({
+    required Map<String, SyncConfig> seasonConfigs,
+    MicrosoftExcelConfig? sharedMicrosoftAuth,
+  }) async {
     final dir = _resolveBaseDir();
     if (!dir.existsSync()) {
       dir.createSync(recursive: true);
     }
+
+    final defaultCfg =
+        seasonConfigs[SeasonHelper.defaultSeason] ?? const SyncConfig();
+    final payload = <String, dynamic>{
+      ...defaultCfg.toProtectedJson(),
+      if (sharedMicrosoftAuth != null)
+        'sharedMicrosoftAuth': sharedMicrosoftAuth.toProtectedJson(),
+      'seasonConfigs': {
+        for (final entry in seasonConfigs.entries)
+          entry.key: entry.value.toProtectedJson(),
+      },
+    };
     _configFile.writeAsStringSync(
-      const JsonEncoder.withIndent('  ').convert(config.toProtectedJson()),
+      const JsonEncoder.withIndent('  ').convert(payload),
     );
-    notifyListeners();
+  }
+
+  static MicrosoftExcelConfig _extractSharedMicrosoftAuth(
+    MicrosoftExcelConfig ms,
+  ) {
+    return MicrosoftExcelConfig(
+      mode: ExcelSourceMode.microsoft365,
+      localFilePath: '',
+      clientId: ms.clientId.trim(),
+      tenantId: ms.tenantId.trim().isEmpty ? 'common' : ms.tenantId.trim(),
+      oneDriveFileUrl: '',
+      sheetName: '',
+      accountEmail: ms.accountEmail.trim(),
+      accessToken: ms.accessToken.trim(),
+      refreshToken: ms.refreshToken.trim(),
+      tokenExpiresAt: ms.tokenExpiresAt,
+    );
+  }
+
+  static MicrosoftExcelConfig? _findSharedMicrosoftAuth({
+    required MicrosoftExcelConfig? explicitShared,
+    required Map<String, SyncConfig> seasonConfigs,
+  }) {
+    if (explicitShared != null &&
+        (explicitShared.isSignedInToMicrosoft ||
+            explicitShared.clientId.trim().isNotEmpty)) {
+      return explicitShared;
+    }
+    for (final cfg in seasonConfigs.values) {
+      final ms = cfg.microsoftExcel;
+      if (ms.isSignedInToMicrosoft || ms.clientId.trim().isNotEmpty) {
+        return _extractSharedMicrosoftAuth(ms);
+      }
+    }
+    return null;
+  }
+
+  static SyncConfig _applySharedMicrosoftAuthIfMissing(
+    SyncConfig cfg,
+    MicrosoftExcelConfig sharedAuth,
+  ) {
+    final ms = cfg.microsoftExcel;
+    if (ms.isSignedInToMicrosoft || ms.clientId.trim().isNotEmpty) {
+      return cfg;
+    }
+    return cfg.copyWith(
+      microsoftExcel: ms.copyWith(
+        clientId: sharedAuth.clientId,
+        tenantId: sharedAuth.tenantId,
+        accountEmail: sharedAuth.accountEmail,
+        accessToken: sharedAuth.accessToken,
+        refreshToken: sharedAuth.refreshToken,
+        tokenExpiresAt: sharedAuth.tokenExpiresAt,
+      ),
+    );
   }
 
   /// Saves a full snapshot of all trucks and goods before an import overwrite.

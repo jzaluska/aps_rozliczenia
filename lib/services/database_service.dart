@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:mysql1/mysql1.dart';
 
+import '../models/season.dart';
 import '../models/truck.dart';
+import '../state/app_settings.dart';
 import '../utils/formatters.dart';
 import 'database_config_store.dart';
 
@@ -308,12 +310,59 @@ class DatabaseService {
         'UPDATE trucks SET dojechalo = 1 WHERE sad = 1 AND zc_299_291 = 1 AND anulowane = 0',
       );
     }
+    if (!truckCols.contains('sezon')) {
+      await conn.query(
+        "ALTER TABLE trucks ADD COLUMN sezon VARCHAR(16) NOT NULL DEFAULT '${SeasonHelper.defaultSeason}' FIRST",
+      );
+    }
+
+    await conn.query('''
+      CREATE TABLE IF NOT EXISTS seasons (
+        sezon VARCHAR(16) NOT NULL PRIMARY KEY,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    ''');
+
+    final pkResult = await conn.query(
+      "SHOW INDEX FROM trucks WHERE Key_name = 'PRIMARY'",
+    );
+    final pkCols = pkResult
+        .map((r) => r.toColumnMap()['Column_name']?.toString().toLowerCase() ?? '')
+        .where((c) => c.isNotEmpty)
+        .toSet();
+    if (!pkCols.contains('sezon')) {
+      final fkResult = await conn.query(
+        'SELECT CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE '
+        "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'goods' "
+        "AND REFERENCED_TABLE_NAME = 'trucks'",
+      );
+      final fkNames = fkResult
+          .map((r) => r.toColumnMap()['CONSTRAINT_NAME']?.toString() ?? '')
+          .where((name) => name.isNotEmpty)
+          .toSet();
+      for (final fkName in fkNames) {
+        final safeFkName = fkName.replaceAll('`', '');
+        await conn.query('ALTER TABLE goods DROP FOREIGN KEY `$safeFkName`');
+      }
+      if (pkCols.isEmpty) {
+        await conn.query('ALTER TABLE trucks ADD PRIMARY KEY (sezon, id)');
+      } else {
+        await conn.query(
+          'ALTER TABLE trucks DROP PRIMARY KEY, ADD PRIMARY KEY (sezon, id)',
+        );
+      }
+    }
 
     final goodColsResult = await conn.query('SHOW COLUMNS FROM goods');
     final goodCols = goodColsResult
         .map((r) => r.toColumnMap()['Field']?.toString().toLowerCase() ?? '')
         .toSet();
 
+    if (!goodCols.contains('sezon')) {
+      await conn.query(
+        "ALTER TABLE goods ADD COLUMN sezon VARCHAR(16) NOT NULL DEFAULT '${SeasonHelper.defaultSeason}'",
+      );
+    }
     if (!goodCols.contains('ilosc_kg')) {
       await conn.query(
         'ALTER TABLE goods ADD COLUMN ilosc_kg DECIMAL(10,2) NULL',
@@ -335,7 +384,90 @@ class DatabaseService {
       );
     }
 
+    final goodIdxResult = await conn.query(
+      "SHOW INDEX FROM goods WHERE Key_name = 'idx_goods_sezon_truck'",
+    );
+    if (goodIdxResult.isEmpty) {
+      await conn.query(
+        'ALTER TABLE goods ADD INDEX idx_goods_sezon_truck (sezon, truck_id)',
+      );
+    }
+
+    // Legacy MariaDB schema had `CHECK (ilosc_palet <= 26)`, which blocks 33-pallet euro loads.
+    final createGoodsResult = await conn.query('SHOW CREATE TABLE goods');
+    for (final row in createGoodsResult) {
+      final map = row.toColumnMap();
+      final ddl = (map['Create Table'] ?? (row.length > 1 ? row[1] : null))
+              ?.toString()
+              .toLowerCase() ??
+          '';
+      if (ddl.contains('check') && ddl.contains('ilosc_palet')) {
+        await conn.query(
+          'ALTER TABLE goods MODIFY COLUMN ilosc_palet INT(11) DEFAULT NULL',
+        );
+      }
+    }
+
+    await conn.query(
+      'INSERT IGNORE INTO seasons (sezon) VALUES (?)',
+      [SeasonHelper.defaultSeason],
+    );
+    await conn.query(
+      "INSERT IGNORE INTO seasons (sezon) SELECT DISTINCT sezon FROM trucks WHERE sezon IS NOT NULL AND sezon != ''",
+    );
+
     _pricingSchemaEnsured = true;
+  }
+
+  String _resolveSeason(String? season) {
+    final trimmed = season?.trim();
+    if (trimmed != null && SeasonHelper.isValidSeasonId(trimmed)) {
+      return SeasonHelper.normalizeOrDefault(trimmed);
+    }
+    return SeasonHelper.normalizeOrDefault(
+      AppSettingsController.instance.activeSeason,
+    );
+  }
+
+  /// Returns all seasons registered in MySQL (sorted newest-first).
+  Future<List<String>> fetchSeasons() {
+    return _withConnection((conn) async {
+      await _ensurePricingSchema(conn);
+      final seasonRows = await conn.query(
+        'SELECT sezon FROM seasons ORDER BY sezon DESC',
+      );
+      final truckRows = await conn.query(
+        "SELECT DISTINCT sezon FROM trucks WHERE sezon IS NOT NULL AND sezon != ''",
+      );
+      final collected = <String>[
+        SeasonHelper.defaultSeason,
+        for (final r in seasonRows)
+          r.toColumnMap()['sezon']?.toString() ?? '',
+        for (final r in truckRows)
+          r.toColumnMap()['sezon']?.toString() ?? '',
+      ];
+      return SeasonHelper.sortSeasonsDesc(collected);
+    });
+  }
+
+  /// Registers a season ID (`YYYY-YYYY`) in MySQL metadata table `seasons`.
+  Future<void> createSeason(String season) async {
+    final trimmed = season.trim();
+    if (!SeasonHelper.isValidSeasonId(trimmed)) {
+      throw ArgumentError.value(
+        season,
+        'season',
+        'Nieprawidłowy format sezonu (oczekiwano RRRR-RRRR).',
+      );
+    }
+    final normalized = SeasonHelper.normalizeOrDefault(trimmed);
+    await _withConnection((conn) async {
+      await _ensurePricingSchema(conn);
+      await conn.query(
+        'INSERT IGNORE INTO seasons (sezon) VALUES (?)',
+        [normalized],
+      );
+    });
   }
 
   /// Normalizes empty strings to SQL NULL for numeric/date columns so strict MySQL
@@ -360,11 +492,17 @@ class DatabaseService {
     return str;
   }
 
-  /// Fetches all trucks and their goods in a single LEFT JOIN query.
-  Future<List<Truck>> fetchAllTrucks() async {
+  /// Fetches all trucks and their goods for the active (or specified) [season].
+  Future<List<Truck>> fetchAllTrucks({String? season}) async {
+    final activeSeason = _resolveSeason(season);
     return _withConnection((conn) async {
       await _ensurePricingSchema(conn);
-      final results = await conn.query('''
+      await conn.query(
+        'INSERT IGNORE INTO seasons (sezon) VALUES (?)',
+        [activeSeason],
+      );
+      final results = await conn.query(
+        '''
         SELECT t.*,
                g.id AS good_id,
                g.towar,
@@ -378,9 +516,12 @@ class DatabaseService {
                g.cena_sprzedazy,
                g.cena_sprzedazy_jednostka
         FROM trucks t
-        LEFT JOIN goods g ON t.id = g.truck_id
+        LEFT JOIN goods g ON t.id = g.truck_id AND g.sezon = t.sezon
+        WHERE t.sezon = ?
         ORDER BY t.id, g.id
-      ''');
+      ''',
+        [activeSeason],
+      );
 
       final Map<String, Map<String, dynamic>> truckRows = {};
       final Map<String, List<GoodItem>> goodsByTruck = {};
@@ -417,13 +558,21 @@ class DatabaseService {
     String nrRejAuta = '',
     required String uwagi,
     required List<GoodItem> goods,
+    String? season,
   }) async {
+    final activeSeason = _resolveSeason(season);
     await _withConnection((conn) async {
+      await _ensurePricingSchema(conn);
       await conn.transaction((tx) async {
         await tx.query(
-          'INSERT INTO trucks (id, data_zaladunku, data_rozladunku, dostawca, firma_transportowa, nr_rej_auta, uwagi) '
-          'VALUES (?, ?, ?, ?, ?, ?, ?)',
+          'INSERT IGNORE INTO seasons (sezon) VALUES (?)',
+          [activeSeason],
+        );
+        await tx.query(
+          'INSERT INTO trucks (sezon, id, data_zaladunku, data_rozladunku, dostawca, firma_transportowa, nr_rej_auta, uwagi) '
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
           [
+            activeSeason,
             id.trim(),
             AppFormatters.toSqlDate(dataZaladunku),
             AppFormatters.toSqlDate(dataRozladunku),
@@ -436,8 +585,9 @@ class DatabaseService {
 
         for (final good in goods) {
           await tx.query(
-            'INSERT INTO goods (truck_id, towar, cena, ilosc_palet) VALUES (?, ?, ?, ?)',
+            'INSERT INTO goods (sezon, truck_id, towar, cena, ilosc_palet) VALUES (?, ?, ?, ?, ?)',
             [
+              activeSeason,
               id.trim(),
               good.towar.trim(),
               _normalizeParam('cena', good.cena),
@@ -449,16 +599,22 @@ class DatabaseService {
     });
   }
 
-  Future<void> updateTruckField(String truckId, String columnName, dynamic value) async {
+  Future<void> updateTruckField(
+    String truckId,
+    String columnName,
+    dynamic value, {
+    String? season,
+  }) async {
     if (!_allowedTruckColumns.contains(columnName)) {
       throw ArgumentError('Niedozwolona kolumna tabeli trucks: $columnName');
     }
 
+    final activeSeason = _resolveSeason(season);
     await _withConnection((conn) async {
       await _ensurePricingSchema(conn);
       await conn.query(
-        'UPDATE trucks SET $columnName = ? WHERE id = ?',
-        [_normalizeParam(columnName, value), truckId],
+        'UPDATE trucks SET $columnName = ? WHERE id = ? AND sezon = ?',
+        [_normalizeParam(columnName, value), truckId, activeSeason],
       );
     });
   }
@@ -501,18 +657,21 @@ class DatabaseService {
     required String truckId,
     required String korekta,
     required String notatka,
+    String? season,
   }) async {
+    final activeSeason = _resolveSeason(season);
     final trimmedNote = notatka.trim();
     final limitedNote =
         trimmedNote.length > 255 ? trimmedNote.substring(0, 255) : trimmedNote;
     await _withConnection((conn) async {
       await _ensurePricingSchema(conn);
       await conn.query(
-        'UPDATE trucks SET korekta = ?, korekta_notatka = ? WHERE id = ?',
+        'UPDATE trucks SET korekta = ?, korekta_notatka = ? WHERE id = ? AND sezon = ?',
         [
           _normalizeParam('korekta', korekta),
           limitedNote.isEmpty ? null : limitedNote,
           truckId,
+          activeSeason,
         ],
       );
     });
@@ -526,26 +685,29 @@ class DatabaseService {
     required String cenaSprzedazy,
     required String jednostka,
     String? nrPz,
+    String? season,
   }) async {
+    final activeSeason = _resolveSeason(season);
     final normalizedUnit = jednostka == 'op' ? 'op' : 'kg';
     await _withConnection((conn) async {
       await _ensurePricingSchema(conn);
       await conn.transaction((tx) async {
         await tx.query(
           'UPDATE goods SET cena_sprzedazy = ?, cena_sprzedazy_jednostka = ? '
-          'WHERE id = ? AND truck_id = ?',
+          'WHERE id = ? AND truck_id = ? AND sezon = ?',
           [
             _normalizeParam('cena_sprzedazy', cenaSprzedazy),
             normalizedUnit,
             goodId,
             truckId,
+            activeSeason,
           ],
         );
         if (nrPz != null) {
           final trimmedPz = nrPz.trim();
           await tx.query(
-            'UPDATE trucks SET nr_pz = ? WHERE id = ?',
-            [trimmedPz.isEmpty ? null : trimmedPz, truckId],
+            'UPDATE trucks SET nr_pz = ? WHERE id = ? AND sezon = ?',
+            [trimmedPz.isEmpty ? null : trimmedPz, truckId, activeSeason],
           );
         }
       });
@@ -566,14 +728,16 @@ class DatabaseService {
     required bool zc299291,
     required bool dojechalo,
     bool anulowane = false,
+    String? season,
   }) async {
+    final activeSeason = _resolveSeason(season);
     await _withConnection((conn) async {
       await _ensurePricingSchema(conn);
       await conn.query(
         'UPDATE trucks SET '
         'data_zaladunku = ?, dostawca = ?, firma_transportowa = ?, nr_rej_auta = ?, uwagi = ?, '
         'data_rozladunku = ?, fv_za_transport = ?, dok = ?, sad = ?, zc_299_291 = ?, dojechalo = ?, anulowane = ? '
-        'WHERE id = ?',
+        'WHERE id = ? AND sezon = ?',
         [
           AppFormatters.toSqlDate(dataZaladunku),
           dostawca.trim(),
@@ -588,16 +752,25 @@ class DatabaseService {
           dojechalo ? 1 : 0,
           anulowane ? 1 : 0,
           truckId,
+          activeSeason,
         ],
       );
     });
   }
 
-  Future<void> deleteTruck(String truckId) async {
+  Future<void> deleteTruck(String truckId, {String? season}) async {
+    final activeSeason = _resolveSeason(season);
     await _withConnection((conn) async {
+      await _ensurePricingSchema(conn);
       await conn.transaction((tx) async {
-        await tx.query('DELETE FROM goods WHERE truck_id = ?', [truckId]);
-        await tx.query('DELETE FROM trucks WHERE id = ?', [truckId]);
+        await tx.query(
+          'DELETE FROM goods WHERE truck_id = ? AND sezon = ?',
+          [truckId, activeSeason],
+        );
+        await tx.query(
+          'DELETE FROM trucks WHERE id = ? AND sezon = ?',
+          [truckId, activeSeason],
+        );
       });
     });
   }
@@ -607,7 +780,9 @@ class DatabaseService {
     required String truckId,
     required List<GoodItem> originalGoods,
     required List<GoodItem> updatedGoods,
+    String? season,
   }) async {
+    final activeSeason = _resolveSeason(season);
     final keptIds = updatedGoods.map((g) => g.id).whereType<int>().toSet();
     final deletedIds = originalGoods
         .map((g) => g.id)
@@ -616,16 +791,21 @@ class DatabaseService {
         .toList();
 
     await _withConnection((conn) async {
+      await _ensurePricingSchema(conn);
       await conn.transaction((tx) async {
         for (final id in deletedIds) {
-          await tx.query('DELETE FROM goods WHERE id = ? AND truck_id = ?', [id, truckId]);
+          await tx.query(
+            'DELETE FROM goods WHERE id = ? AND truck_id = ? AND sezon = ?',
+            [id, truckId, activeSeason],
+          );
         }
 
         for (final good in updatedGoods) {
           if (good.id == null) {
             await tx.query(
-              'INSERT INTO goods (truck_id, towar, cena, ilosc_palet) VALUES (?, ?, ?, ?)',
+              'INSERT INTO goods (sezon, truck_id, towar, cena, ilosc_palet) VALUES (?, ?, ?, ?, ?)',
               [
+                activeSeason,
                 truckId,
                 good.towar.trim(),
                 _normalizeParam('cena', good.cena),
@@ -634,13 +814,14 @@ class DatabaseService {
             );
           } else {
             await tx.query(
-              'UPDATE goods SET towar = ?, cena = ?, ilosc_palet = ? WHERE id = ? AND truck_id = ?',
+              'UPDATE goods SET towar = ?, cena = ?, ilosc_palet = ? WHERE id = ? AND truck_id = ? AND sezon = ?',
               [
                 good.towar.trim(),
                 _normalizeParam('cena', good.cena),
                 _normalizeParam('ilosc_palet', good.iloscPalet),
                 good.id,
                 truckId,
+                activeSeason,
               ],
             );
           }
@@ -658,20 +839,23 @@ class DatabaseService {
     required String kursEur,
     required bool vatTransport,
     required List<GoodPriceUpdate> goods,
+    String? season,
   }) async {
+    final activeSeason = _resolveSeason(season);
     await _withConnection((conn) async {
       await _ensurePricingSchema(conn);
       await conn.transaction((tx) async {
         await tx.query(
           'UPDATE trucks SET '
           'stawka_za_fracht_euro = ?, koszt_agencji = ?, kurs_eur = ?, vat_transport = ? '
-          'WHERE id = ?',
+          'WHERE id = ? AND sezon = ?',
           [
             _normalizeParam('stawka_za_fracht_euro', stawkaZaFrachtEuro),
             _normalizeParam('koszt_agencji', kosztAgencji),
             _normalizeParam('kurs_eur', kursEur),
             vatTransport ? 1 : 0,
             truckId,
+            activeSeason,
           ],
         );
 
@@ -680,7 +864,7 @@ class DatabaseService {
             'UPDATE goods SET '
             'ilosc_palet = ?, ilosc_opakowan = ?, ilosc_kg = ?, cena = ?, '
             'cena_pl = ?, cena_opakowanie = ? '
-            'WHERE id = ? AND truck_id = ?',
+            'WHERE id = ? AND truck_id = ? AND sezon = ?',
             [
               _normalizeParam('ilosc_palet', g.iloscPalet),
               _normalizeParam('ilosc_opakowan', g.iloscOpakowan),
@@ -690,6 +874,7 @@ class DatabaseService {
               _normalizeParam('cena_opakowanie', g.cenaOpakowanie),
               g.goodId,
               truckId,
+              activeSeason,
             ],
           );
         }
@@ -697,23 +882,36 @@ class DatabaseService {
     });
   }
 
-  /// Applies a full sync import (inserts, updates, optional deletions) atomically.
+  /// Applies a full sync import (inserts, updates, optional deletions) atomically
+  /// within the active (or specified) [season].
   /// If any statement fails, the entire transaction rolls back cleanly.
   Future<void> applyTruckSyncImport({
     required List<Truck> trucksToInsert,
     required List<Truck> trucksToUpdate,
     List<String> truckIdsToDelete = const [],
+    String? season,
   }) async {
+    final activeSeason = _resolveSeason(season);
     await _withConnection((conn) async {
       await _ensurePricingSchema(conn);
       await conn.transaction((tx) async {
+        await tx.query(
+          'INSERT IGNORE INTO seasons (sezon) VALUES (?)',
+          [activeSeason],
+        );
         for (final truckId in truckIdsToDelete) {
-          await tx.query('DELETE FROM goods WHERE truck_id = ?', [truckId]);
-          await tx.query('DELETE FROM trucks WHERE id = ?', [truckId]);
+          await tx.query(
+            'DELETE FROM goods WHERE truck_id = ? AND sezon = ?',
+            [truckId, activeSeason],
+          );
+          await tx.query(
+            'DELETE FROM trucks WHERE id = ? AND sezon = ?',
+            [truckId, activeSeason],
+          );
         }
 
         for (final truck in trucksToInsert) {
-          await _insertTruckFull(tx, truck);
+          await _insertTruckFull(tx, truck, season: activeSeason);
         }
 
         for (final truck in trucksToUpdate) {
@@ -725,7 +923,7 @@ class DatabaseService {
             'fv_od_agencji = ?, sad = ?, zc_299_291 = ?, dojechalo = ?, uwagi = ?, czy_kg = ?, '
             'vat_transport = ?, anulowane = ?, kurs_eur = ?, ilosc_kg_auto = ?, nr_pz = ?, '
             'korekta = ?, korekta_notatka = ? '
-            'WHERE id = ?',
+            'WHERE id = ? AND sezon = ?',
             [
               AppFormatters.toSqlDate(truck.dataZaladunku),
               truck.dostawca.trim(),
@@ -753,12 +951,13 @@ class DatabaseService {
                   ? null
                   : truck.korektaNotatka.trim(),
               truck.id.trim(),
+              activeSeason,
             ],
           );
 
           final existingGoodRows = await tx.query(
-            'SELECT id FROM goods WHERE truck_id = ?',
-            [truck.id.trim()],
+            'SELECT id FROM goods WHERE truck_id = ? AND sezon = ?',
+            [truck.id.trim(), activeSeason],
           );
           final existingIds = existingGoodRows
               .map((r) => parseNullableInt(r.toColumnMap()['id']))
@@ -768,8 +967,8 @@ class DatabaseService {
 
           for (final removedId in existingIds.difference(keptIds)) {
             await tx.query(
-              'DELETE FROM goods WHERE id = ? AND truck_id = ?',
-              [removedId, truck.id.trim()],
+              'DELETE FROM goods WHERE id = ? AND truck_id = ? AND sezon = ?',
+              [removedId, truck.id.trim(), activeSeason],
             );
           }
 
@@ -783,7 +982,7 @@ class DatabaseService {
                 'ilosc_opakowan = ?, ilosc_kg_w_op = ?, ilosc_kg = ?, '
                 'cena_opakowanie = ?, cena_pl = ?, '
                 'cena_sprzedazy = ?, cena_sprzedazy_jednostka = ? '
-                'WHERE id = ? AND truck_id = ?',
+                'WHERE id = ? AND truck_id = ? AND sezon = ?',
                 [
                   good.towar.trim(),
                   _normalizeParam('cena', good.cena),
@@ -797,14 +996,16 @@ class DatabaseService {
                   sellingUnit,
                   good.id,
                   truck.id.trim(),
+                  activeSeason,
                 ],
               );
             } else {
               await tx.query(
                 'INSERT INTO goods '
-                '(truck_id, towar, cena, ilosc_palet, ilosc_opakowan, ilosc_kg_w_op, ilosc_kg, cena_opakowanie, cena_pl, cena_sprzedazy, cena_sprzedazy_jednostka) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                '(sezon, truck_id, towar, cena, ilosc_palet, ilosc_opakowan, ilosc_kg_w_op, ilosc_kg, cena_opakowanie, cena_pl, cena_sprzedazy, cena_sprzedazy_jednostka) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
+                  activeSeason,
                   truck.id.trim(),
                   good.towar.trim(),
                   _normalizeParam('cena', good.cena),
@@ -825,30 +1026,44 @@ class DatabaseService {
     });
   }
 
-  /// Replaces database contents with a previously saved local backup snapshot
-  /// inside a single transaction.
-  Future<void> restoreSnapshot(List<Truck> snapshotTrucks) async {
+  /// Replaces database contents for [season] (or active season) with a
+  /// previously saved local backup snapshot inside a single transaction,
+  /// leaving all other seasons untouched.
+  Future<void> restoreSnapshot(
+    List<Truck> snapshotTrucks, {
+    String? season,
+  }) async {
+    final activeSeason = _resolveSeason(season);
     await _withConnection((conn) async {
       await _ensurePricingSchema(conn);
       await conn.transaction((tx) async {
-        await tx.query('DELETE FROM goods');
-        await tx.query('DELETE FROM trucks');
+        await tx.query(
+          'INSERT IGNORE INTO seasons (sezon) VALUES (?)',
+          [activeSeason],
+        );
+        await tx.query('DELETE FROM goods WHERE sezon = ?', [activeSeason]);
+        await tx.query('DELETE FROM trucks WHERE sezon = ?', [activeSeason]);
         for (final truck in snapshotTrucks) {
-          await _insertTruckFull(tx, truck);
+          await _insertTruckFull(tx, truck, season: activeSeason);
         }
       });
     });
   }
 
-  Future<void> _insertTruckFull(TransactionContext tx, Truck truck) async {
+  Future<void> _insertTruckFull(
+    TransactionContext tx,
+    Truck truck, {
+    required String season,
+  }) async {
     await tx.query(
       'INSERT INTO trucks ('
-      'id, data_zaladunku, dostawca, firma_transportowa, stawka_za_fracht_euro, '
+      'sezon, id, data_zaladunku, dostawca, firma_transportowa, stawka_za_fracht_euro, '
       'koszt_agencji, nr_rej_auta, fv_za_transport, data_rozladunku, agencja_celna, '
       'dok, fv_od_agencji, sad, zc_299_291, dojechalo, uwagi, czy_kg, vat_transport, anulowane, kurs_eur, '
       'ilosc_kg_auto, nr_pz, korekta, korekta_notatka'
-      ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
+        season,
         truck.id.trim(),
         AppFormatters.toSqlDate(truck.dataZaladunku),
         truck.dostawca.trim(),
@@ -882,9 +1097,10 @@ class DatabaseService {
       final sellingUnit = good.cenaSprzedazyJednostka == 'op' ? 'op' : 'kg';
       await tx.query(
         'INSERT INTO goods '
-        '(truck_id, towar, cena, ilosc_palet, ilosc_opakowan, ilosc_kg_w_op, ilosc_kg, cena_opakowanie, cena_pl, cena_sprzedazy, cena_sprzedazy_jednostka) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        '(sezon, truck_id, towar, cena, ilosc_palet, ilosc_opakowan, ilosc_kg_w_op, ilosc_kg, cena_opakowanie, cena_pl, cena_sprzedazy, cena_sprzedazy_jednostka) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
+          season,
           truck.id.trim(),
           good.towar.trim(),
           _normalizeParam('cena', good.cena),
@@ -904,10 +1120,13 @@ class DatabaseService {
   /// Batch-updates existing `trucks.data_rozladunku` ("Planowane rozładowanie")
   /// inside a single transaction without altering database schema or tables.
   Future<void> updateTrucksPlannedUnloadingDates(
-    Map<String, DateTime> datesByTruckId,
-  ) async {
+    Map<String, DateTime> datesByTruckId, {
+    String? season,
+  }) async {
     if (datesByTruckId.isEmpty) return;
+    final activeSeason = _resolveSeason(season);
     await _withConnection((conn) async {
+      await _ensurePricingSchema(conn);
       await conn.transaction((tx) async {
         for (final entry in datesByTruckId.entries) {
           final id = entry.key.trim();
@@ -915,8 +1134,8 @@ class DatabaseService {
           final sqlDate = AppFormatters.toSqlDate(entry.value);
           if (sqlDate == null) continue;
           await tx.query(
-            'UPDATE trucks SET data_rozladunku = ? WHERE id = ?',
-            [sqlDate, id],
+            'UPDATE trucks SET data_rozladunku = ? WHERE id = ? AND sezon = ?',
+            [sqlDate, id, activeSeason],
           );
         }
       });

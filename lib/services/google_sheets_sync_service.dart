@@ -961,6 +961,17 @@ class GoogleSheetsSyncService {
       return rounded.toString();
     }
 
+    if (RegExp(r'^\d+(?:\.\d+)?(?:\+\d+(?:\.\d+)?)+$').hasMatch(cleaned)) {
+      final sum = cleaned
+          .split('+')
+          .fold<double>(0.0, (acc, part) => acc + (double.tryParse(part) ?? 0.0));
+      final rounded = sum.round();
+      warnings.add(
+        '$truckId: $fieldLabel „$trimmed” — zsumowano do $rounded.',
+      );
+      return rounded.toString();
+    }
+
     final match = RegExp(r'-?\d+(?:[.,]\d+)?').firstMatch(trimmed);
     if (match != null) {
       final firstNum = double.tryParse(match.group(0)!.replaceAll(',', '.'));
