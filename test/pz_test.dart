@@ -7,6 +7,8 @@ import 'package:aps_rozliczenia/models/truck.dart';
 import 'package:aps_rozliczenia/pages/pz_page.dart';
 import 'package:aps_rozliczenia/services/symfonia_pz_service.dart';
 import 'package:aps_rozliczenia/services/sync_config_store.dart';
+import 'package:aps_rozliczenia/state/app_navigation.dart';
+import 'package:aps_rozliczenia/state/app_settings.dart';
 import 'package:aps_rozliczenia/state/pz_list_repository.dart';
 import 'package:aps_rozliczenia/utils/pz_calculator.dart';
 
@@ -16,14 +18,18 @@ class _FakeSymfoniaClient implements SymfoniaPzClient {
     required this.detailsByPz,
     required this.salesByKey,
     this.autocompleteGate,
+    this.pzItemsBySeason,
   });
 
   final List<SymfoniaPzItem> pzItems;
   final Map<String, SymfoniaPzDetails> detailsByPz;
   final Map<String, SymfoniaPzFetchResult> salesByKey;
+  final Map<String, List<SymfoniaPzItem>>? pzItemsBySeason;
   Completer<void>? autocompleteGate;
 
   int autocompleteFetchCount = 0;
+  final List<String?> requestedSeasons = [];
+  String? lastStepSeason;
 
   SymfoniaOdbcConfig _config = const SymfoniaOdbcConfig();
 
@@ -37,14 +43,19 @@ class _FakeSymfoniaClient implements SymfoniaPzClient {
 
   @override
   Future<SymfoniaAutocompleteData> fetchAutocompleteLists({
+    String? season,
     SymfoniaOdbcConfig? config,
   }) async {
     autocompleteFetchCount++;
+    requestedSeasons.add(season);
     final gate = autocompleteGate;
     if (gate != null && !gate.isCompleted) {
       await gate.future;
     }
-    return SymfoniaAutocompleteData(pzItems: pzItems);
+    final items = (season != null && pzItemsBySeason != null)
+        ? (pzItemsBySeason![season] ?? const <SymfoniaPzItem>[])
+        : pzItems;
+    return SymfoniaAutocompleteData(pzItems: items);
   }
 
   @override
@@ -87,9 +98,14 @@ class _FakeSymfoniaClient implements SymfoniaPzClient {
   Future<SymfoniaPzItem?> findPzBySequenceNumber(
     int sequenceNumber, {
     String? preferredYearSuffix,
+    String? season,
     SymfoniaOdbcConfig? config,
   }) async {
-    for (final item in pzItems) {
+    lastStepSeason = season;
+    final items = (season != null && pzItemsBySeason != null)
+        ? (pzItemsBySeason![season] ?? const <SymfoniaPzItem>[])
+        : pzItems;
+    for (final item in items) {
       if (parsePzLeadingNumber(item.kod) == sequenceNumber) {
         return item;
       }
@@ -403,6 +419,15 @@ void main() {
       expect(stepPzCode('292/12/26/PZ', 1, knownCodes: known), '293/12/26/PZ');
       // Floor at 1
       expect(stepPzCode('1/01/26/PZ', -1, knownCodes: known), isNull);
+    });
+
+    test('floorPzPriceTo2Decimals always rounds down without dropping exact grosze', () {
+      expect(floorPzPriceTo2Decimals(50.389), 50.38);
+      expect(floorPzPriceTo2Decimals(50.381), 50.38);
+      expect(floorPzPriceTo2Decimals(50.38), 50.38);
+      expect(floorPzPriceTo2Decimals(12.00), 12.00);
+      expect(floorPzPriceTo2Decimals(2280 / 260), 8.76);
+      expect(floorPzPriceTo2Decimals(double.nan), 0.0);
     });
 
     test('formatCompactDecimalText omits decimal zeros and keeps non-zero decimals', () {
@@ -965,7 +990,7 @@ void main() {
     );
 
     testWidgets(
-      'combines up to 5 PZs via +, calculates shared goods together, and saves to a single truck (A-21A + A-21B -> A-21)',
+      'combines up to 10 PZs via +, calculates shared goods together, and saves to a single truck (A-21A + A-21B -> A-21)',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1400, 950));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -1115,18 +1140,24 @@ void main() {
         expect(find.text('15,00 zł'), findsWidgets);
         expect(find.text('3 000,00 zł'), findsWidgets);
 
-        // Verify '+' adds up to hard max of 5 slots (cannot add a 6th)
-        for (var i = 0; i < 5; i++) {
-          await tester.tap(find.byIcon(Icons.add_rounded));
+        // Verify '+' adds up to hard max of 10 slots (cannot add an 11th)
+        for (var i = 0; i < 10; i++) {
+          final addBtn = find.byIcon(Icons.add_rounded);
+          await tester.ensureVisible(addBtn);
+          await tester.pumpAndSettle();
+          await tester.tap(addBtn);
           await tester.pumpAndSettle();
         }
-        expect(find.byIcon(Icons.remove_rounded), findsNWidgets(4));
-        expect(find.widgetWithText(TextField, 'Numer PZ 5'), findsOneWidget);
-        expect(find.widgetWithText(TextField, 'Numer PZ 6'), findsNothing);
+        expect(find.byIcon(Icons.remove_rounded), findsNWidgets(9));
+        expect(find.widgetWithText(TextField, 'Numer PZ 10'), findsOneWidget);
+        expect(find.widgetWithText(TextField, 'Numer PZ 11'), findsNothing);
 
-        // Remove the 3 empty extra slots (leaving PZ 1 and PZ 2)
-        for (var i = 0; i < 3; i++) {
-          await tester.tap(find.byIcon(Icons.remove_rounded).last);
+        // Remove the 8 empty extra slots (leaving PZ 1 and PZ 2)
+        for (var i = 0; i < 8; i++) {
+          final removeBtn = find.byIcon(Icons.remove_rounded).last;
+          await tester.ensureVisible(removeBtn);
+          await tester.pumpAndSettle();
+          await tester.tap(removeBtn);
           await tester.pumpAndSettle();
         }
         expect(find.byIcon(Icons.remove_rounded), findsOneWidget);
@@ -1334,4 +1365,363 @@ void main() {
       );
     });
   });
+
+  group('Season-aware Symfonia PZ fetching', () {
+    test('buildSeasonDateFilterClause and SQL builders scope PZs cleanly to season', () {
+      expect(
+        SymfoniaPzService.buildSeasonDateFilterClause('2025-2026'),
+        "CAST(m.data AS DATE) >= CAST('20250901' AS DATE) "
+        "AND CAST(m.data AS DATE) < CAST('20260901' AS DATE)",
+      );
+      expect(
+        SymfoniaPzService.buildSeasonDateFilterClause('2026-2027'),
+        "CAST(m.data AS DATE) >= CAST('20260901' AS DATE) "
+        "AND CAST(m.data AS DATE) < CAST('20270901' AS DATE)",
+      );
+      expect(SymfoniaPzService.buildSeasonDateFilterClause(null), isNull);
+      expect(SymfoniaPzService.buildSeasonDateFilterClause('invalid'), isNull);
+
+      final seasonListSql =
+          SymfoniaPzService.buildAutocompleteListsSql(season: '2025-2026');
+      SymfoniaPzService.assertReadOnlySql(seasonListSql);
+      expect(seasonListSql, contains('SELECT TOP 5000'));
+      expect(seasonListSql, contains("WHERE m.seria = 'PZ' AND CAST(m.data AS DATE)"));
+      expect(seasonListSql, contains("CAST('20250901' AS DATE)"));
+      expect(seasonListSql, contains("CAST('20260901' AS DATE)"));
+
+      final fallbackListSql = SymfoniaPzService.buildAutocompleteListsSql();
+      SymfoniaPzService.assertReadOnlySql(fallbackListSql);
+      expect(fallbackListSql, contains('SELECT TOP 130'));
+      expect(fallbackListSql, isNot(contains('20250901')));
+
+      final findSql = SymfoniaPzService.buildFindPzBySequenceNumberSql(
+        15,
+        season: '2025-2026',
+      );
+      SymfoniaPzService.assertReadOnlySql(findSql);
+      expect(findSql, contains("m.seria = 'PZ' AND m.serianr = 15 AND"));
+      expect(findSql, contains("CAST('20250901' AS DATE)"));
+      expect(findSql, contains("CAST('20260901' AS DATE)"));
+    });
+
+    test('PzListRepository reloads on season switch, ignores unrelated settings, and discards stale loads', () async {
+      final settings = AppSettingsController(persistToDisk: false);
+      addTearDown(settings.dispose);
+
+      Completer<void>? gate2627 = Completer<void>();
+      final client = _SeasonRaceSymfoniaClient(
+        pzItemsBySeason: const {
+          '2026-2027': [
+            SymfoniaPzItem(kod: '10/11/26/PZ', dostawca: 'Akan', opis: 'A-10'),
+          ],
+          '2025-2026': [
+            SymfoniaPzItem(kod: '10/11/25/PZ', dostawca: 'Globus', opis: 'A-10'),
+          ],
+        },
+        gateForSeason: (season) => season == '2026-2027' ? gate2627 : null,
+      );
+
+      final repo = PzListRepository(
+        client: client,
+        settingsController: settings,
+      );
+      addTearDown(repo.dispose);
+
+      // Start loading for 2026-2027, switch to 2025-2026 before 2026-2027 finishes
+      final staleFuture = repo.ensureLoaded();
+      await Future<void>.delayed(Duration.zero);
+      expect(client.requestedSeasons, ['2026-2027']);
+
+      await settings.setActiveSeason('2025-2026');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(repo.activeSeason, '2025-2026');
+      expect(repo.loadedSeason, '2025-2026');
+      expect(repo.pzItems.map((e) => e.kod).toList(), ['10/11/25/PZ']);
+      expect(repo.findPzCodesForTruckId('A-10'), ['10/11/25/PZ']);
+
+      // Complete stale 2026-2027 response — must NOT overwrite 2025-2026 state!
+      gate2627.complete();
+      await staleFuture;
+      await Future<void>.delayed(Duration.zero);
+
+      expect(repo.loadedSeason, '2025-2026');
+      expect(repo.pzItems.map((e) => e.kod).toList(), ['10/11/25/PZ']);
+
+      // Populate query caches, then change unrelated setting (themeMode) -> no reload or cache wipe
+      repo.cacheDetails(
+        ['10/11/25/PZ'],
+        const SymfoniaMultiPzDetails(
+          pzCodes: ['10/11/25/PZ'],
+          headers: [],
+          goods: ['Cytryna'],
+        ),
+      );
+      final fetchesBeforeTheme = client.requestedSeasons.length;
+      await settings.setThemeMode(ThemeMode.dark);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(client.requestedSeasons.length, fetchesBeforeTheme);
+      expect(repo.getCachedDetails(['10/11/25/PZ'])?.goods, ['Cytryna']);
+
+      // Switching back to 2026-2027 clears query cache and reloads 2026-2027 items
+      await settings.setActiveSeason('2026-2027');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(repo.loadedSeason, '2026-2027');
+      expect(repo.getCachedDetails(['10/11/25/PZ']), isNull);
+      expect(repo.pzItems.map((e) => e.kod).toList(), ['10/11/26/PZ']);
+      expect(repo.findPzCodesForTruckId('A-10'), ['10/11/26/PZ']);
+    });
+
+    testWidgets(
+      'PzPage shows active season, passes season to lookup, and reloads list on season switch',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1400, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        const pz2627 = '10/11/26/PZ';
+        const pz2526 = '220/03/26/PZ';
+        const stepTarget2627 = '9/11/26/PZ';
+
+        final settings = AppSettingsController(persistToDisk: false);
+        addTearDown(settings.dispose);
+
+        final fakeClient = _FakeSymfoniaClient(
+          pzItems: const [],
+          pzItemsBySeason: const {
+            '2026-2027': [
+              SymfoniaPzItem(kod: pz2627, dostawca: 'Akan', opis: 'A-10'),
+            ],
+            '2025-2026': [
+              SymfoniaPzItem(kod: pz2526, dostawca: 'Globus', opis: 'A-5'),
+            ],
+          },
+          detailsByPz: const {
+            pz2627: SymfoniaPzDetails(
+              pz: pz2627,
+              dostawca: 'Akan',
+              opis: 'A-10',
+              goods: ['Cytryna'],
+            ),
+            stepTarget2627: SymfoniaPzDetails(
+              pz: stepTarget2627,
+              dostawca: 'Akan',
+              opis: 'A-9',
+              goods: ['Cytryna'],
+            ),
+            pz2526: SymfoniaPzDetails(
+              pz: pz2526,
+              dostawca: 'Globus',
+              opis: 'A-5',
+              goods: ['Mandarynka'],
+            ),
+          },
+          salesByKey: const {
+            '$pz2627|Cytryna': SymfoniaPzFetchResult(
+              pz: pz2627,
+              towar: 'Cytryna',
+              totalPzQuantity: 100,
+              rows: [
+                PzSaleRow(
+                  index: 0,
+                  wz: 'WZ/1/2026',
+                  towar: 'Cytryna',
+                  data: '2026-11-12',
+                  iloscFv: 100,
+                  iloscPz: 100,
+                  cena: 10,
+                ),
+              ],
+            ),
+            '$stepTarget2627|Cytryna': SymfoniaPzFetchResult(
+              pz: stepTarget2627,
+              towar: 'Cytryna',
+              totalPzQuantity: 80,
+              rows: [
+                PzSaleRow(
+                  index: 0,
+                  wz: 'WZ/2/2026',
+                  towar: 'Cytryna',
+                  data: '2026-11-10',
+                  iloscFv: 80,
+                  iloscPz: 80,
+                  cena: 9,
+                ),
+              ],
+            ),
+          },
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: PzPage(
+              symfoniaClient: fakeClient,
+              settingsController: settings,
+              trucksOverride: const [],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('sezon 2026-2027'), findsOneWidget);
+        expect(fakeClient.requestedSeasons, ['2026-2027']);
+
+        // Open autocomplete -> sees only 2026-2027 PZ
+        await tester.tap(find.widgetWithText(TextField, 'Numer PZ'));
+        await tester.pumpAndSettle();
+        expect(find.text(pz2627), findsOneWidget);
+        expect(find.text(pz2526), findsNothing);
+
+        // Select 2026-2027 PZ, then step down (9) -> calls findPzBySequenceNumber with season 2026-2027
+        await tester.tap(find.text(pz2627));
+        await tester.pumpAndSettle();
+        expect(find.text('10,00 zł'), findsWidgets);
+
+        await tester.tap(find.byTooltip('Poprzednia PZ (-1)'));
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pumpAndSettle();
+        expect(fakeClient.lastStepSeason, '2026-2027');
+
+        // Switch season to 2025-2026 -> clears old PZ state, updates header, reloads 2025-2026 list
+        await settings.setActiveSeason('2025-2026');
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining('sezon 2025-2026'), findsOneWidget);
+        expect(fakeClient.requestedSeasons.last, '2025-2026');
+        final pzField = tester.widget<TextField>(
+          find.widgetWithText(TextField, 'Numer PZ'),
+        );
+        expect(pzField.controller?.text, isEmpty);
+
+        // Open autocomplete again -> sees only 2025-2026 PZ
+        await tester.tap(find.widgetWithText(TextField, 'Numer PZ'));
+        await tester.pumpAndSettle();
+        expect(find.text(pz2526), findsOneWidget);
+        expect(find.text(pz2627), findsNothing);
+      },
+    );
+
+    test('findPzCodesForTruckId matches prefixed, split, and spaced Symfonia opis safely', () async {
+      final settings = AppSettingsController(persistToDisk: false);
+      addTearDown(settings.dispose);
+
+      final client = _FakeSymfoniaClient(
+        pzItems: const [
+          SymfoniaPzItem(kod: '1/11/26/PZ', dostawca: 'Akan', opis: 'AUTO A-21 1 CZ.'),
+          SymfoniaPzItem(kod: '2/11/26/PZ', dostawca: 'Akan', opis: 'NR A-21B'),
+          SymfoniaPzItem(kod: '3/11/26/PZ', dostawca: 'Globus', opis: 'A 5'),
+          SymfoniaPzItem(kod: '4/11/26/PZ', dostawca: 'Globus', opis: 'A-2'),
+        ],
+        detailsByPz: const {},
+        salesByKey: const {},
+      );
+      final repo = PzListRepository(
+        client: client,
+        settingsController: settings,
+      );
+      addTearDown(repo.dispose);
+      await repo.ensureLoaded();
+
+      expect(repo.findPzCodesForTruckId('A-21'), ['1/11/26/PZ', '2/11/26/PZ']);
+      expect(repo.findPzCodesForTruckId('A-2'), ['4/11/26/PZ']);
+      expect(repo.findPzCodesForTruckId('A-5'), ['3/11/26/PZ']);
+      expect(repo.findPzCodesForTruckId('A-99'), isEmpty);
+    });
+
+    testWidgets(
+      'PzPage automatically resolves pending truckId from Symfonia when opened via openPzForTruckId',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1400, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        addTearDown(AppNavigationController.instance.reset);
+
+        const pzCode = '44/11/26/PZ';
+        final settings = AppSettingsController(persistToDisk: false);
+        addTearDown(settings.dispose);
+
+        final fakeClient = _FakeSymfoniaClient(
+          pzItems: const [
+            SymfoniaPzItem(kod: pzCode, dostawca: 'Akan', opis: 'AUTO A-44'),
+          ],
+          detailsByPz: const {
+            pzCode: SymfoniaPzDetails(
+              pz: pzCode,
+              dostawca: 'Akan',
+              opis: 'AUTO A-44',
+              goods: ['Cytryna'],
+            ),
+          },
+          salesByKey: const {
+            '$pzCode|Cytryna': SymfoniaPzFetchResult(
+              pz: pzCode,
+              towar: 'Cytryna',
+              totalPzQuantity: 50,
+              rows: [
+                PzSaleRow(
+                  index: 0,
+                  wz: 'WZ/44/2026',
+                  towar: 'Cytryna',
+                  data: '2026-11-20',
+                  iloscFv: 50,
+                  iloscPz: 50,
+                  cena: 14,
+                ),
+              ],
+            ),
+          },
+        );
+
+        AppNavigationController.instance.openPzForTruckId('A-44');
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: PzPage(
+              symfoniaClient: fakeClient,
+              settingsController: settings,
+              trucksOverride: const [],
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final pzField = tester.widget<TextField>(
+          find.widgetWithText(TextField, 'Numer PZ'),
+        );
+        expect(pzField.controller?.text, pzCode);
+        expect(find.text('14,00 zł'), findsWidgets);
+      },
+    );
+  });
+}
+
+class _SeasonRaceSymfoniaClient extends _FakeSymfoniaClient {
+  _SeasonRaceSymfoniaClient({
+    required Map<String, List<SymfoniaPzItem>> pzItemsBySeason,
+    required this.gateForSeason,
+  }) : super(
+          pzItems: const [],
+          pzItemsBySeason: pzItemsBySeason,
+          detailsByPz: const {},
+          salesByKey: const {},
+        );
+
+  final Completer<void>? Function(String? season) gateForSeason;
+
+  @override
+  Future<SymfoniaAutocompleteData> fetchAutocompleteLists({
+    String? season,
+    SymfoniaOdbcConfig? config,
+  }) async {
+    autocompleteFetchCount++;
+    requestedSeasons.add(season);
+    final gate = gateForSeason(season);
+    if (gate != null && !gate.isCompleted) {
+      await gate.future;
+    }
+    final items = (season != null && pzItemsBySeason != null)
+        ? (pzItemsBySeason![season] ?? const <SymfoniaPzItem>[])
+        : pzItems;
+    return SymfoniaAutocompleteData(pzItems: items);
+  }
 }

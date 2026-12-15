@@ -5,17 +5,17 @@ import 'package:material_ui/material_ui.dart';
 import '../dialogs/calculate_price.dart';
 import '../dialogs/show_truck.dart';
 import '../dialogs/truck_correction_dialog.dart';
+import '../dialogs/truck_manual_profit_dialog.dart';
 import '../models/truck.dart';
 import '../services/image_clipboard_service.dart';
 import '../state/app_navigation.dart';
-import '../state/pz_list_repository.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
 import '../utils/profit_calculator.dart';
-import '../utils/pz_calculator.dart';
 import '../widgets/expressive.dart';
 import '../widgets/profit_truck_card.dart';
 import '../widgets/state_views.dart';
+import '../widgets/truck_context_menu.dart';
 import '../widgets/unloading_schedule_banner.dart';
 
 enum _ProfitBoardFilter {
@@ -38,6 +38,7 @@ class ProfitPage extends StatefulWidget {
     this.todayOverride,
     this.onSaveSellingPriceOverride,
     this.onSaveCorrectionOverride,
+    this.onSaveManualProfitOverride,
     this.onCopyScreenshotOverride,
   });
 
@@ -55,6 +56,13 @@ class ProfitPage extends StatefulWidget {
   final Future<void> Function(String truckId, String korektaPln, String notatka)?
       onSaveCorrectionOverride;
 
+  /// Optional truck manual profit persistence override used by widget tests.
+  final Future<void> Function(
+    String truckId,
+    String zyskRecznyPln,
+    String notatka,
+  )? onSaveManualProfitOverride;
+
   /// Optional screenshot copy override used by widget tests.
   final Future<void> Function(BuildContext context, Widget screenshotWidget)?
       onCopyScreenshotOverride;
@@ -69,6 +77,8 @@ class _ProfitPageState extends State<ProfitPage> {
   final Map<String, GoodSellingInput> _draftInputs = {};
   final Map<String, ({String korekta, String notatka})> _correctionOverrides =
       {};
+  final Map<String, ({String zyskReczny, String notatka})>
+      _manualProfitOverrides = {};
   final Map<String, Timer> _saveTimers = {};
   final Map<String, ({int goodId, GoodSellingInput input})> _pendingSaves = {};
   final Set<String> _savingKeys = {};
@@ -167,11 +177,7 @@ class _ProfitPageState extends State<ProfitPage> {
   }
 
   void _openTruckInPz(Truck truck) {
-    final linkedCodes = parseStoredPzCodes(truck.nrPz);
-    final codes = linkedCodes.isNotEmpty
-        ? linkedCodes
-        : PzListRepository.instance.findPzCodesForTruckId(truck.id);
-    AppNavigationController.instance.openPzForCodes(codes);
+    openTruckInPz(truck);
   }
 
   GoodSellingInput _inputForGood(Truck truck, GoodItem good, int index) {
@@ -192,19 +198,30 @@ class _ProfitPageState extends State<ProfitPage> {
   }
 
   bool _hasAnyPriceForTruck(Truck truck) {
-    for (var i = 0; i < truck.goods.length; i++) {
-      if (_inputForGood(truck, truck.goods[i], i).rawPrice.trim().isNotEmpty) {
+    final effective = _effectiveTruck(truck);
+    if (resolveTruckManualProfitPln(effective) != null) return true;
+    for (var i = 0; i < effective.goods.length; i++) {
+      if (_inputForGood(effective, effective.goods[i], i)
+          .rawPrice
+          .trim()
+          .isNotEmpty) {
         return true;
       }
     }
     return false;
   }
 
-  /// True when a truck has at least one good without a selling price yet.
+  /// True when a truck has at least one good without a selling price yet and
+  /// does not have a manual profit override set.
   bool _isTruckUnsettled(Truck truck) {
-    if (truck.goods.isEmpty) return false;
-    for (var i = 0; i < truck.goods.length; i++) {
-      if (_inputForGood(truck, truck.goods[i], i).rawPrice.trim().isEmpty) {
+    final effective = _effectiveTruck(truck);
+    if (resolveTruckManualProfitPln(effective) != null) return false;
+    if (effective.goods.isEmpty) return false;
+    for (var i = 0; i < effective.goods.length; i++) {
+      if (_inputForGood(effective, effective.goods[i], i)
+          .rawPrice
+          .trim()
+          .isEmpty) {
         return true;
       }
     }
@@ -357,6 +374,7 @@ class _ProfitPageState extends State<ProfitPage> {
       (key, _) => !_pendingSaves.containsKey(key) && !_savingKeys.contains(key),
     );
     _correctionOverrides.clear();
+    _manualProfitOverrides.clear();
     if (_draftInputs.length != beforeCount) {
       _draftPresenceVersion++;
     }
@@ -364,12 +382,60 @@ class _ProfitPageState extends State<ProfitPage> {
   }
 
   Truck _effectiveTruck(Truck truck) {
-    final override = _correctionOverrides[truck.id];
-    if (override == null) return truck;
-    return truck.copyWith(
-      korekta: override.korekta,
-      korektaNotatka: override.notatka,
+    var result = truck;
+    final corrOverride = _correctionOverrides[truck.id];
+    if (corrOverride != null) {
+      result = result.copyWith(
+        korekta: corrOverride.korekta,
+        korektaNotatka: corrOverride.notatka,
+      );
+    }
+    final manualOverride = _manualProfitOverrides[truck.id];
+    if (manualOverride != null) {
+      result = result.copyWith(
+        zyskReczny: manualOverride.zyskReczny,
+        zyskRecznyNotatka: manualOverride.notatka,
+      );
+    }
+    return result;
+  }
+
+  Future<void> _openManualProfitDialog(
+    Truck truck,
+    TruckProfitResult currentResult,
+  ) async {
+    final result = await showAppDialog<({String zyskReczny, String notatka})>(
+      context: context,
+      builder: (_) => TruckManualProfitDialog(
+        truck: truck,
+        calculatedProfitPln: currentResult.hasCalculatedGoods
+            ? currentResult.calculatedProfitPln
+            : null,
+        onSaveOverride: widget.onSaveManualProfitOverride,
+      ),
     );
+    if (result == null || !mounted) return;
+
+    if (widget.trucksOverride != null) {
+      setState(() {
+        _manualProfitOverrides[truck.id] = result;
+        _draftPresenceVersion++;
+      });
+    }
+
+    final hasValue = result.zyskReczny.trim().isNotEmpty;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            hasValue
+                ? 'Zapisano zysk ręczny dla auta ${truck.id}'
+                : 'Usunięto zysk ręczny z auta ${truck.id}',
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
   }
 
   Future<void> _openCorrectionDialog(Truck truck) async {
@@ -758,6 +824,8 @@ class _ProfitPageState extends State<ProfitPage> {
             );
           },
           onEditCorrection: () => _openCorrectionDialog(truck),
+          onEditManualProfit: () =>
+              _openManualProfitDialog(truck, profitResult),
           onCopyScreenshot: () =>
               _copyTruckProfitScreenshot(profitResult, today),
           onOpenDetails: () => showAppDialog(

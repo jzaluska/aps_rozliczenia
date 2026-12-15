@@ -11,6 +11,7 @@ import '../utils/profit_summary.dart';
 import '../widgets/expressive.dart';
 import '../widgets/produce_icon.dart';
 import '../widgets/state_views.dart';
+import '../widgets/truck_context_menu.dart';
 
 enum _SummaryViewMode { trucks, bySupplier, byProduct, byMonth }
 
@@ -1022,9 +1023,16 @@ class _TruckSummaryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final colors = _summarySemanticColors(context, scheme, entry.isProfitable);
+    final colors = _summarySemanticColors(
+      context,
+      scheme,
+      entry.isProfitable,
+      isManual: entry.hasManualProfit,
+    );
 
-    return Card(
+    return TruckContextMenuRegion(
+      truck: entry.truck,
+      child: Card(
       margin: EdgeInsets.zero,
       elevation: 0.5,
       clipBehavior: Clip.antiAlias,
@@ -1153,14 +1161,26 @@ class _TruckSummaryCard extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          entry.isProfitable
-                              ? Icons.trending_up_rounded
-                              : Icons.trending_down_rounded,
-                          size: 20,
-                          color: colors.onContainer,
-                        ),
-                        const SizedBox(width: 8),
+                        if (entry.hasManualProfit) ...[
+                          _ManualProfitHandBadge(
+                            truckId: entry.truck.id,
+                            note: entry.manualProfitNotatka,
+                            foreground: colors.onContainer,
+                            borderColor: colors.border,
+                            onTap: () => AppNavigationController.instance
+                                .openProfitForTruck(entry.truck.id),
+                          ),
+                          const SizedBox(width: 8),
+                        ] else ...[
+                          Icon(
+                            entry.isProfitable
+                                ? Icons.trending_up_rounded
+                                : Icons.trending_down_rounded,
+                            size: 20,
+                            color: colors.onContainer,
+                          ),
+                          const SizedBox(width: 8),
+                        ],
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           mainAxisSize: MainAxisSize.min,
@@ -1231,21 +1251,98 @@ class _TruckSummaryCard extends StatelessWidget {
             ),
 
             // Product profit lines (clean, no weight/packages/palettes clutter)
-            for (var i = 0; i < entry.goods.length; i++) ...[
-              if (i > 0)
-                Divider(
-                  height: 1,
-                  indent: 18,
-                  endIndent: 18,
-                  color: scheme.outlineVariant.withValues(alpha: 0.55),
+            if (entry.goods.isEmpty && entry.hasManualProfit)
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.pan_tool_alt_outlined,
+                      size: 16,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        entry.manualProfitNotatka.isNotEmpty
+                            ? 'Zysk wpisany ręcznie · ${entry.manualProfitNotatka}'
+                            : 'Zysk wpisany ręcznie (brak cen sprzedaży towarów)',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              _ProductSummaryRow(goodResult: entry.goods[i]),
-            ],
+              )
+            else
+              for (var i = 0; i < entry.goods.length; i++) ...[
+                if (i > 0)
+                  Divider(
+                    height: 1,
+                    indent: 18,
+                    endIndent: 18,
+                    color: scheme.outlineVariant.withValues(alpha: 0.55),
+                  ),
+                _ProductSummaryRow(goodResult: entry.goods[i]),
+              ],
           ],
         ),
+      ),
       );
     }
   }
+
+class _ManualProfitHandBadge extends StatelessWidget {
+  const _ManualProfitHandBadge({
+    required this.truckId,
+    required this.note,
+    required this.foreground,
+    required this.borderColor,
+    required this.onTap,
+  });
+
+  final String truckId;
+  final String note;
+  final Color foreground;
+  final Color borderColor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final trimmedNote = note.trim();
+    final tooltipText = trimmedNote.isNotEmpty
+        ? 'Zysk ręczny: $trimmedNote\nKliknij, aby otworzyć w zakładce Zysk'
+        : 'Zysk wpisany ręcznie\nKliknij, aby otworzyć w zakładce Zysk';
+
+    return Tooltip(
+      message: tooltipText,
+      child: Material(
+        color: foreground.withValues(alpha: 0.12),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: borderColor),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: ValueKey('manual_profit_hand_$truckId'),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: Icon(
+              Icons.pan_tool_alt_outlined,
+              size: 18,
+              color: foreground,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class _ProductSummaryRow extends StatelessWidget {
   const _ProductSummaryRow({required this.goodResult});
@@ -1552,19 +1649,27 @@ class _GroupAggregateCard extends StatelessWidget {
 }) _summarySemanticColors(
   BuildContext context,
   ColorScheme scheme,
-  bool isProfitable,
-) {
+  bool isProfitable, {
+  bool isManual = false,
+}) {
   final isDark = scheme.brightness == Brightness.dark;
   final sem = AppSemanticColors.of(context);
-  final container = isProfitable ? sem.profitContainer : sem.lossContainer;
-  final onContainer =
-      isProfitable ? sem.onProfitContainer : sem.onLossContainer;
+  final container = isManual
+      ? (isProfitable ? sem.infoContainer : sem.manualLossContainer)
+      : (isProfitable ? sem.profitContainer : sem.lossContainer);
+  final onContainer = isManual
+      ? (isProfitable ? sem.onInfoContainer : sem.onManualLossContainer)
+      : (isProfitable ? sem.onProfitContainer : sem.onLossContainer);
   return (
     container: container,
     onContainer: onContainer,
-    border: onContainer.withValues(alpha: isDark ? 0.30 : 0.25),
+    border: isManual
+        ? (isProfitable ? sem.infoBorder : sem.manualLossBorder)
+        : onContainer.withValues(alpha: isDark ? 0.30 : 0.25),
     badgeBg: onContainer.withValues(alpha: isDark ? 0.16 : 0.11),
-    barColor: isProfitable ? sem.profitBar : sem.lossBar,
+    barColor: isManual
+        ? (isProfitable ? sem.infoBar : sem.manualLossBar)
+        : (isProfitable ? sem.profitBar : sem.lossBar),
   );
 }
 

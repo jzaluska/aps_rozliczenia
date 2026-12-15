@@ -92,6 +92,9 @@ class ProfitSummaryTruckEntry {
     required this.marginPercent,
     this.korektaPln = 0.0,
     this.korektaNotatka = '',
+    this.manualProfitPln,
+    this.manualProfitNotatka = '',
+    this.calculatedProfitPln,
   }) : primaryProductSortKey = _computePrimaryProductSortKey(goods);
 
   final Truck truck;
@@ -107,11 +110,16 @@ class ProfitSummaryTruckEntry {
   final double? marginPercent;
   final double korektaPln;
   final String korektaNotatka;
+  final double? manualProfitPln;
+  final String manualProfitNotatka;
+  final double? calculatedProfitPln;
   final String primaryProductSortKey;
 
   bool get isProfitable => totalProfitPln >= 0;
 
   bool get hasCorrection => korektaPln > 0;
+
+  bool get hasManualProfit => manualProfitPln != null;
 
   bool get isFilteredSubset => goods.length < totalCalculatedGoodsOnTruck;
 
@@ -269,7 +277,7 @@ ProfitSummaryReport buildProfitSummaryReport({
     final fullProfit = calculateTruckProfitFromSaved(truck);
     final calculatedGoods =
         fullProfit.goods.where((g) => g.isCalculated).toList();
-    if (calculatedGoods.isEmpty) continue;
+    if (calculatedGoods.isEmpty && !fullProfit.hasManualProfit) continue;
 
     totalTrucksWithProfit++;
 
@@ -317,7 +325,9 @@ ProfitSummaryReport buildProfitSummaryReport({
             return selectedProductKeys.contains(prodGroup.key);
           }).toList();
 
-    if (matchedGoods.isEmpty) continue;
+    final hasManualOverride =
+        selectedProductKeys.isEmpty && fullProfit.hasManualProfit;
+    if (matchedGoods.isEmpty && !hasManualOverride) continue;
 
     var truckRevenue = 0.0;
     var truckCost = 0.0;
@@ -325,13 +335,21 @@ ProfitSummaryReport buildProfitSummaryReport({
       truckRevenue += g.revenuePln ?? 0.0;
       truckCost += g.costPln ?? 0.0;
     }
-    // Corrections belong strictly to the whole truck (never individual products),
-    // so apply them whenever no product-level subset filter is active.
-    final truckKorekta =
+    // Corrections and manual profit overrides belong strictly to the whole truck
+    // (never individual products), so apply them when no product subset filter is active.
+    final rawKorekta =
         selectedProductKeys.isEmpty ? resolveTruckCorrectionPln(truck) : 0.0;
+    final truckKorekta = hasManualOverride ? 0.0 : rawKorekta;
     final truckKorektaNotatka =
-        selectedProductKeys.isEmpty ? truck.korektaNotatka.trim() : '';
-    final truckProfit = (truckRevenue - truckCost) + truckKorekta;
+        (!hasManualOverride && selectedProductKeys.isEmpty)
+            ? truck.korektaNotatka.trim()
+            : '';
+    final calculatedProfit = matchedGoods.isNotEmpty
+        ? (truckRevenue - truckCost) + rawKorekta
+        : null;
+    final truckProfit = hasManualOverride
+        ? fullProfit.manualProfitPln!
+        : (truckRevenue - truckCost) + truckKorekta;
     final truckMargin =
         truckRevenue > 0 ? (truckProfit / truckRevenue) * 100.0 : null;
 
@@ -350,6 +368,10 @@ ProfitSummaryReport buildProfitSummaryReport({
         marginPercent: truckMargin,
         korektaPln: truckKorekta,
         korektaNotatka: truckKorektaNotatka,
+        manualProfitPln: hasManualOverride ? fullProfit.manualProfitPln : null,
+        manualProfitNotatka:
+            hasManualOverride ? fullProfit.manualProfitNotatka : '',
+        calculatedProfitPln: hasManualOverride ? calculatedProfit : null,
       ),
     );
   }
@@ -360,6 +382,7 @@ ProfitSummaryReport buildProfitSummaryReport({
   // Compute overall KPIs across filtered entries.
   var totalRevenue = 0.0;
   var totalCost = 0.0;
+  var totalProfit = 0.0;
   var totalKorekta = 0.0;
   var totalItems = 0;
   var profitableTrucks = 0;
@@ -368,6 +391,7 @@ ProfitSummaryReport buildProfitSummaryReport({
   for (final e in entries) {
     totalRevenue += e.totalRevenuePln;
     totalCost += e.totalCostPln;
+    totalProfit += e.totalProfitPln;
     totalKorekta += e.korektaPln;
     totalItems += e.goods.length;
     if (e.isProfitable) {
@@ -376,7 +400,6 @@ ProfitSummaryReport buildProfitSummaryReport({
       lossTrucks++;
     }
   }
-  final totalProfit = (totalRevenue - totalCost) + totalKorekta;
   final totalMargin =
       totalRevenue > 0 ? (totalProfit / totalRevenue) * 100.0 : null;
   final avgProfitPerTruck =
@@ -487,6 +510,7 @@ List<ProfitGroupAggregate> _aggregateBySupplier(
       truckId: e.truck.id,
       revenue: e.totalRevenuePln,
       cost: e.totalCostPln,
+      profit: e.totalProfitPln,
       korekta: e.korektaPln,
       itemCount: e.goods.length,
     );
@@ -533,6 +557,7 @@ List<ProfitGroupAggregate> _aggregateByMonth(
       truckId: e.truck.id,
       revenue: e.totalRevenuePln,
       cost: e.totalCostPln,
+      profit: e.totalProfitPln,
       korekta: e.korektaPln,
       itemCount: e.goods.length,
     );
@@ -555,6 +580,7 @@ class _GroupAcc {
   final Set<String> _truckIds = {};
   double _revenue = 0.0;
   double _cost = 0.0;
+  double _profit = 0.0;
   double _korekta = 0.0;
   int _items = 0;
   int _profitable = 0;
@@ -564,15 +590,17 @@ class _GroupAcc {
     required String truckId,
     required double revenue,
     required double cost,
+    required double profit,
     double korekta = 0.0,
     required int itemCount,
   }) {
     _truckIds.add(truckId);
     _revenue += revenue;
     _cost += cost;
+    _profit += profit;
     _korekta += korekta;
     _items += itemCount;
-    if ((revenue - cost) + korekta >= 0) {
+    if (profit >= 0) {
       _profitable++;
     } else {
       _loss++;
@@ -584,11 +612,13 @@ class _GroupAcc {
     required double revenue,
     required double cost,
   }) {
+    final itemProfit = revenue - cost;
     _truckIds.add(truckId);
     _revenue += revenue;
     _cost += cost;
+    _profit += itemProfit;
     _items++;
-    if (revenue - cost >= 0) {
+    if (itemProfit >= 0) {
       _profitable++;
     } else {
       _loss++;
@@ -596,7 +626,7 @@ class _GroupAcc {
   }
 
   ProfitGroupAggregate toAggregate(String key) {
-    final profit = (_revenue - _cost) + _korekta;
+    final profit = _profit;
     final margin = _revenue > 0 ? (profit / _revenue) * 100.0 : null;
     final trucksCount = _truckIds.length;
     return ProfitGroupAggregate(

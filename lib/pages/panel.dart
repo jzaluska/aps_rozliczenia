@@ -13,6 +13,7 @@ import '../widgets/calendar_widget.dart';
 import '../widgets/expressive.dart';
 import '../widgets/produce_icon.dart';
 import '../widgets/state_views.dart';
+import '../widgets/truck_context_menu.dart';
 
 /// Clickable summary card on the dashboard that displays a count and optionally
 /// filters the shipment list on the left.
@@ -738,11 +739,14 @@ class _PanelWidgetState extends State<PanelWidget> {
                 : const Color(0xFFECEEF1))
             : scheme.surfaceContainerLow;
 
-        return Material(
-          color: rowBg,
-          shape: RoundedRectangleBorder(borderRadius: radius),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
+        return TruckContextMenuRegion(
+          truck: truck,
+          showEdit: false,
+          child: Material(
+            color: rowBg,
+            shape: RoundedRectangleBorder(borderRadius: radius),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
             onTap: () {
               showAppDialog(
                 context: context,
@@ -973,6 +977,7 @@ class _PanelWidgetState extends State<PanelWidget> {
               ),
             ),
           ),
+        ),
         );
       },
     );

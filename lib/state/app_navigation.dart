@@ -36,6 +36,7 @@ class AppNavigationController extends ChangeNotifier {
 
   String? _pendingProfitTruckId;
   List<String>? _pendingPzCodes;
+  String? _pendingPzTruckId;
 
   int _profitHighlightSeq = 0;
   String? _highlightedProfitTruckId;
@@ -50,6 +51,7 @@ class AppNavigationController extends ChangeNotifier {
 
   String? get pendingProfitTruckId => _pendingProfitTruckId;
   List<String>? get pendingPzCodes => _pendingPzCodes;
+  String? get pendingPzTruckId => _pendingPzTruckId;
 
   int get profitHighlightSeq => _profitHighlightSeq;
   String? get highlightedProfitTruckId => _highlightedProfitTruckId;
@@ -95,8 +97,36 @@ class AppNavigationController extends ChangeNotifier {
         .map((c) => c.trim())
         .where((c) => c.isNotEmpty)
         .toList();
+    _pendingPzTruckId = null;
     if (cleaned.isNotEmpty) {
       _pendingPzCodes = cleaned;
+      _pzHighlightSeq++;
+    }
+    _showingSettings = false;
+    _selectedIndex = AppTabIndex.pz;
+    notifyListeners();
+  }
+
+  /// Switches to the `PZ` tab for [truckId].
+  ///
+  /// Uses [knownPzCodes] immediately when available; otherwise queues
+  /// [truckId] so `PzPage` automatically matches its PZ document(s) in Symfonia.
+  void openPzForTruckId(
+    String truckId, {
+    List<String> knownPzCodes = const [],
+  }) {
+    final cleanedCodes = knownPzCodes
+        .map((c) => c.trim())
+        .where((c) => c.isNotEmpty)
+        .toList();
+    final trimmedId = truckId.trim();
+    if (cleanedCodes.isNotEmpty) {
+      _pendingPzCodes = cleanedCodes;
+      _pendingPzTruckId = null;
+      _pzHighlightSeq++;
+    } else if (trimmedId.isNotEmpty) {
+      _pendingPzCodes = null;
+      _pendingPzTruckId = trimmedId;
       _pzHighlightSeq++;
     }
     _showingSettings = false;
@@ -114,6 +144,12 @@ class AppNavigationController extends ChangeNotifier {
     final codes = _pendingPzCodes;
     _pendingPzCodes = null;
     return codes;
+  }
+
+  String? takePendingPzTruckId() {
+    final id = _pendingPzTruckId;
+    _pendingPzTruckId = null;
+    return id;
   }
 
   void registerTabActions(
@@ -154,6 +190,7 @@ class AppNavigationController extends ChangeNotifier {
     _showingSettings = false;
     _pendingProfitTruckId = null;
     _pendingPzCodes = null;
+    _pendingPzTruckId = null;
     _profitHighlightSeq = 0;
     _highlightedProfitTruckId = null;
     _pzHighlightSeq = 0;

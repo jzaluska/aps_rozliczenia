@@ -70,7 +70,7 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
     _eligibleTrucks =
         widget.trucks.where((t) => !t.anulowane).toList(growable: false);
     _priceController = TextEditingController(
-      text: widget.calculatedAverage.toStringAsFixed(2),
+      text: floorPzPriceTo2Decimals(widget.calculatedAverage).toStringAsFixed(2),
     );
     _activePzCodes = parseStoredPzCodes(widget.pz);
 
@@ -191,7 +191,7 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
       SavePzSelection(
         truck: truck,
         good: good,
-        priceText: parsed.toStringAsFixed(2),
+        priceText: floorPzPriceTo2Decimals(parsed).toStringAsFixed(2),
         unit: _unit,
         savePzLink: _savePzLink,
       ),
@@ -661,7 +661,8 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
       addSeparatorIfNeeded();
       detailSpans.add(
         TextSpan(
-          text: 'Zakup: ${good.cenaPl.replaceAll('.', ',')} zł/kg',
+          text:
+              'Zakup: ${AppFormatters.formatDecimal(parseDecimalInput(good.cenaPl))} zł/kg',
           style: baseStyle,
         ),
       );
@@ -672,7 +673,7 @@ class _SavePzToTruckDialogState extends State<SavePzToTruckDialog> {
       detailSpans.add(
         TextSpan(
           text:
-              'Obecna sprzedaż: ${good.cenaSprzedazy.replaceAll('.', ',')} ${savedUnit.shortLabel}',
+              'Obecna sprzedaż: ${AppFormatters.formatDecimal(parseDecimalInput(good.cenaSprzedazy))} ${savedUnit.shortLabel}',
           style: baseStyle?.copyWith(
             fontWeight: FontWeight.w700,
             color: scheme.onSurface,

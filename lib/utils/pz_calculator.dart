@@ -341,6 +341,13 @@ String formatCompactDecimalText(String raw) {
   return clean.replaceAll('.', ',');
 }
 
+/// Floors [value] down to 2 decimal places (grosze), with a tiny epsilon so
+/// exact IEEE-754 decimals like `12.00` or `50.38` never drop a grosz.
+double floorPzPriceTo2Decimals(double value) {
+  if (!value.isFinite) return 0.0;
+  return ((value * 100.0) + 1e-9).floorToDouble() / 100.0;
+}
+
 /// Formats PLN prices/amounts using Polish comma decimal notation and space
 /// thousands separators.
 String formatPzPln(double value) {
@@ -413,7 +420,7 @@ String? stepPzCode(
 }
 
 /// Maximum number of PZ documents that can be combined into a single settlement.
-const int maxCombinedPzCount = 5;
+const int maxCombinedPzCount = 10;
 
 final RegExp _storedPzSeparatorRegex = RegExp(r'[,;+]');
 final RegExp _pzBaseCodeRegex = RegExp(r'(?:^|[^A-Z0-9])([A-Z]+-\d+)');

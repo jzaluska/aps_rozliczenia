@@ -26,6 +26,7 @@ class _FlakySymfoniaClient implements SymfoniaPzClient {
 
   @override
   Future<SymfoniaAutocompleteData> fetchAutocompleteLists({
+    String? season,
     SymfoniaOdbcConfig? config,
   }) async {
     attemptCount++;
@@ -59,6 +60,7 @@ class _FlakySymfoniaClient implements SymfoniaPzClient {
   Future<SymfoniaPzItem?> findPzBySequenceNumber(
     int sequenceNumber, {
     String? preferredYearSuffix,
+    String? season,
     SymfoniaOdbcConfig? config,
   }) async =>
       null;

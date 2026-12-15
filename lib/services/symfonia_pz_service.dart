@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'package:dart_odbc/dart_odbc.dart';
 import 'package:flutter/foundation.dart';
 
+import '../models/season.dart';
 import '../utils/pz_calculator.dart';
 import 'app_data_paths.dart';
 import 'windows_dpapi_crypto.dart';
@@ -211,6 +212,7 @@ abstract class SymfoniaPzClient {
   Future<SymfoniaOdbcConfig> loadConfig();
   Future<void> saveConfig(SymfoniaOdbcConfig config);
   Future<SymfoniaAutocompleteData> fetchAutocompleteLists({
+    String? season,
     SymfoniaOdbcConfig? config,
   });
   Future<SymfoniaPzDetails> fetchPzDetails(
@@ -224,6 +226,7 @@ abstract class SymfoniaPzClient {
   Future<SymfoniaPzItem?> findPzBySequenceNumber(
     int sequenceNumber, {
     String? preferredYearSuffix,
+    String? season,
     SymfoniaOdbcConfig? config,
   });
   Future<SymfoniaPzFetchResult> fetchPzSalesData({
@@ -601,14 +604,34 @@ class SymfoniaPzService implements SymfoniaPzClient, SymfoniaBundledPzClient {
     });
   }
 
-  @override
-  Future<SymfoniaAutocompleteData> fetchAutocompleteLists({
-    SymfoniaOdbcConfig? config,
-  }) async {
-    final resolvedConfig = await _resolveConfig(config);
-    final batch = await _runReadOnlyBatchInIsolate(resolvedConfig, const [
-      '''
-      SELECT TOP 130
+  /// Builds an exclusive-upper-bound date filter (`[01.09.YYYY .. 01.09.(YYYY+1))`)
+  /// using unhyphenated ISO `YYYYMMDD` literals so SQL Server `DATEFORMAT dmy`
+  /// cannot misinterpret day/month order. Returns `null` when [season] is omitted/invalid.
+  @visibleForTesting
+  static String? buildSeasonDateFilterClause(
+    String? season, {
+    String column = 'm.data',
+  }) {
+    if (season == null) return null;
+    final startYear = SeasonHelper.parseStartYear(season);
+    if (startYear == null) return null;
+    final startIso = '${startYear}0901';
+    final endExclusiveIso = '${startYear + 1}0901';
+    return "CAST($column AS DATE) >= CAST('$startIso' AS DATE) "
+        "AND CAST($column AS DATE) < CAST('$endExclusiveIso' AS DATE)";
+  }
+
+  /// Builds the read-only SQL query fetching PZ autocomplete items, optionally
+  /// scoped to [season] (`TOP 5000` for a full season, `TOP 130` otherwise).
+  @visibleForTesting
+  static String buildAutocompleteListsSql({String? season}) {
+    final seasonClause = buildSeasonDateFilterClause(season);
+    final limit = seasonClause != null ? 5000 : 130;
+    final whereClause = seasonClause != null
+        ? "WHERE m.seria = 'PZ' AND $seasonClause"
+        : "WHERE m.seria = 'PZ'";
+    return '''
+      SELECT TOP $limit
         CAST(m.kod AS NVARCHAR(100)) AS kod,
         COALESCE(
           NULLIF(LTRIM(RTRIM(CAST(c.Name AS NVARCHAR(200)))), ''),
@@ -618,10 +641,46 @@ class SymfoniaPzService implements SymfoniaPzClient, SymfoniaBundledPzClient {
         COALESCE(LTRIM(RTRIM(CAST(m.opis AS NVARCHAR(255)))), '') AS opis
       FROM HM.MG m
       LEFT JOIN SSCommon.STContractors c ON c.Id = m.khid
-      WHERE m.seria = 'PZ'
+      $whereClause
       ORDER BY m.data DESC, m.serianr DESC, m.id DESC
-      ''',
-    ]);
+      ''';
+  }
+
+  /// Builds the read-only SQL query locating a PZ by sequence number, optionally
+  /// constrained to [season].
+  @visibleForTesting
+  static String buildFindPzBySequenceNumberSql(
+    int sequenceNumber, {
+    String? season,
+  }) {
+    final seasonClause = buildSeasonDateFilterClause(season);
+    final whereClause = seasonClause != null
+        ? "WHERE m.seria = 'PZ' AND m.serianr = $sequenceNumber AND $seasonClause"
+        : "WHERE m.seria = 'PZ' AND m.serianr = $sequenceNumber";
+    return '''
+      SELECT TOP 10
+        CAST(m.kod AS NVARCHAR(100)) AS kod,
+        COALESCE(
+          NULLIF(LTRIM(RTRIM(CAST(c.Name AS NVARCHAR(200)))), ''),
+          CAST(c.Shortcut AS NVARCHAR(100)),
+          ''
+        ) AS dostawca,
+        COALESCE(LTRIM(RTRIM(CAST(m.opis AS NVARCHAR(255)))), '') AS opis
+      FROM HM.MG m
+      LEFT JOIN SSCommon.STContractors c ON c.Id = m.khid
+      $whereClause
+      ORDER BY m.data DESC, m.id DESC
+      ''';
+  }
+
+  @override
+  Future<SymfoniaAutocompleteData> fetchAutocompleteLists({
+    String? season,
+    SymfoniaOdbcConfig? config,
+  }) async {
+    final resolvedConfig = await _resolveConfig(config);
+    final sql = buildAutocompleteListsSql(season: season);
+    final batch = await _runReadOnlyBatchInIsolate(resolvedConfig, [sql]);
 
     final pzItems = <SymfoniaPzItem>[];
     for (final row in batch.first) {
@@ -855,27 +914,14 @@ class SymfoniaPzService implements SymfoniaPzClient, SymfoniaBundledPzClient {
   Future<SymfoniaPzItem?> findPzBySequenceNumber(
     int sequenceNumber, {
     String? preferredYearSuffix,
+    String? season,
     SymfoniaOdbcConfig? config,
   }) async {
     if (sequenceNumber < 1) return null;
 
     final resolvedConfig = await _resolveConfig(config);
-    final batch = await _runReadOnlyBatchInIsolate(resolvedConfig, [
-      '''
-      SELECT TOP 10
-        CAST(m.kod AS NVARCHAR(100)) AS kod,
-        COALESCE(
-          NULLIF(LTRIM(RTRIM(CAST(c.Name AS NVARCHAR(200)))), ''),
-          CAST(c.Shortcut AS NVARCHAR(100)),
-          ''
-        ) AS dostawca,
-        COALESCE(LTRIM(RTRIM(CAST(m.opis AS NVARCHAR(255)))), '') AS opis
-      FROM HM.MG m
-      LEFT JOIN SSCommon.STContractors c ON c.Id = m.khid
-      WHERE m.seria = 'PZ' AND m.serianr = $sequenceNumber
-      ORDER BY m.data DESC, m.id DESC
-      ''',
-    ]);
+    final sql = buildFindPzBySequenceNumberSql(sequenceNumber, season: season);
+    final batch = await _runReadOnlyBatchInIsolate(resolvedConfig, [sql]);
 
     final candidates = <SymfoniaPzItem>[];
     for (final row in batch.first) {

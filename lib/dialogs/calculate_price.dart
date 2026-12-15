@@ -312,9 +312,9 @@ class _CalculatePriceDialogState extends State<CalculatePriceDialog> {
             iloscOpakowan: ctrl.packages.text,
             iloscKg: ctrl.kg.text,
             cena: ctrl.priceEur.text,
-            cenaPl: res.cenaPlPerKg!.toStringAsFixed(2),
+            cenaPl: res.cenaPlPerKg!.toStringAsFixed(6),
             cenaOpakowanie:
-                res.cenaPlPerOp != null ? res.cenaPlPerOp!.toStringAsFixed(2) : '',
+                res.cenaPlPerOp != null ? res.cenaPlPerOp!.toStringAsFixed(6) : '',
           ),
         );
       }

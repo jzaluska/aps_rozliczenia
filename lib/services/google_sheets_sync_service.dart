@@ -733,6 +733,8 @@ class GoogleSheetsSyncService {
       nrPz: local.nrPz,
       korekta: local.korekta,
       korektaNotatka: local.korektaNotatka,
+      zyskReczny: local.zyskReczny,
+      zyskRecznyNotatka: local.zyskRecznyNotatka,
       goods: matchedGoods.whereType<GoodItem>().toList(),
     );
   }

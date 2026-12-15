@@ -69,6 +69,8 @@ class DatabaseService {
     'nr_pz',
     'korekta',
     'korekta_notatka',
+    'zysk_reczny',
+    'zysk_reczny_notatka',
     'anulowane',
   };
 
@@ -91,6 +93,7 @@ class DatabaseService {
     'ilosc_kg_auto',
     'kurs_eur',
     'korekta',
+    'zysk_reczny',
     'cena',
     'ilosc_palet',
     'ilosc_kg_w_op',
@@ -257,6 +260,12 @@ class DatabaseService {
         'ALTER TABLE trucks ADD COLUMN koszt_agencji DECIMAL(10,2) NULL',
       );
     }
+    final kursEurType = truckColTypes['kurs_eur'] ?? '';
+    if (kursEurType.isNotEmpty && _decimalScaleOf(kursEurType) < 4) {
+      await conn.query(
+        'ALTER TABLE trucks MODIFY COLUMN kurs_eur DECIMAL(10,4) NULL',
+      );
+    }
     if (truckCols.contains('czy_wnt') && !truckCols.contains('vat_transport')) {
       // Rename in place to preserve every existing 0/1 value across MySQL 5.7+/8+/MariaDB.
       await conn.query(
@@ -295,6 +304,16 @@ class DatabaseService {
     if (!truckCols.contains('korekta_notatka')) {
       await conn.query(
         'ALTER TABLE trucks ADD COLUMN korekta_notatka VARCHAR(255) NULL',
+      );
+    }
+    if (!truckCols.contains('zysk_reczny')) {
+      await conn.query(
+        'ALTER TABLE trucks ADD COLUMN zysk_reczny DECIMAL(12,2) NULL',
+      );
+    }
+    if (!truckCols.contains('zysk_reczny_notatka')) {
+      await conn.query(
+        'ALTER TABLE trucks ADD COLUMN zysk_reczny_notatka VARCHAR(255) NULL',
       );
     }
     if (!truckCols.contains('anulowane')) {
@@ -354,9 +373,16 @@ class DatabaseService {
     }
 
     final goodColsResult = await conn.query('SHOW COLUMNS FROM goods');
-    final goodCols = goodColsResult
-        .map((r) => r.toColumnMap()['Field']?.toString().toLowerCase() ?? '')
-        .toSet();
+    final goodColTypes = <String, String>{};
+    for (final row in goodColsResult) {
+      final map = row.toColumnMap();
+      final field = map['Field']?.toString().toLowerCase() ?? '';
+      final type = map['Type']?.toString().toLowerCase() ?? '';
+      if (field.isNotEmpty) {
+        goodColTypes[field] = type;
+      }
+    }
+    final goodCols = goodColTypes.keys.toSet();
 
     if (!goodCols.contains('sezon')) {
       await conn.query(
@@ -370,12 +396,32 @@ class DatabaseService {
     }
     if (!goodCols.contains('cena_opakowanie')) {
       await conn.query(
-        'ALTER TABLE goods ADD COLUMN cena_opakowanie DECIMAL(10,2) NULL',
+        'ALTER TABLE goods ADD COLUMN cena_opakowanie DECIMAL(12,6) NULL',
+      );
+    } else if (_decimalScaleOf(goodColTypes['cena_opakowanie'] ?? '') < 6) {
+      await conn.query(
+        'ALTER TABLE goods MODIFY COLUMN cena_opakowanie DECIMAL(12,6) NULL',
+      );
+    }
+    if (goodCols.contains('cena_pl') &&
+        _decimalScaleOf(goodColTypes['cena_pl'] ?? '') < 6) {
+      await conn.query(
+        'ALTER TABLE goods MODIFY COLUMN cena_pl DECIMAL(12,6) NULL',
+      );
+    }
+    if (goodCols.contains('cena') &&
+        _decimalScaleOf(goodColTypes['cena'] ?? '') < 4) {
+      await conn.query(
+        'ALTER TABLE goods MODIFY COLUMN cena DECIMAL(12,4) NULL',
       );
     }
     if (!goodCols.contains('cena_sprzedazy')) {
       await conn.query(
-        'ALTER TABLE goods ADD COLUMN cena_sprzedazy DECIMAL(10,2) NULL',
+        'ALTER TABLE goods ADD COLUMN cena_sprzedazy DECIMAL(12,4) NULL',
+      );
+    } else if (_decimalScaleOf(goodColTypes['cena_sprzedazy'] ?? '') < 4) {
+      await conn.query(
+        'ALTER TABLE goods MODIFY COLUMN cena_sprzedazy DECIMAL(12,4) NULL',
       );
     }
     if (!goodCols.contains('cena_sprzedazy_jednostka')) {
@@ -417,6 +463,12 @@ class DatabaseService {
     );
 
     _pricingSchemaEnsured = true;
+  }
+
+  static int _decimalScaleOf(String sqlType) {
+    final match = RegExp(r'^decimal\(\d+,\s*(\d+)\)$').firstMatch(sqlType.trim());
+    if (match == null) return 99;
+    return int.tryParse(match.group(1)!) ?? 99;
   }
 
   String _resolveSeason(String? season) {
@@ -677,6 +729,32 @@ class DatabaseService {
     });
   }
 
+  /// Persists a whole-truck manual profit override (`zysk_reczny` in PLN, signed)
+  /// and optional short reason/description (`zysk_reczny_notatka`).
+  Future<void> updateTruckManualProfit({
+    required String truckId,
+    required String zyskReczny,
+    required String notatka,
+    String? season,
+  }) async {
+    final activeSeason = _resolveSeason(season);
+    final trimmedNote = notatka.trim();
+    final limitedNote =
+        trimmedNote.length > 255 ? trimmedNote.substring(0, 255) : trimmedNote;
+    await _withConnection((conn) async {
+      await _ensurePricingSchema(conn);
+      await conn.query(
+        'UPDATE trucks SET zysk_reczny = ?, zysk_reczny_notatka = ? WHERE id = ? AND sezon = ?',
+        [
+          _normalizeParam('zysk_reczny', zyskReczny),
+          limitedNote.isEmpty ? null : limitedNote,
+          truckId,
+          activeSeason,
+        ],
+      );
+    });
+  }
+
   /// Atomically saves a PZ-derived average gross selling price on [goodId] and
   /// optionally links [nrPz] to [truckId] in `trucks.nr_pz`.
   Future<void> savePzSellingPrice({
@@ -922,7 +1000,7 @@ class DatabaseService {
             'fv_za_transport = ?, data_rozladunku = ?, agencja_celna = ?, dok = ?, '
             'fv_od_agencji = ?, sad = ?, zc_299_291 = ?, dojechalo = ?, uwagi = ?, czy_kg = ?, '
             'vat_transport = ?, anulowane = ?, kurs_eur = ?, ilosc_kg_auto = ?, nr_pz = ?, '
-            'korekta = ?, korekta_notatka = ? '
+            'korekta = ?, korekta_notatka = ?, zysk_reczny = ?, zysk_reczny_notatka = ? '
             'WHERE id = ? AND sezon = ?',
             [
               AppFormatters.toSqlDate(truck.dataZaladunku),
@@ -950,6 +1028,10 @@ class DatabaseService {
               truck.korektaNotatka.trim().isEmpty
                   ? null
                   : truck.korektaNotatka.trim(),
+              _normalizeParam('zysk_reczny', truck.zyskReczny),
+              truck.zyskRecznyNotatka.trim().isEmpty
+                  ? null
+                  : truck.zyskRecznyNotatka.trim(),
               truck.id.trim(),
               activeSeason,
             ],
@@ -1060,8 +1142,8 @@ class DatabaseService {
       'sezon, id, data_zaladunku, dostawca, firma_transportowa, stawka_za_fracht_euro, '
       'koszt_agencji, nr_rej_auta, fv_za_transport, data_rozladunku, agencja_celna, '
       'dok, fv_od_agencji, sad, zc_299_291, dojechalo, uwagi, czy_kg, vat_transport, anulowane, kurs_eur, '
-      'ilosc_kg_auto, nr_pz, korekta, korekta_notatka'
-      ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'ilosc_kg_auto, nr_pz, korekta, korekta_notatka, zysk_reczny, zysk_reczny_notatka'
+      ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         season,
         truck.id.trim(),
@@ -1090,6 +1172,10 @@ class DatabaseService {
         truck.korektaNotatka.trim().isEmpty
             ? null
             : truck.korektaNotatka.trim(),
+        _normalizeParam('zysk_reczny', truck.zyskReczny),
+        truck.zyskRecznyNotatka.trim().isEmpty
+            ? null
+            : truck.zyskRecznyNotatka.trim(),
       ],
     );
 

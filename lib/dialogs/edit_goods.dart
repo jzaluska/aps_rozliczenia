@@ -4,6 +4,7 @@ import '../models/truck.dart';
 import '../services/database_service.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
+import '../utils/price_calculator.dart';
 import '../utils/profit_calculator.dart';
 import '../widgets/expressive.dart';
 import '../widgets/produce_icon.dart';
@@ -192,9 +193,9 @@ class _EditGoodsDialogState extends State<EditGoodsDialog> {
                       '${item.iloscPalet.isEmpty ? '0' : item.iloscPalet} pal.',
                       if (item.cena.isNotEmpty) '${item.cena} €',
                       if (item.cenaPl.trim().isNotEmpty)
-                        'Zakup: ${item.cenaPl.replaceAll('.', ',')} zł/kg',
+                        'Zakup: ${AppFormatters.formatDecimal(parseDecimalInput(item.cenaPl))} zł/kg',
                       if (item.cenaSprzedazy.trim().isNotEmpty)
-                        'Sprzedaż: ${item.cenaSprzedazy.replaceAll('.', ',')} ${sellUnit.shortLabel}',
+                        'Sprzedaż: ${AppFormatters.formatDecimal(parseDecimalInput(item.cenaSprzedazy))} ${sellUnit.shortLabel}',
                     ];
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 3),

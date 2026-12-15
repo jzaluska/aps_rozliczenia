@@ -162,6 +162,8 @@ class Truck {
     this.nrPz = '',
     this.korekta = '',
     this.korektaNotatka = '',
+    this.zyskReczny = '',
+    this.zyskRecznyNotatka = '',
     this.goods = const [],
   });
 
@@ -189,6 +191,8 @@ class Truck {
   final String nrPz;
   final String korekta;
   final String korektaNotatka;
+  final String zyskReczny;
+  final String zyskRecznyNotatka;
   final List<GoodItem> goods;
 
   static final Expando<String> _goodsSummaryCache = Expando<String>();
@@ -275,6 +279,8 @@ class Truck {
       nrPz: row['nr_pz']?.toString() ?? '',
       korekta: row['korekta']?.toString() ?? '',
       korektaNotatka: row['korekta_notatka']?.toString() ?? '',
+      zyskReczny: row['zysk_reczny']?.toString() ?? '',
+      zyskRecznyNotatka: row['zysk_reczny_notatka']?.toString() ?? '',
       goods: goods,
     );
   }
@@ -308,6 +314,8 @@ class Truck {
       'nr_pz' => nrPz,
       'korekta' => korekta,
       'korekta_notatka' => korektaNotatka,
+      'zysk_reczny' => zyskReczny,
+      'zysk_reczny_notatka' => zyskRecznyNotatka,
       _ => '',
     };
   }
@@ -339,6 +347,8 @@ class Truck {
     String? nrPz,
     String? korekta,
     String? korektaNotatka,
+    String? zyskReczny,
+    String? zyskRecznyNotatka,
     List<GoodItem>? goods,
   }) {
     return Truck(
@@ -366,6 +376,8 @@ class Truck {
       nrPz: nrPz ?? this.nrPz,
       korekta: korekta ?? this.korekta,
       korektaNotatka: korektaNotatka ?? this.korektaNotatka,
+      zyskReczny: zyskReczny ?? this.zyskReczny,
+      zyskRecznyNotatka: zyskRecznyNotatka ?? this.zyskRecznyNotatka,
       goods: goods ?? this.goods,
     );
   }
@@ -407,6 +419,8 @@ class Truck {
       'nr_pz' => copyWith(nrPz: str),
       'korekta' => copyWith(korekta: str),
       'korekta_notatka' => copyWith(korektaNotatka: str),
+      'zysk_reczny' => copyWith(zyskReczny: str),
+      'zysk_reczny_notatka' => copyWith(zyskRecznyNotatka: str),
       _ => this,
     };
   }
@@ -456,6 +470,8 @@ bool truckDataEquals(Truck a, Truck b) {
       a.nrPz != b.nrPz ||
       a.korekta != b.korekta ||
       a.korektaNotatka != b.korektaNotatka ||
+      a.zyskReczny != b.zyskReczny ||
+      a.zyskRecznyNotatka != b.zyskRecznyNotatka ||
       a.goods.length != b.goods.length) {
     return false;
   }

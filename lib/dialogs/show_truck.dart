@@ -6,6 +6,7 @@ import '../state/app_navigation.dart';
 import '../state/pz_list_repository.dart';
 import '../state/truck_repository.dart';
 import '../utils/formatters.dart';
+import '../utils/price_calculator.dart';
 import '../utils/pz_calculator.dart';
 import '../widgets/expressive.dart';
 import '../widgets/produce_icon.dart';
@@ -439,7 +440,7 @@ class _ShowTruckDialogState extends State<ShowTruckDialog> {
                                     subtitle: Text(
                                       '${good.iloscPalet.isEmpty ? '0' : good.iloscPalet} palet'
                                       '${good.cena.isNotEmpty ? ' • ${good.cena} €' : ''}'
-                                      '${good.cenaPl.isNotEmpty ? ' • ${good.cenaPl} zł' : ''}',
+                                      '${good.cenaPl.isNotEmpty ? ' • ${AppFormatters.formatDecimal(parseDecimalInput(good.cenaPl))} zł' : ''}',
                                     ),
                                   ),
                                 ),

@@ -14,6 +14,7 @@ import '../utils/price_calculator.dart';
 import '../widgets/expressive.dart';
 import '../widgets/produce_icon.dart';
 import '../widgets/state_views.dart';
+import '../widgets/truck_context_menu.dart';
 import '../widgets/unloading_schedule_banner.dart';
 
 export '../widgets/unloading_schedule_banner.dart';
@@ -573,7 +574,11 @@ class _TruckPriceShowcaseCard extends StatelessWidget {
       ),
     );
 
-    return Card(
+    return TruckContextMenuRegion(
+      truck: truck,
+      enabled: !forScreenshot,
+      onEdit: onOpenDetails,
+      child: Card(
       margin: EdgeInsets.zero,
       elevation: forScreenshot ? 3 : 1,
       clipBehavior: Clip.antiAlias,
@@ -666,6 +671,7 @@ class _TruckPriceShowcaseCard extends StatelessWidget {
               ],
             ),
         ],
+      ),
       ),
     );
   }
@@ -869,11 +875,6 @@ class _TruckPriceShowcaseCard extends StatelessWidget {
               onOpenCalculator == null ? null : () => onOpenCalculator!(null),
           icon: const Icon(Icons.calculate_outlined, size: 18),
           label: const Text('Rozlicz'),
-        ),
-        IconButton(
-          tooltip: 'Szczegóły auta',
-          onPressed: onOpenDetails,
-          icon: const Icon(Icons.open_in_new_rounded),
         ),
       ],
     );

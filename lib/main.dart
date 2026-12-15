@@ -261,7 +261,9 @@ class _MyHomePageState extends State<MyHomePage>
           settingsController: widget.settingsController,
         ),
       AppTabIndex.activePrices => const ActivePricesPage(),
-      AppTabIndex.pz => const PzPage(),
+      AppTabIndex.pz => PzPage(
+          settingsController: widget.settingsController,
+        ),
       AppTabIndex.profit => const ProfitPage(),
       AppTabIndex.profitSummary => const ProfitSummaryPage(),
       AppTabIndex.sync => SyncPage(onOpenSettings: _nav.openSettings),

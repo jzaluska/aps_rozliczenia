@@ -32,6 +32,7 @@ class PzPage extends StatefulWidget {
     super.key,
     this.symfoniaClient,
     this.pzListRepository,
+    this.settingsController,
     this.trucksOverride,
     this.onSavePzSellingPriceOverride,
   });
@@ -41,6 +42,9 @@ class PzPage extends StatefulWidget {
 
   /// Optional PZ autocomplete list repository override used in tests.
   final PzListRepository? pzListRepository;
+
+  /// Optional app settings controller override (for active season).
+  final AppSettingsController? settingsController;
 
   /// Optional truck list override used in tests.
   final List<Truck>? trucksOverride;
@@ -97,6 +101,7 @@ class _PzPageState extends State<PzPage> {
 
   late final PzListRepository _listRepo;
   late final bool _ownsListRepo;
+  late String _lastSeason;
 
   final List<_PzSlot> _pzSlots = [_PzSlot()];
 
@@ -146,13 +151,22 @@ class _PzPageState extends State<PzPage> {
     if (widget.pzListRepository != null) {
       _listRepo = widget.pzListRepository!;
       _ownsListRepo = false;
-    } else if (widget.symfoniaClient != null) {
-      _listRepo = PzListRepository(client: widget.symfoniaClient);
+    } else if (widget.symfoniaClient != null ||
+        (widget.settingsController != null &&
+            !identical(
+              widget.settingsController,
+              AppSettingsController.instance,
+            ))) {
+      _listRepo = PzListRepository(
+        client: widget.symfoniaClient,
+        settingsController: widget.settingsController,
+      );
       _ownsListRepo = true;
     } else {
       _listRepo = PzListRepository.instance;
       _ownsListRepo = false;
     }
+    _lastSeason = _listRepo.activeSeason;
 
     _syncFromListRepo();
     _listRepo.addListener(_onPzListRepoChanged);
@@ -216,9 +230,19 @@ class _PzPageState extends State<PzPage> {
   }
 
   void _consumePendingNavigationPzCodes() {
-    final codes = AppNavigationController.instance.takePendingPzCodes();
-    if (codes == null || codes.isEmpty) return;
+    final nav = AppNavigationController.instance;
+    final codes = nav.takePendingPzCodes();
+    final truckId = nav.takePendingPzTruckId();
+    if (codes != null && codes.isNotEmpty) {
+      _applyAndLoadPzCodes(codes);
+      return;
+    }
+    if (truckId != null && truckId.isNotEmpty) {
+      unawaited(_resolveAndLoadPzForTruckId(truckId));
+    }
+  }
 
+  void _applyAndLoadPzCodes(List<String> codes) {
     final limited = codes.take(maxCombinedPzCount).toList();
     setState(() {
       while (_pzSlots.length < limited.length) {
@@ -236,6 +260,32 @@ class _PzPageState extends State<PzPage> {
       }
     });
     _loadActivePzs();
+  }
+
+  Future<void> _resolveAndLoadPzForTruckId(String truckId) async {
+    final seq = ++_requestSeq;
+    var matched = _listRepo.findPzCodesForTruckId(truckId);
+    if (matched.isEmpty) {
+      await _listRepo.ensureLoaded(force: _listRepo.hasLoadedOnce);
+      if (!mounted || seq != _requestSeq) return;
+      matched = _listRepo.findPzCodesForTruckId(truckId);
+    }
+    if (!mounted || seq != _requestSeq) return;
+    if (matched.isNotEmpty) {
+      _applyAndLoadPzCodes(matched);
+      return;
+    }
+    if (_listsError == null) {
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(
+              'Nie znaleziono dokumentu PZ dla auta $truckId w sezonie ${_listRepo.activeSeason}.',
+            ),
+          ),
+        );
+    }
   }
 
   void _syncFromListRepo() {
@@ -256,7 +306,33 @@ class _PzPageState extends State<PzPage> {
     if (!mounted) return;
     final hadItems = _pzItems.isNotEmpty;
     final wasLoading = _isLoadingLists;
-    setState(_syncFromListRepo);
+    final seasonChanged = _listRepo.activeSeason != _lastSeason;
+    setState(() {
+      if (seasonChanged) {
+        _lastSeason = _listRepo.activeSeason;
+        _stepLookupTimer?.cancel();
+        _requestSeq++;
+        _supplierByPz.clear();
+        _opisByPz.clear();
+        while (_pzSlots.length > 1) {
+          _pzSlots.removeLast().dispose();
+        }
+        if (_pzSlots.isNotEmpty) {
+          _pzSlots.first.controller.clear();
+        }
+        _goodsOnSelectedPz = const [];
+        _hasLoadedGoodsForCurrentPz = false;
+        _selectedTowar = null;
+        _loadedPz = null;
+        _loadedTowar = null;
+        _rows = null;
+        _manualRwOverride = null;
+        _fetchError = null;
+        _isLoadingPzGoods = false;
+        _isFetchingSales = false;
+      }
+      _syncFromListRepo();
+    });
 
     // If the user already focused a PZ field while lists were loading,
     // immediately refresh RawAutocomplete so the dropdown opens with real items.
@@ -453,6 +529,7 @@ class _PzPageState extends State<PzPage> {
         remoteMatch = await _symfonia.findPzBySequenceNumber(
           targetNum,
           preferredYearSuffix: yearSuffix,
+          season: _listRepo.activeSeason,
           config: _odbcConfig,
         );
       } catch (_) {
@@ -1280,7 +1357,7 @@ class _PzPageState extends State<PzPage> {
     return ExpressivePageHeader(
       icon: Icons.receipt_long_rounded,
       title: 'Rozliczenie PZ',
-      subtitle: 'Pobieranie średniej ceny sprzedaży z lokalnej bazy Symfonia',
+      subtitle: 'Baza Symfonia · sezon ${_listRepo.activeSeason}',
       trailing: Wrap(
         spacing: 8,
         runSpacing: 8,
@@ -2149,13 +2226,14 @@ class _PzPageState extends State<PzPage> {
     final isDark = scheme.brightness == Brightness.dark;
     final greenBg = isDark ? const Color(0xFF143521) : const Color(0xFFE2F5E8);
     final greenFg = isDark ? const Color(0xFF9BE7B4) : const Color(0xFF0E4D24);
-    final avgText = summary.averagePrice != null
-        ? '${formatPzPln(summary.averagePrice!)} zł'
-        : '—';
+    final flooredAvg = summary.averagePrice != null
+        ? floorPzPriceTo2Decimals(summary.averagePrice!)
+        : null;
+    final avgText = flooredAvg != null ? '${formatPzPln(flooredAvg)} zł' : '—';
 
     final rwHasDiff = summary.effectiveRw.abs() > 0.001;
     final avgWithoutRw = (rwHasDiff && summary.averageSoldOnlyPrice != null)
-        ? 'Bez RW: ${formatPzPln(summary.averageSoldOnlyPrice!)} zł'
+        ? 'Bez RW: ${formatPzPln(floorPzPriceTo2Decimals(summary.averageSoldOnlyPrice!))} zł'
         : 'Średnia ważona brutto';
 
     return Card(
@@ -2223,8 +2301,9 @@ class _PzPageState extends State<PzPage> {
                                 color: scheme.onPrimaryContainer,
                               ),
                               onPressed: () {
-                                final copyText =
-                                    formatPzPln(summary.averagePrice!);
+                                final copyText = formatPzPln(
+                                  floorPzPriceTo2Decimals(summary.averagePrice!),
+                                );
                                 Clipboard.setData(
                                   ClipboardData(text: copyText),
                                 );

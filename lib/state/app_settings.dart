@@ -42,6 +42,14 @@ class AppSemanticColors extends ThemeExtension<AppSemanticColors> {
     required this.correctionBorder,
     required this.warningContainer,
     required this.onWarningContainer,
+    required this.infoContainer,
+    required this.onInfoContainer,
+    required this.infoBorder,
+    required this.infoBar,
+    required this.manualLossContainer,
+    required this.onManualLossContainer,
+    required this.manualLossBorder,
+    required this.manualLossBar,
   });
 
   final Color profitContainer;
@@ -57,6 +65,14 @@ class AppSemanticColors extends ThemeExtension<AppSemanticColors> {
   final Color correctionBorder;
   final Color warningContainer;
   final Color onWarningContainer;
+  final Color infoContainer;
+  final Color onInfoContainer;
+  final Color infoBorder;
+  final Color infoBar;
+  final Color manualLossContainer;
+  final Color onManualLossContainer;
+  final Color manualLossBorder;
+  final Color manualLossBar;
 
   static AppSemanticColors fromBrightness(
     Brightness brightness,
@@ -78,6 +94,18 @@ class AppSemanticColors extends ThemeExtension<AppSemanticColors> {
         isDark ? const Color(0xFF4D3B00) : const Color(0xFFFFF1C2);
     final onWarningContainer =
         isDark ? const Color(0xFFFFDF8E) : const Color(0xFF4B3500);
+    final infoContainer =
+        isDark ? const Color(0xFF103554) : const Color(0xFFD9EEFF);
+    final onInfoContainer =
+        isDark ? const Color(0xFFAEDBFF) : const Color(0xFF0B3D6B);
+    final infoBar =
+        isDark ? const Color(0xFF64B5F6) : const Color(0xFF1976D2);
+    final manualLossContainer =
+        isDark ? const Color(0xFF522706) : const Color(0xFFFFE5CC);
+    final onManualLossContainer =
+        isDark ? const Color(0xFFFFCA99) : const Color(0xFF7A3200);
+    final manualLossBar =
+        isDark ? const Color(0xFFFF9800) : const Color(0xFFE65100);
 
     return AppSemanticColors(
       profitContainer: profitContainer,
@@ -94,6 +122,15 @@ class AppSemanticColors extends ThemeExtension<AppSemanticColors> {
       correctionBorder: correctionBorder,
       warningContainer: warningContainer,
       onWarningContainer: onWarningContainer,
+      infoContainer: infoContainer,
+      onInfoContainer: onInfoContainer,
+      infoBorder: onInfoContainer.withValues(alpha: isDark ? 0.34 : 0.28),
+      infoBar: infoBar,
+      manualLossContainer: manualLossContainer,
+      onManualLossContainer: onManualLossContainer,
+      manualLossBorder:
+          onManualLossContainer.withValues(alpha: isDark ? 0.36 : 0.30),
+      manualLossBar: manualLossBar,
     );
   }
 
@@ -118,6 +155,14 @@ class AppSemanticColors extends ThemeExtension<AppSemanticColors> {
     Color? correctionBorder,
     Color? warningContainer,
     Color? onWarningContainer,
+    Color? infoContainer,
+    Color? onInfoContainer,
+    Color? infoBorder,
+    Color? infoBar,
+    Color? manualLossContainer,
+    Color? onManualLossContainer,
+    Color? manualLossBorder,
+    Color? manualLossBar,
   }) {
     return AppSemanticColors(
       profitContainer: profitContainer ?? this.profitContainer,
@@ -134,6 +179,15 @@ class AppSemanticColors extends ThemeExtension<AppSemanticColors> {
       correctionBorder: correctionBorder ?? this.correctionBorder,
       warningContainer: warningContainer ?? this.warningContainer,
       onWarningContainer: onWarningContainer ?? this.onWarningContainer,
+      infoContainer: infoContainer ?? this.infoContainer,
+      onInfoContainer: onInfoContainer ?? this.onInfoContainer,
+      infoBorder: infoBorder ?? this.infoBorder,
+      infoBar: infoBar ?? this.infoBar,
+      manualLossContainer: manualLossContainer ?? this.manualLossContainer,
+      onManualLossContainer:
+          onManualLossContainer ?? this.onManualLossContainer,
+      manualLossBorder: manualLossBorder ?? this.manualLossBorder,
+      manualLossBar: manualLossBar ?? this.manualLossBar,
     );
   }
 
@@ -160,6 +214,17 @@ class AppSemanticColors extends ThemeExtension<AppSemanticColors> {
           Color.lerp(warningContainer, other.warningContainer, t)!,
       onWarningContainer:
           Color.lerp(onWarningContainer, other.onWarningContainer, t)!,
+      infoContainer: Color.lerp(infoContainer, other.infoContainer, t)!,
+      onInfoContainer: Color.lerp(onInfoContainer, other.onInfoContainer, t)!,
+      infoBorder: Color.lerp(infoBorder, other.infoBorder, t)!,
+      infoBar: Color.lerp(infoBar, other.infoBar, t)!,
+      manualLossContainer:
+          Color.lerp(manualLossContainer, other.manualLossContainer, t)!,
+      onManualLossContainer:
+          Color.lerp(onManualLossContainer, other.onManualLossContainer, t)!,
+      manualLossBorder:
+          Color.lerp(manualLossBorder, other.manualLossBorder, t)!,
+      manualLossBar: Color.lerp(manualLossBar, other.manualLossBar, t)!,
     );
   }
 }

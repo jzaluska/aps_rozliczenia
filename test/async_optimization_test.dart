@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:aps_rozliczenia/main.dart';
 import 'package:aps_rozliczenia/models/truck.dart';
+import 'package:aps_rozliczenia/pages/active_prices_page.dart';
+import 'package:aps_rozliczenia/pages/panel.dart';
 import 'package:aps_rozliczenia/pages/profit_page.dart';
 import 'package:aps_rozliczenia/pages/profit_summary_page.dart';
 import 'package:aps_rozliczenia/pages/pz_page.dart';
@@ -13,6 +15,7 @@ import 'package:aps_rozliczenia/state/pz_list_repository.dart';
 import 'package:aps_rozliczenia/state/truck_repository.dart';
 import 'package:aps_rozliczenia/utils/formatters.dart';
 import 'package:aps_rozliczenia/utils/pz_calculator.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -100,6 +103,7 @@ class _DelayedSymfoniaClient implements SymfoniaPzClient {
 
   @override
   Future<SymfoniaAutocompleteData> fetchAutocompleteLists({
+    String? season,
     SymfoniaOdbcConfig? config,
   }) async {
     return const SymfoniaAutocompleteData(
@@ -144,6 +148,7 @@ class _DelayedSymfoniaClient implements SymfoniaPzClient {
   Future<SymfoniaPzItem?> findPzBySequenceNumber(
     int sequenceNumber, {
     String? preferredYearSuffix,
+    String? season,
     SymfoniaOdbcConfig? config,
   }) async =>
       null;
@@ -588,15 +593,126 @@ void main() {
       expect(find.text('A-40'), findsOneWidget);
       expect(find.text('A-41'), findsNothing);
 
+      // Inline "Otwórz w PZ" and "Szczegóły auta" buttons were moved to context menu
+      expect(find.text('Otwórz w PZ'), findsNothing);
+      expect(find.byTooltip('Szczegóły auta'), findsNothing);
+
+      // Right-click truck card -> shows Edytuj, Otwórz w PZ, Otwórz w Zysku
+      await tester.tap(find.text('A-40'), buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      expect(find.text('Edytuj'), findsOneWidget);
+      expect(find.text('Otwórz w PZ'), findsOneWidget);
+      expect(find.text('Otwórz w Zysku'), findsOneWidget);
+
       // Tap "Otwórz w PZ" -> queues both PZ codes & switches nav to PZ tab
       await tester.tap(find.text('Otwórz w PZ'));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(AppNavigationController.instance.activeTabIndex, AppTabIndex.pz);
       expect(
         AppNavigationController.instance.pendingPzCodes,
         ['292/12/26/PZ', '293/12/26/PZ'],
       );
     });
+
+    testWidgets(
+      'Truck cards expose context menus across Panel (without Edytuj), ActivePricesPage, and ProfitSummaryPage',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1400, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        addTearDown(AppNavigationController.instance.reset);
+
+        final truck = Truck(
+          id: 'A-77',
+          dostawca: 'Globus',
+          dataRozladunku: DateTime(2026, 12, 8),
+          goods: const [
+            GoodItem(
+              id: 7,
+              truckId: 'A-77',
+              towar: 'Pomidor',
+              iloscKg: '1000',
+              cenaPl: '5.00',
+              cenaSprzedazy: '7.50',
+            ),
+          ],
+        );
+
+        // 1. Panel: right-click shows Otwórz w PZ & Otwórz w Zysku, but NOT Edytuj
+        TruckRepository.instance.setTestState(
+          trucks: [truck],
+          hasLoadedOnce: true,
+        );
+        addTearDown(
+          () => TruckRepository.instance.setTestState(
+            trucks: const [],
+            hasLoadedOnce: false,
+          ),
+        );
+
+        await tester.pumpWidget(
+          const MaterialApp(home: Scaffold(body: PanelWidget())),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.textContaining('A-77', findRichText: true).first,
+          buttons: kSecondaryButton,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Edytuj'), findsNothing);
+        expect(find.text('Otwórz w PZ'), findsOneWidget);
+        expect(find.text('Otwórz w Zysku'), findsOneWidget);
+
+        await tester.tap(find.text('Otwórz w PZ'));
+        await tester.pumpAndSettle();
+        expect(AppNavigationController.instance.activeTabIndex, AppTabIndex.pz);
+        expect(AppNavigationController.instance.pendingPzTruckId, 'A-77');
+        AppNavigationController.instance.reset();
+
+        // 2. ActivePricesPage (Cennik): no "Szczegóły auta" button, right-click shows all 3 items
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ActivePricesPage(
+                trucksOverride: [truck],
+                todayOverride: DateTime(2026, 12, 8),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byTooltip('Szczegóły auta'), findsNothing);
+        await tester.tap(find.text('A-77'), buttons: kSecondaryButton);
+        await tester.pumpAndSettle();
+        expect(find.text('Edytuj'), findsOneWidget);
+        expect(find.text('Otwórz w PZ'), findsOneWidget);
+        expect(find.text('Otwórz w Zysku'), findsOneWidget);
+
+        await tester.tap(find.text('Otwórz w Zysku'));
+        await tester.pumpAndSettle();
+        expect(
+          AppNavigationController.instance.activeTabIndex,
+          AppTabIndex.profit,
+        );
+        expect(AppNavigationController.instance.pendingProfitTruckId, 'A-77');
+        AppNavigationController.instance.reset();
+
+        // 3. ProfitSummaryPage (Zestawienia): right-click shows all 3 items
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: ProfitSummaryPage(trucksOverride: [truck])),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('A-77'), buttons: kSecondaryButton);
+        await tester.pumpAndSettle();
+        expect(find.text('Edytuj'), findsOneWidget);
+        expect(find.text('Otwórz w PZ'), findsOneWidget);
+        expect(find.text('Otwórz w Zysku'), findsOneWidget);
+      },
+    );
 
     testWidgets('ProfitSummaryPage shows settled trucks without Tylko nierozliczone filter', (tester) async {
       await tester.binding.setSurfaceSize(const Size(1400, 900));

@@ -162,16 +162,68 @@ void main() {
       expect(res.totalSharedCostsPln, closeTo(31600.0, 0.001));
 
       final papryka = res.goods[0];
-      expect(papryka.cenaPlPerKg, 12.50);
-      expect(papryka.cenaPlPerOp, 61.87);
+      expect(papryka.cenaPlPerKg, closeTo(12.50, 0.005));
+      expect(papryka.cenaPlPerOp, closeTo(61.87, 0.005));
       expect(papryka.opPerPal, closeTo(110.0, 0.01));
       expect(papryka.kgPerOp, closeTo(4.95, 0.01));
 
       final ogorek = res.goods[1];
-      expect(ogorek.cenaPlPerKg, 7.81);
-      expect(ogorek.cenaPlPerOp, 38.74);
+      expect(ogorek.cenaPlPerKg, closeTo(7.81, 0.005));
+      expect(ogorek.cenaPlPerOp, closeTo(38.74, 0.005));
       expect(ogorek.opPerPal, closeTo(138.33, 0.01));
       expect(ogorek.kgPerOp, closeTo(4.96, 0.01));
+    });
+
+    test('preserves 6-decimal precision in cenaPlPerKg/cenaPlPerOp so profit cost matches exact total (A-280)', () {
+      final res = calculateTruckSettlement(
+        transportEur: 2660,
+        kosztAgencjiPln: 1100,
+        kursEur: 4.40,
+        vatTransport: false,
+        includeProduceVat: true,
+        goods: const [
+          GoodSettlementInput(
+            towar: 'śliwka',
+            iloscPalet: 26,
+            iloscKg: 17445,
+            iloscOpakowan: 2567,
+            cenaEur: 1.30,
+          ),
+        ],
+      );
+
+      expect(res.isValid, isTrue);
+      final sliwka = res.goods.single;
+      expect(sliwka.cenaPlPerKg, closeTo(6.776662, 0.000001));
+      expect(sliwka.cenaPlPerOp, closeTo(46.053319, 0.000001));
+
+      // Verify profit calculation using stored 6-decimal unit price avoids 8.52 PLN truncation drift
+      final truck = Truck(
+        id: 'A-280',
+        goods: [
+          GoodItem(
+            id: 763,
+            truckId: 'A-280',
+            towar: 'śliwka',
+            iloscPalet: '26',
+            iloscOpakowan: '2567',
+            iloscKg: '17445.00',
+            cenaPl: sliwka.cenaPlPerKg!.toStringAsFixed(6),
+            cenaOpakowanie: sliwka.cenaPlPerOp!.toStringAsFixed(6),
+            cenaSprzedazy: '50.38',
+            cenaSprzedazyJednostka: 'op',
+          ),
+        ],
+      );
+      final profit = calculateTruckProfit(
+        truck: truck,
+        inputs: const [
+          GoodSellingInput(rawPrice: '50.38', unit: SellingPriceUnit.perOp),
+        ],
+      );
+      expect(profit.totalRevenuePln, closeTo(129325.46, 0.005));
+      expect(profit.totalCostPln, closeTo(118218.87, 0.005));
+      expect(profit.totalProfitPln, closeTo(11106.59, 0.005));
     });
 
     test('matches Auto A-25 benchmark WITH WNT (+23% VAT only on transport, agency gross)', () {
@@ -188,10 +240,10 @@ void main() {
       expect(res.agencyPln, closeTo(1000.0, 0.001));
       expect(res.totalSharedCostsPln, closeTo(38638.0, 0.001));
 
-      expect(res.goods[0].cenaPlPerKg, 13.03);
-      expect(res.goods[0].cenaPlPerOp, 64.45);
-      expect(res.goods[1].cenaPlPerKg, 8.23);
-      expect(res.goods[1].cenaPlPerOp, 40.80);
+      expect(res.goods[0].cenaPlPerKg, closeTo(13.03, 0.005));
+      expect(res.goods[0].cenaPlPerOp, closeTo(64.45, 0.005));
+      expect(res.goods[1].cenaPlPerKg, closeTo(8.23, 0.005));
+      expect(res.goods[1].cenaPlPerOp, closeTo(40.80, 0.005));
     });
 
     test('returns clean warnings on zero EUR rate or zero weight', () {
@@ -326,8 +378,8 @@ void main() {
       );
 
       expect(eurPerOp.isValid, isTrue);
-      expect(eurPerOp.goods.first.cenaPlPerKg, 10.40);
-      expect(eurPerOp.goods.first.cenaPlPerOp, 51.98);
+      expect(eurPerOp.goods.first.cenaPlPerKg, closeTo(10.395, 0.000001));
+      expect(eurPerOp.goods.first.cenaPlPerOp, closeTo(51.975, 0.000001));
     });
 
     test('warns when per-package pricing is selected without package count', () {

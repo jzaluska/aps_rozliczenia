@@ -1446,10 +1446,6 @@ class _SettingsPageState extends State<SettingsPage> {
     final seasons = _settings.availableSeasons;
     final activeSeason = _settings.activeSeason;
     final isArchived = _settings.isArchivedSeason;
-    final oldest = seasons.last;
-    final newest = seasons.first;
-    final prevCandidate = SeasonHelper.previousSeason(oldest);
-    final nextCandidate = SeasonHelper.nextSeason(newest);
     final activeRange = SeasonHelper.dateRangeForSeason(activeSeason);
 
     final badgeBg = isArchived ? sem.warningContainer : sem.profitContainer;
@@ -1550,50 +1546,35 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ],
             const SizedBox(height: 14),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                for (final season in seasons)
-                  ChoiceChip(
-                    avatar: SeasonHelper.isSeasonArchived(season, seasons)
-                        ? const Icon(Icons.inventory_2_outlined, size: 16)
-                        : const Icon(Icons.bolt_rounded, size: 16),
-                    label: Text(season),
-                    selected: season == activeSeason,
-                    onSelected: _isSwitchingSeason
-                        ? null
-                        : (_) => _switchSeason(season),
+                Expanded(
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final season in seasons)
+                        ChoiceChip(
+                          avatar: SeasonHelper.isSeasonArchived(season, seasons)
+                              ? const Icon(Icons.inventory_2_outlined, size: 16)
+                              : const Icon(Icons.bolt_rounded, size: 16),
+                          label: Text(season),
+                          selected: season == activeSeason,
+                          showCheckmark: false,
+                          onSelected: _isSwitchingSeason
+                              ? null
+                              : (_) => _switchSeason(season),
+                        ),
+                    ],
                   ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                if (prevCandidate != oldest)
-                  OutlinedButton.icon(
-                    onPressed: _isSwitchingSeason
-                        ? null
-                        : () => _createAndSelectSeason(prevCandidate),
-                    icon: const Icon(Icons.history_rounded, size: 18),
-                    label: Text('Dodaj poprzedni ($prevCandidate)'),
-                  ),
-                if (nextCandidate != newest)
-                  FilledButton.tonalIcon(
-                    onPressed: _isSwitchingSeason
-                        ? null
-                        : () => _createAndSelectSeason(nextCandidate),
-                    icon: const Icon(Icons.upcoming_rounded, size: 18),
-                    label: Text('Dodaj następny ($nextCandidate)'),
-                  ),
-                OutlinedButton.icon(
+                ),
+                const SizedBox(width: 12),
+                FilledButton.icon(
                   onPressed:
                       _isSwitchingSeason ? null : _showAddCustomSeasonDialog,
-                  icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
-                  label: const Text('Inny sezon...'),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('Dodaj sezon'),
                 ),
               ],
             ),

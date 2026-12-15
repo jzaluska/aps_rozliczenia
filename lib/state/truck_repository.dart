@@ -451,6 +451,55 @@ class TruckRepository extends ChangeNotifier {
     }
   }
 
+  /// Saves a whole-truck manual profit override (signed PLN) and optional short
+  /// description to MySQL, updating memory optimistically and rolling back on error.
+  Future<void> updateTruckManualProfit({
+    required String truckId,
+    required String zyskReczny,
+    required String notatka,
+  }) async {
+    final normalizedAmount = zyskReczny.trim().replaceAll(',', '.');
+    final trimmedNote = notatka.trim();
+    final limitedNote =
+        trimmedNote.length > 255 ? trimmedNote.substring(0, 255) : trimmedNote;
+
+    final previous = _trucks;
+    var found = false;
+    final optimistic = [
+      for (final truck in _trucks)
+        if (truck.id == truckId) ...[
+          (() {
+            found = true;
+            return truck.copyWith(
+              zyskReczny: normalizedAmount,
+              zyskRecznyNotatka: limitedNote,
+            );
+          })(),
+        ] else
+          truck,
+    ];
+
+    if (found) {
+      _trucks = optimistic;
+      notifyListeners();
+    }
+
+    try {
+      await _db.updateTruckManualProfit(
+        truckId: truckId,
+        zyskReczny: normalizedAmount,
+        notatka: limitedNote,
+      );
+      _lastSyncedAt = DateTime.now();
+    } catch (_) {
+      if (found) {
+        _trucks = previous;
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
   /// Marks a truck as cancelled (`anulowane = 1`) or restores it (`anulowane = 0`).
   Future<void> setTruckCancelled(String truckId, bool cancelled) =>
       updateTruckField(truckId, 'anulowane', cancelled ? '1' : '0');

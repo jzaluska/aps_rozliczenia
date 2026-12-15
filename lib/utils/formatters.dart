@@ -221,10 +221,11 @@ class AppFormatters {
   static String collapseWhitespace(String value) =>
       value.trim().replaceAll(_multiWhitespaceRegex, ' ');
 
-  /// Returns true when [truck] has goods and at least one good is missing a
-  /// saved selling price (`cenaSprzedazy`).
+  /// Returns true when [truck] has goods, no manual profit override, and at
+  /// least one good is missing a saved selling price (`cenaSprzedazy`).
   static bool isTruckUnsettled(Truck truck) {
     if (truck.anulowane || truck.goods.isEmpty) return false;
+    if (truck.zyskReczny.trim().isNotEmpty) return false;
     return truck.goods.any((g) => g.cenaSprzedazy.trim().isEmpty);
   }
 }
@@ -232,13 +233,19 @@ class AppFormatters {
 /// Normalizes decimal commas to dots, strips pasted whitespace (e.g. `1 250,50`),
 /// and restricts input to a valid numeric pattern.
 class NumberInputFormatter extends TextInputFormatter {
-  const NumberInputFormatter({this.allowDecimal = true});
+  const NumberInputFormatter({
+    this.allowDecimal = true,
+    this.allowNegative = false,
+  });
 
   static final RegExp _whitespaceRegex = RegExp(r'\s+');
   static final RegExp _decimalPattern = RegExp(r'^[0-9]*\.?[0-9]*$');
+  static final RegExp _signedDecimalPattern = RegExp(r'^-?[0-9]*\.?[0-9]*$');
   static final RegExp _integerPattern = RegExp(r'^[0-9]*$');
+  static final RegExp _signedIntegerPattern = RegExp(r'^-?[0-9]*$');
 
   final bool allowDecimal;
+  final bool allowNegative;
 
   @override
   TextEditingValue formatEditUpdate(
@@ -248,7 +255,9 @@ class NumberInputFormatter extends TextInputFormatter {
     final raw = newValue.text;
     final normalized =
         raw.replaceAll(',', '.').replaceAll(_whitespaceRegex, '');
-    final pattern = allowDecimal ? _decimalPattern : _integerPattern;
+    final pattern = allowDecimal
+        ? (allowNegative ? _signedDecimalPattern : _decimalPattern)
+        : (allowNegative ? _signedIntegerPattern : _integerPattern);
     if (!pattern.hasMatch(normalized)) {
       return oldValue;
     }

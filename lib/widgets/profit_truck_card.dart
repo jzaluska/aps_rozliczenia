@@ -5,6 +5,7 @@ import '../utils/formatters.dart';
 import '../utils/profit_calculator.dart';
 import 'expressive.dart';
 import 'produce_icon.dart';
+import 'truck_context_menu.dart';
 import 'unloading_schedule_banner.dart';
 
 class TruckProfitCard extends StatelessWidget {
@@ -23,6 +24,7 @@ class TruckProfitCard extends StatelessWidget {
     required this.onOpenDetails,
     required this.onOpenCalculator,
     this.onEditCorrection,
+    this.onEditManualProfit,
     this.onOpenPz,
   });
 
@@ -43,6 +45,7 @@ class TruckProfitCard extends StatelessWidget {
   final VoidCallback onOpenDetails;
   final ValueChanged<int?> onOpenCalculator;
   final VoidCallback? onEditCorrection;
+  final VoidCallback? onEditManualProfit;
   final VoidCallback? onOpenPz;
 
   @override
@@ -151,6 +154,12 @@ class TruckProfitCard extends StatelessWidget {
             : 'Edytuj korektę (${AppFormatters.formatSignedPln(result.korektaPln)})')
         : 'Dodaj korektę do auta';
 
+    final manualProfitTooltip = result.hasManualProfit
+        ? (result.manualProfitNotatka.isNotEmpty
+            ? 'Edytuj zysk ręczny (${AppFormatters.formatSignedPln(result.manualProfitPln!)}): ${result.manualProfitNotatka}'
+            : 'Edytuj zysk ręczny (${AppFormatters.formatSignedPln(result.manualProfitPln!)})')
+        : 'Wpisz zysk ręczny dla auta';
+
     final actionControls = Wrap(
       spacing: 8,
       runSpacing: 8,
@@ -161,7 +170,7 @@ class TruckProfitCard extends StatelessWidget {
         Tooltip(
           message: result.hasAnyCalculated
               ? 'Kopiuj podsumowanie zysku jako obrazek'
-              : 'Wpisz średnią cenę sprzedaży, aby skopiować screen',
+              : 'Wpisz średnią cenę sprzedaży lub zysk ręczny, aby skopiować screen',
           child: FilledButton.tonalIcon(
             onPressed:
                 (!result.hasAnyCalculated || isCopying) ? null : onCopyScreenshot,
@@ -175,6 +184,34 @@ class TruckProfitCard extends StatelessWidget {
             label: const Text('Kopiuj screen'),
           ),
         ),
+        if (onEditManualProfit != null)
+          Tooltip(
+            message: manualProfitTooltip,
+            child: result.hasManualProfit
+                ? OutlinedButton.icon(
+                    onPressed: onEditManualProfit,
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: result.isProfitable
+                          ? AppSemanticColors.of(context).infoContainer
+                          : AppSemanticColors.of(context).manualLossContainer,
+                      foregroundColor: result.isProfitable
+                          ? AppSemanticColors.of(context).onInfoContainer
+                          : AppSemanticColors.of(context).onManualLossContainer,
+                      side: BorderSide(
+                        color: result.isProfitable
+                            ? AppSemanticColors.of(context).infoBorder
+                            : AppSemanticColors.of(context).manualLossBorder,
+                      ),
+                    ),
+                    icon: const Icon(Icons.pan_tool_alt_outlined, size: 17),
+                    label: const Text('Zysk ręczny'),
+                  )
+                : OutlinedButton.icon(
+                    onPressed: onEditManualProfit,
+                    icon: const Icon(Icons.pan_tool_alt_outlined, size: 17),
+                    label: const Text('Zysk ręczny'),
+                  ),
+          ),
         if (onEditCorrection != null)
           Tooltip(
             message: correctionTooltip,
@@ -199,26 +236,19 @@ class TruckProfitCard extends StatelessWidget {
                     label: const Text('Korekta'),
                   ),
           ),
-        if (onOpenPz != null)
-          OutlinedButton.icon(
-            onPressed: onOpenPz,
-            icon: const Icon(Icons.receipt_long_outlined, size: 17),
-            label: const Text('Otwórz w PZ'),
-          ),
         OutlinedButton.icon(
           onPressed: () => onOpenCalculator(null),
           icon: const Icon(Icons.calculate_outlined, size: 18),
           label: const Text('Rozlicz'),
         ),
-        IconButton(
-          tooltip: 'Szczegóły auta',
-          onPressed: onOpenDetails,
-          icon: const Icon(Icons.open_in_new_rounded),
-        ),
       ],
     );
 
-    return ArrivalHighlightWrapper(
+    return TruckContextMenuRegion(
+      truck: truck,
+      onEdit: onOpenDetails,
+      onOpenPz: onOpenPz,
+      child: ArrivalHighlightWrapper(
       highlightToken: highlightToken,
       active: isArrivalHighlighted,
       borderRadius: BorderRadius.circular(24),
@@ -231,7 +261,12 @@ class TruckProfitCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(24),
           side: BorderSide(
             color: result.hasAnyCalculated
-                ? _profitAccentBorder(context, scheme, result.isProfitable)
+                ? _profitAccentBorder(
+                    context,
+                    scheme,
+                    result.isProfitable,
+                    isManual: result.hasManualProfit,
+                  )
                 : (isTodayUnloading
                     ? scheme.primary.withValues(alpha: 0.45)
                     : scheme.outlineVariant.withValues(alpha: 0.65)),
@@ -292,6 +327,7 @@ class TruckProfitCard extends StatelessWidget {
                   ? _TruckProfitSummaryStrip(
                       result: result,
                       onEditCorrection: onEditCorrection,
+                      onEditManualProfit: onEditManualProfit,
                     )
                   : const SizedBox.shrink(),
             ),
@@ -343,6 +379,7 @@ class TruckProfitCard extends StatelessWidget {
           ],
         ),
       ),
+      ),
     );
   }
 }
@@ -351,15 +388,23 @@ class _TruckProfitSummaryStrip extends StatelessWidget {
   const _TruckProfitSummaryStrip({
     required this.result,
     this.onEditCorrection,
+    this.onEditManualProfit,
   });
 
   final TruckProfitResult result;
   final VoidCallback? onEditCorrection;
+  final VoidCallback? onEditManualProfit;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final colors = _profitSemanticColors(context, scheme, result.isProfitable);
+    final isManual = result.hasManualProfit;
+    final colors = _profitSemanticColors(
+      context,
+      scheme,
+      result.isProfitable,
+      isManual: isManual,
+    );
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 180),
@@ -376,7 +421,7 @@ class _TruckProfitSummaryStrip extends StatelessWidget {
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final hero = Row(
+          final heroContent = Row(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -407,7 +452,13 @@ class _TruckProfitSummaryStrip extends StatelessWidget {
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Text(
-                          result.isProfitable ? 'ZYSK NA AUCIE' : 'STRATA NA AUCIE',
+                          isManual
+                              ? (result.isProfitable
+                                  ? 'ZYSK RĘCZNY'
+                                  : 'STRATA RĘCZNA')
+                              : (result.isProfitable
+                                  ? 'ZYSK NA AUCIE'
+                                  : 'STRATA NA AUCIE'),
                           style: TextStyle(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w800,
@@ -415,7 +466,46 @@ class _TruckProfitSummaryStrip extends StatelessWidget {
                             color: colors.onContainer.withValues(alpha: 0.85),
                           ),
                         ),
-                        if (!result.isComplete)
+                        if (isManual)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.badgeBg,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.pan_tool_alt_outlined,
+                                  size: 12,
+                                  color: colors.onContainer,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'Ręczny',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: colors.onContainer,
+                                  ),
+                                ),
+                                if (onEditManualProfit != null) ...[
+                                  const SizedBox(width: 4),
+                                  Icon(
+                                    Icons.edit_outlined,
+                                    size: 11,
+                                    color: colors.onContainer
+                                        .withValues(alpha: 0.8),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        if (!isManual && !result.isComplete)
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 7,
@@ -450,11 +540,66 @@ class _TruckProfitSummaryStrip extends StatelessWidget {
                         ),
                       ),
                     ),
+                    if (isManual && result.manualProfitNotatka.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(top: 1.5),
+                            child: Icon(
+                              Icons.notes_rounded,
+                              size: 14,
+                              color: colors.onContainer.withValues(alpha: 0.78),
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              result.manualProfitNotatka,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color:
+                                    colors.onContainer.withValues(alpha: 0.88),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
             ],
           );
+
+          final hero = (isManual && onEditManualProfit != null)
+              ? Tooltip(
+                  message: 'Kliknij, aby edytować zysk ręczny',
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: onEditManualProfit,
+                      borderRadius: BorderRadius.circular(14),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 2,
+                        ),
+                        child: heroContent,
+                      ),
+                    ),
+                  ),
+                )
+              : heroContent;
+
+          final mutedCalculatedChip = (isManual && result.hasCalculatedGoods)
+              ? _MutedCalculatedProfitChip(
+                  calculatedProfitPln: result.calculatedProfitPln,
+                )
+              : null;
 
           final marginAndCorrection = Column(
             crossAxisAlignment: CrossAxisAlignment.end,
@@ -483,18 +628,21 @@ class _TruckProfitSummaryStrip extends StatelessWidget {
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.start,
             children: [
-              _SummaryStatChip(
-                label: 'Przychód',
-                value: AppFormatters.formatPln(result.totalRevenuePln),
-                foreground: colors.onContainer,
-                background: colors.chipBg,
-              ),
-              _SummaryStatChip(
-                label: 'Koszt zakupu',
-                value: AppFormatters.formatPln(result.totalCostPln),
-                foreground: colors.onContainer,
-                background: colors.chipBg,
-              ),
+              ?mutedCalculatedChip,
+              if (result.hasCalculatedGoods) ...[
+                _SummaryStatChip(
+                  label: 'Przychód',
+                  value: AppFormatters.formatPln(result.totalRevenuePln),
+                  foreground: colors.onContainer,
+                  background: colors.chipBg,
+                ),
+                _SummaryStatChip(
+                  label: 'Koszt zakupu',
+                  value: AppFormatters.formatPln(result.totalCostPln),
+                  foreground: colors.onContainer,
+                  background: colors.chipBg,
+                ),
+              ],
               if (result.marginPercent != null || result.hasCorrection)
                 marginAndCorrection,
             ],
@@ -504,9 +652,10 @@ class _TruckProfitSummaryStrip extends StatelessWidget {
             return Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                hero,
+                Flexible(flex: 4, child: hero),
                 const SizedBox(width: 24),
                 Expanded(
+                  flex: 6,
                   child: Align(
                     alignment: Alignment.centerRight,
                     child: metrics,
@@ -520,11 +669,63 @@ class _TruckProfitSummaryStrip extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               hero,
-              const SizedBox(height: 12),
-              metrics,
+              if (result.hasCalculatedGoods ||
+                  result.marginPercent != null ||
+                  result.hasCorrection) ...[
+                const SizedBox(height: 12),
+                metrics,
+              ],
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+class _MutedCalculatedProfitChip extends StatelessWidget {
+  const _MutedCalculatedProfitChip({
+    required this.calculatedProfitPln,
+  });
+
+  final double calculatedProfitPln;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final mutedFg = scheme.onSurfaceVariant.withValues(alpha: 0.72);
+    return Container(
+      key: const ValueKey('muted_calculated_profit_chip'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.75),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'Wyliczony ze śr. ceny',
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              color: mutedFg,
+            ),
+          ),
+          Text(
+            AppFormatters.formatSignedPln(calculatedProfitPln),
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w700,
+              color: mutedFg,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1046,7 +1247,12 @@ class TruckProfitScreenshotCard extends StatelessWidget {
     final onHeader = isDark ? scheme.onSurface : Colors.white;
     final cardColor = isDark ? scheme.surfaceContainerLow : Colors.white;
 
-    final profitColors = _profitSemanticColors(context, scheme, result.isProfitable);
+    final profitColors = _profitSemanticColors(
+      context,
+      scheme,
+      result.isProfitable,
+      isManual: result.hasManualProfit,
+    );
 
     return Card(
       margin: EdgeInsets.zero,
@@ -1178,9 +1384,11 @@ class TruckProfitScreenshotCard extends StatelessWidget {
                                     Row(
                                       children: [
                                         Icon(
-                                          result.isProfitable
-                                              ? Icons.trending_up_rounded
-                                              : Icons.trending_down_rounded,
+                                          result.hasManualProfit
+                                              ? Icons.pan_tool_alt_outlined
+                                              : (result.isProfitable
+                                                  ? Icons.trending_up_rounded
+                                                  : Icons.trending_down_rounded),
                                           size: 20,
                                           color: profitColors.onContainer,
                                         ),
@@ -1190,9 +1398,13 @@ class TruckProfitScreenshotCard extends StatelessWidget {
                                             fit: BoxFit.scaleDown,
                                             alignment: Alignment.centerLeft,
                                             child: Text(
-                                              result.isProfitable
-                                                  ? 'ZYSK NA AUCIE'
-                                                  : 'STRATA NA AUCIE',
+                                              result.hasManualProfit
+                                                  ? (result.isProfitable
+                                                      ? 'ZYSK RĘCZNY'
+                                                      : 'STRATA RĘCZNA')
+                                                  : (result.isProfitable
+                                                      ? 'ZYSK NA AUCIE'
+                                                      : 'STRATA NA AUCIE'),
                                               style: TextStyle(
                                                 fontSize: 13,
                                                 fontWeight: FontWeight.w800,
@@ -1313,32 +1525,65 @@ class TruckProfitScreenshotCard extends StatelessWidget {
                               ],
                             ],
                           ),
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: _ScreenshotMiniMetric(
-                                  label: 'Przychód',
-                                  value: AppFormatters.formatPln(
-                                    result.totalRevenuePln,
-                                  ),
-                                  fg: profitColors.onContainer,
-                                  bg: profitColors.chipBg,
-                                ),
+                          if (result.hasManualProfit &&
+                              result.manualProfitNotatka.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              result.manualProfitNotatka,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: profitColors.onContainer
+                                    .withValues(alpha: 0.88),
                               ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: _ScreenshotMiniMetric(
-                                  label: 'Koszt zakupu',
-                                  value: AppFormatters.formatPln(
-                                    result.totalCostPln,
-                                  ),
-                                  fg: profitColors.onContainer,
-                                  bg: profitColors.chipBg,
-                                ),
+                            ),
+                          ],
+                          if (result.hasManualProfit &&
+                              result.hasCalculatedGoods) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              'Wyliczony ze śr. ceny: ${AppFormatters.formatSignedPln(result.calculatedProfitPln)}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: scheme.onSurfaceVariant
+                                    .withValues(alpha: 0.72),
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
+                          if (result.hasCalculatedGoods) ...[
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: _ScreenshotMiniMetric(
+                                    label: 'Przychód',
+                                    value: AppFormatters.formatPln(
+                                      result.totalRevenuePln,
+                                    ),
+                                    fg: profitColors.onContainer,
+                                    bg: profitColors.chipBg,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: _ScreenshotMiniMetric(
+                                    label: 'Koszt zakupu',
+                                    value: AppFormatters.formatPln(
+                                      result.totalCostPln,
+                                    ),
+                                    fg: profitColors.onContainer,
+                                    bg: profitColors.chipBg,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                           if (result.hasCorrection &&
                               result.korektaNotatka.isNotEmpty) ...[
                             const SizedBox(height: 8),
@@ -2046,17 +2291,23 @@ class _SummaryCorrectionBadge extends StatelessWidget {
 }) _profitSemanticColors(
   BuildContext context,
   ColorScheme scheme,
-  bool isProfitable,
-) {
+  bool isProfitable, {
+  bool isManual = false,
+}) {
   final isDark = scheme.brightness == Brightness.dark;
   final sem = AppSemanticColors.of(context);
-  final container = isProfitable ? sem.profitContainer : sem.lossContainer;
-  final onContainer =
-      isProfitable ? sem.onProfitContainer : sem.onLossContainer;
+  final container = isManual
+      ? (isProfitable ? sem.infoContainer : sem.manualLossContainer)
+      : (isProfitable ? sem.profitContainer : sem.lossContainer);
+  final onContainer = isManual
+      ? (isProfitable ? sem.onInfoContainer : sem.onManualLossContainer)
+      : (isProfitable ? sem.onProfitContainer : sem.onLossContainer);
   return (
     container: container,
     onContainer: onContainer,
-    border: onContainer.withValues(alpha: isDark ? 0.30 : 0.25),
+    border: isManual
+        ? (isProfitable ? sem.infoBorder : sem.manualLossBorder)
+        : onContainer.withValues(alpha: isDark ? 0.30 : 0.25),
     badgeBg: onContainer.withValues(alpha: isDark ? 0.16 : 0.11),
     chipBg: isDark
         ? Colors.black.withValues(alpha: 0.22)
@@ -2067,8 +2318,10 @@ class _SummaryCorrectionBadge extends StatelessWidget {
 Color _profitAccentBorder(
   BuildContext context,
   ColorScheme scheme,
-  bool isProfitable,
-) {
+  bool isProfitable, {
+  bool isManual = false,
+}) {
   final sem = AppSemanticColors.of(context);
+  if (isManual) return isProfitable ? sem.infoBorder : sem.manualLossBorder;
   return isProfitable ? sem.profitBorder : sem.lossBorder;
 }

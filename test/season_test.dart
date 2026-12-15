@@ -254,8 +254,15 @@ void main() {
 
         expect(find.text('Sezon rozliczeniowy'), findsOneWidget);
         expect(find.text('Aktualny sezon'), findsOneWidget);
-        expect(find.text('Dodaj poprzedni (2025-2026)'), findsOneWidget);
-        expect(find.text('Dodaj następny (2027-2028)'), findsOneWidget);
+        expect(find.textContaining('Dodaj poprzedni'), findsNothing);
+        expect(find.textContaining('Dodaj następny'), findsNothing);
+        expect(find.widgetWithText(FilledButton, 'Dodaj sezon'), findsOneWidget);
+
+        final activeChip = tester.widget<ChoiceChip>(
+          find.widgetWithText(ChoiceChip, '2026-2027'),
+        );
+        expect(activeChip.selected, isTrue);
+        expect(activeChip.showCheckmark, isFalse);
 
         // Verify current season's Excel path is shown.
         await tester.scrollUntilVisible(
@@ -269,14 +276,25 @@ void main() {
           findsOneWidget,
         );
 
-        // Create previous season backward in time (2025-2026).
+        // Create previous season backward in time (2025-2026) via "Dodaj sezon".
         await tester.scrollUntilVisible(
-          find.text('Dodaj poprzedni (2025-2026)'),
+          find.text('Dodaj sezon'),
           -300,
           scrollable: find.byType(Scrollable).first,
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Dodaj poprzedni (2025-2026)'));
+        await tester.tap(find.text('Dodaj sezon'));
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Utworzy sezon 2025-2026'),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('Dodaj sezon'),
+          ),
+        );
         await tester.pumpAndSettle();
 
         expect(settings.activeSeason, '2025-2026');
@@ -294,14 +312,14 @@ void main() {
           findsOneWidget,
         );
 
-        // Create custom earlier season via dialog ("Inny sezon..." -> 2023 => 2023-2024).
+        // Create custom earlier season via dialog ("Dodaj sezon" -> 2023 => 2023-2024).
         await tester.scrollUntilVisible(
-          find.text('Inny sezon...'),
+          find.text('Dodaj sezon'),
           -300,
           scrollable: find.byType(Scrollable).first,
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Inny sezon...'));
+        await tester.tap(find.text('Dodaj sezon'));
         await tester.pumpAndSettle();
         await tester.enterText(
           find.widgetWithText(
@@ -315,7 +333,12 @@ void main() {
           find.textContaining('Utworzy sezon 2023-2024'),
           findsOneWidget,
         );
-        await tester.tap(find.text('Dodaj sezon'));
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('Dodaj sezon'),
+          ),
+        );
         await tester.pumpAndSettle();
 
         expect(settings.activeSeason, '2023-2024');

@@ -621,6 +621,8 @@ class SyncConfigStore with ChangeNotifier {
         'nr_pz': t.nrPz,
         'korekta': t.korekta,
         'korekta_notatka': t.korektaNotatka,
+        'zysk_reczny': t.zyskReczny,
+        'zysk_reczny_notatka': t.zyskRecznyNotatka,
         'anulowane': t.anulowane,
         'goods': t.goods
             .map(

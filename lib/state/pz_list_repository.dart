@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
@@ -5,15 +6,23 @@ import 'package:flutter/foundation.dart';
 import '../services/symfonia_pz_service.dart';
 import '../utils/formatters.dart';
 import '../utils/pz_calculator.dart';
+import 'app_settings.dart';
 
 /// Shared in-memory cache for Symfonia PZ autocomplete lists, ODBC config,
 /// and session-level PZ details / sales query results.
 ///
-/// Loaded once at app startup (non-blocking) and reused across tab switches
-/// until the user explicitly clicks "Odśwież listy" or updates ODBC settings.
+/// Loaded once at app startup (non-blocking), scoped to the active season in
+/// [AppSettingsController], and reused across tab switches until the user
+/// explicitly clicks "Odśwież listy", changes season, or updates ODBC settings.
 class PzListRepository extends ChangeNotifier {
-  PzListRepository({SymfoniaPzClient? client})
-      : _client = client ?? SymfoniaPzService.instance;
+  PzListRepository({
+    SymfoniaPzClient? client,
+    AppSettingsController? settingsController,
+  })  : _client = client ?? SymfoniaPzService.instance,
+        _settings = settingsController ?? AppSettingsController.instance {
+    _observedSeason = _settings.activeSeason;
+    _settings.addListener(_onSettingsChanged);
+  }
 
   static final PzListRepository instance = PzListRepository();
 
@@ -21,6 +30,7 @@ class PzListRepository extends ChangeNotifier {
   static const int _maxCachedSales = 80;
 
   final SymfoniaPzClient _client;
+  final AppSettingsController _settings;
 
   SymfoniaOdbcConfig _config = const SymfoniaOdbcConfig();
   List<SymfoniaPzItem> _pzItems = const [];
@@ -29,11 +39,11 @@ class PzListRepository extends ChangeNotifier {
   bool _hasLoadedOnce = false;
   String? _error;
   Future<void>? _inFlightLoad;
-
-  final LinkedHashMap<String, SymfoniaMultiPzDetails> _detailsCache =
-      LinkedHashMap();
-  final LinkedHashMap<String, SymfoniaPzFetchResult> _salesCache =
-      LinkedHashMap();
+  late String _observedSeason;
+  String? _loadedSeason;
+  String? _inFlightSeason;
+  int _loadGeneration = 0;
+  bool _disposed = false;
 
   SymfoniaOdbcConfig get config => _config;
   List<SymfoniaPzItem> get pzItems => _pzItems;
@@ -41,6 +51,13 @@ class PzListRepository extends ChangeNotifier {
   bool get hasAttemptedLoad => _hasAttemptedLoad;
   bool get hasLoadedOnce => _hasLoadedOnce;
   String? get error => _error;
+  String get activeSeason => _settings.activeSeason;
+  String? get loadedSeason => _loadedSeason;
+
+  final LinkedHashMap<String, SymfoniaMultiPzDetails> _detailsCache =
+      LinkedHashMap();
+  final LinkedHashMap<String, SymfoniaPzFetchResult> _salesCache =
+      LinkedHashMap();
 
   static String _detailsCacheKey(List<String> pzCodes) {
     final normalized = pzCodes
@@ -111,51 +128,115 @@ class PzListRepository extends ChangeNotifier {
   }
 
   /// Finds cached PZ codes whose `opis` matches [truckId] (including split
-  /// descriptions such as `A-21A`, `A-21B` for truck `A-21`).
+  /// descriptions such as `A-21A`, `A-21B`, or prefixed descriptions such as
+  /// `AUTO A-21` / `A 21` for truck `A-21`).
   List<String> findPzCodesForTruckId(String truckId) {
     final targetId = truckId.trim().toLowerCase();
     if (targetId.isEmpty) return const [];
 
+    final exactPattern = RegExp(
+      '(^|[^a-z0-9])${RegExp.escape(targetId)}(?:[^0-9]|\$)',
+    );
     final matched = <String>[];
     final seen = <String>{};
-    for (final item in _pzItems) {
-      final opis = item.opis.trim().toLowerCase();
-      if (opis.isEmpty) continue;
-      final exactOrPrefix = opis == targetId ||
-          RegExp('^${RegExp.escape(targetId)}(?:[^0-9]|\$)').hasMatch(opis);
-      if (exactOrPrefix && seen.add(item.kod.toLowerCase())) {
-        matched.add(item.kod);
-        if (matched.length >= maxCombinedPzCount) break;
+
+    void collectWith(RegExp pattern) {
+      for (final item in _pzItems) {
+        final opis = item.opis.trim().toLowerCase();
+        if (opis.isEmpty) continue;
+        if ((opis == targetId || pattern.hasMatch(opis)) &&
+            seen.add(item.kod.toLowerCase())) {
+          matched.add(item.kod);
+          if (matched.length >= maxCombinedPzCount) break;
+        }
       }
     }
+
+    collectWith(exactPattern);
+
+    if (matched.isEmpty) {
+      final parts = RegExp(r'^([a-z]+)-(\d+[a-z]*)$').firstMatch(targetId);
+      if (parts != null) {
+        final letters = RegExp.escape(parts.group(1)!);
+        final rest = RegExp.escape(parts.group(2)!);
+        final relaxedPattern = RegExp(
+          '(^|[^a-z0-9])$letters[\\s-]?$rest(?:[^0-9]|\$)',
+        );
+        collectWith(relaxedPattern);
+      }
+    }
+
     return matched;
   }
 
-  /// Ensures PZ lists have been loaded at least once.
+  @override
+  void dispose() {
+    _disposed = true;
+    _settings.removeListener(_onSettingsChanged);
+    super.dispose();
+  }
+
+  void _onSettingsChanged() {
+    if (_disposed) return;
+    final nextSeason = _settings.activeSeason;
+    if (nextSeason == _observedSeason) return;
+    _observedSeason = nextSeason;
+
+    final shouldReload = _hasAttemptedLoad || _inFlightLoad != null;
+    _loadGeneration++;
+    _inFlightLoad = null;
+    _inFlightSeason = null;
+    _pzItems = const [];
+    _loadedSeason = null;
+    _hasAttemptedLoad = false;
+    _hasLoadedOnce = false;
+    _isLoading = false;
+    _error = null;
+    clearQueryCache();
+    notifyListeners();
+
+    if (shouldReload) {
+      unawaited(ensureLoaded(force: true));
+    }
+  }
+
+  /// Ensures PZ lists have been loaded at least once for the active season.
   ///
   /// - When [force] is false and data has loaded (or failed with no retryable error
-  ///   while already loaded), returns immediately without querying Symfonia again.
+  ///   while already loaded) for the same season, returns immediately without
+  ///   querying Symfonia again.
   /// - When a startup warmup previously failed (`!hasLoadedOnce && error != null`),
   ///   subsequent calls automatically retry.
-  /// - When a load is already in progress, joins the existing in-flight future
-  ///   instead of issuing duplicate ODBC queries.
+  /// - When a load is already in progress for the active season, joins the existing
+  ///   in-flight future instead of issuing duplicate ODBC queries.
   Future<void> ensureLoaded({
     bool force = false,
     Duration initialDelay = Duration.zero,
   }) {
-    if (force) {
+    final requestedSeason = _settings.activeSeason;
+    final seasonMismatch =
+        _loadedSeason != null && _loadedSeason != requestedSeason;
+
+    if (force || seasonMismatch) {
       clearQueryCache();
     }
     if (!force &&
+        !seasonMismatch &&
         _hasAttemptedLoad &&
         (_hasLoadedOnce || _error == null) &&
         _inFlightLoad == null) {
       return Future<void>.value();
     }
-    if (_inFlightLoad != null) {
+    if (_inFlightLoad != null && _inFlightSeason == requestedSeason) {
       return _inFlightLoad!;
     }
-    final future = _performLoad(initialDelay: initialDelay);
+    final generation = ++_loadGeneration;
+    _inFlightSeason = requestedSeason;
+    final future = _performLoad(
+      requestedSeason: requestedSeason,
+      generation: generation,
+      initialDelay: initialDelay,
+    );
     _inFlightLoad = future;
     return future;
   }
@@ -165,6 +246,11 @@ class PzListRepository extends ChangeNotifier {
 
   /// Clears stored config reference, autocomplete list, and cached query results.
   void clearConfigAndCache() {
+    _loadGeneration++;
+    _inFlightLoad = null;
+    _inFlightSeason = null;
+    _loadedSeason = null;
+    _isLoading = false;
     _config = const SymfoniaOdbcConfig();
     _pzItems = const [];
     _hasAttemptedLoad = false;
@@ -190,6 +276,8 @@ class PzListRepository extends ChangeNotifier {
   }
 
   Future<void> _performLoad({
+    required String requestedSeason,
+    required int generation,
     Duration initialDelay = Duration.zero,
   }) async {
     _isLoading = true;
@@ -198,26 +286,61 @@ class PzListRepository extends ChangeNotifier {
     // Defer notification so calling ensureLoaded() from initState() during a
     // tab switch never notifies listeners synchronously mid-build.
     await Future<void>.microtask(() {});
+    if (_disposed ||
+        generation != _loadGeneration ||
+        _settings.activeSeason != requestedSeason) {
+      return;
+    }
     notifyListeners();
 
     try {
       if (initialDelay > Duration.zero) {
         await Future<void>.delayed(initialDelay);
+        if (_disposed ||
+            generation != _loadGeneration ||
+            _settings.activeSeason != requestedSeason) {
+          return;
+        }
       }
       final loadedConfig = await _client.loadConfig();
+      if (_disposed ||
+          generation != _loadGeneration ||
+          _settings.activeSeason != requestedSeason) {
+        return;
+      }
       _config = loadedConfig;
-      final data = await _client.fetchAutocompleteLists(config: loadedConfig);
-      if (!_hasLoadedOnce || !_pzItemsEquals(_pzItems, data.pzItems)) {
+      final data = await _client.fetchAutocompleteLists(
+        season: requestedSeason,
+        config: loadedConfig,
+      );
+      if (_disposed ||
+          generation != _loadGeneration ||
+          _settings.activeSeason != requestedSeason) {
+        return;
+      }
+      final wasSeasonChange = _loadedSeason != requestedSeason;
+      if (!_hasLoadedOnce ||
+          wasSeasonChange ||
+          !_pzItemsEquals(_pzItems, data.pzItems)) {
         _pzItems = data.pzItems;
       }
+      _loadedSeason = requestedSeason;
       _hasLoadedOnce = true;
       _error = null;
     } catch (e) {
+      if (_disposed ||
+          generation != _loadGeneration ||
+          _settings.activeSeason != requestedSeason) {
+        return;
+      }
       _error = AppFormatters.cleanErrorMessage(e);
     } finally {
-      _isLoading = false;
-      _inFlightLoad = null;
-      notifyListeners();
+      if (!_disposed && generation == _loadGeneration) {
+        _isLoading = false;
+        _inFlightLoad = null;
+        _inFlightSeason = null;
+        notifyListeners();
+      }
     }
   }
 

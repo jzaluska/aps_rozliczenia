@@ -90,8 +90,11 @@ class TruckProfitResult {
     required this.calculatedKg,
     required this.calculatedCount,
     required this.totalGoodsCount,
+    this.calculatedProfitPln = 0.0,
     this.korektaPln = 0.0,
     this.korektaNotatka = '',
+    this.manualProfitPln,
+    this.manualProfitNotatka = '',
     this.avgProfitPerKg,
     this.marginPercent,
   });
@@ -101,15 +104,22 @@ class TruckProfitResult {
   final double totalRevenuePln;
   final double totalCostPln;
   final double totalProfitPln;
+  final double calculatedProfitPln;
   final double calculatedKg;
   final int calculatedCount;
   final int totalGoodsCount;
   final double korektaPln;
   final String korektaNotatka;
+  final double? manualProfitPln;
+  final String manualProfitNotatka;
   final double? avgProfitPerKg;
   final double? marginPercent;
 
-  bool get hasAnyCalculated => calculatedCount > 0;
+  bool get hasCalculatedGoods => calculatedCount > 0;
+
+  bool get hasManualProfit => manualProfitPln != null;
+
+  bool get hasAnyCalculated => calculatedCount > 0 || hasManualProfit;
 
   bool get hasCorrection => korektaPln > 0;
 
@@ -123,6 +133,21 @@ class TruckProfitResult {
 double resolveTruckCorrectionPln(Truck truck) {
   final value = parseDecimalInput(truck.korekta);
   return value > 0 ? value : 0.0;
+}
+
+/// Resolves a truck's saved whole-truck manual profit override in PLN (signed).
+///
+/// Returns `null` when no manual profit is set; `0.0` and negative values are
+/// valid explicit manual profit overrides.
+double? resolveTruckManualProfitPln(Truck truck) {
+  final cleaned = truck.zyskReczny
+      .trim()
+      .replaceAll(',', '.')
+      .replaceAll(RegExp(r'\s+'), '');
+  if (cleaned.isEmpty) return null;
+  final parsed = double.tryParse(cleaned);
+  if (parsed == null || !parsed.isFinite) return null;
+  return parsed;
 }
 
 /// Stable local-storage key for a good's saved selling price entry.
@@ -341,8 +366,11 @@ TruckProfitResult calculateTruckProfit({
 
   final korektaPln = resolveTruckCorrectionPln(truck);
   final korektaNotatka = truck.korektaNotatka.trim();
-  final totalProfit =
+  final calculatedProfit =
       calculatedCount > 0 ? (totalRevenue - totalCost) + korektaPln : 0.0;
+  final manualProfit = resolveTruckManualProfitPln(truck);
+  final manualNotatka = truck.zyskRecznyNotatka.trim();
+  final totalProfit = manualProfit ?? calculatedProfit;
   final avgProfitPerKg = calculatedKg > 0 ? totalProfit / calculatedKg : null;
   final totalMargin =
       totalRevenue > 0 ? (totalProfit / totalRevenue) * 100.0 : null;
@@ -353,11 +381,14 @@ TruckProfitResult calculateTruckProfit({
     totalRevenuePln: totalRevenue,
     totalCostPln: totalCost,
     totalProfitPln: totalProfit,
+    calculatedProfitPln: calculatedProfit,
     calculatedKg: calculatedKg,
     calculatedCount: calculatedCount,
     totalGoodsCount: truck.goods.length,
     korektaPln: korektaPln,
     korektaNotatka: korektaNotatka,
+    manualProfitPln: manualProfit,
+    manualProfitNotatka: manualNotatka,
     avgProfitPerKg: avgProfitPerKg,
     marginPercent: totalMargin,
   );

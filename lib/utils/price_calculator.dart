@@ -91,7 +91,7 @@ class TruckSettlementResult {
       goods.every((g) => g.isValid);
 }
 
-double _round2(double value) => double.parse(value.toStringAsFixed(2));
+double _round6(double value) => double.parse(value.toStringAsFixed(6));
 
 /// Parses decimal input supporting both Polish comma and dot separators.
 double parseDecimalInput(String raw) {
@@ -276,12 +276,12 @@ TruckSettlementResult calculateTruckSettlement({
 
     final exactTotalPln = (purchaseTotalPln + sharedCostPln) * vatMultiplier;
     final cenaPlPerOp = item.iloscOpakowan > 0
-        ? _round2(exactTotalPln / item.iloscOpakowan)
+        ? _round6(exactTotalPln / item.iloscOpakowan)
         : null;
 
     itemResults.add(
       GoodSettlementResult(
-        cenaPlPerKg: _round2(exactPerKg),
+        cenaPlPerKg: _round6(exactPerKg),
         cenaPlPerOp: cenaPlPerOp,
         kgPerOp: kgPerOp,
         opPerPal: opPerPal,
