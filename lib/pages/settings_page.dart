@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../dialogs/app_update_dialog.dart';
 import '../dialogs/google_sheets_setup_wizard_dialog.dart';
 import '../dialogs/microsoft_excel_setup_wizard_dialog.dart';
 import '../dialogs/settings_transfer_dialogs.dart';
@@ -9,6 +10,7 @@ import '../dialogs/sledzik_settings_dialog.dart';
 import '../dialogs/sync_dialogs.dart';
 import '../models/season.dart';
 import '../models/sledzik.dart';
+import '../services/app_update_service.dart';
 import '../services/database_backup_service.dart';
 import '../services/database_config_store.dart';
 import '../services/database_service.dart';
@@ -42,6 +44,7 @@ class SettingsPage extends StatefulWidget {
     this.sledzikStore,
     this.sledzikImapClient,
     this.backupService,
+    this.updateService,
     this.dbConnectionTester,
     this.symfoniaConnectionTester,
     this.onDatabaseSaved,
@@ -61,6 +64,7 @@ class SettingsPage extends StatefulWidget {
   final SledzikStore? sledzikStore;
   final SledzikImapClient? sledzikImapClient;
   final DatabaseBackupService? backupService;
+  final AppUpdateService? updateService;
   final Future<void> Function(DatabaseConfig config)? dbConnectionTester;
   final Future<void> Function(SymfoniaOdbcConfig config)?
       symfoniaConnectionTester;
@@ -93,6 +97,8 @@ class _SettingsPageState extends State<SettingsPage> {
       widget.sledzikImapClient ?? const DartImapClient();
   DatabaseBackupService get _backupService =>
       widget.backupService ?? DatabaseBackupService.instance;
+  AppUpdateService get _updateService =>
+      widget.updateService ?? AppUpdateService.instance;
 
   // Google Sheets form state
   final TextEditingController _urlController = TextEditingController();
@@ -178,11 +184,17 @@ class _SettingsPageState extends State<SettingsPage> {
     _dbStore.addListener(_onExternalDbConfigChanged);
     _sledzikStore.addListener(_onExternalSledzikChanged);
     _backupService.addListener(_refreshBackupMeta);
+    _updateService.addListener(_onExternalUpdateStateChanged);
     if (widget.symfoniaService == null) {
       PzListRepository.instance.addListener(_onExternalSymfoniaChanged);
     }
     _loadConfig();
     _refreshBackupMeta();
+    _updateService.loadPreferences();
+  }
+
+  void _onExternalUpdateStateChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -192,6 +204,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _dbStore.removeListener(_onExternalDbConfigChanged);
     _sledzikStore.removeListener(_onExternalSledzikChanged);
     _backupService.removeListener(_refreshBackupMeta);
+    _updateService.removeListener(_onExternalUpdateStateChanged);
     if (widget.symfoniaService == null) {
       PzListRepository.instance.removeListener(_onExternalSymfoniaChanged);
     }
@@ -1323,6 +1336,10 @@ class _SettingsPageState extends State<SettingsPage> {
                             _buildBackupSection(scheme, textTheme),
                             const SizedBox(height: 18),
 
+                            // Section 0.35: Built-in GitHub Releases auto-updater (Windows)
+                            _buildUpdatesSection(scheme, textTheme),
+                            const SizedBox(height: 18),
+
                             // Section 0.5: Active season selector & creation (Sep–Aug)
                             _buildSeasonSection(scheme, textTheme),
                             const SizedBox(height: 18),
@@ -1725,6 +1742,229 @@ class _SettingsPageState extends State<SettingsPage> {
               ],
             );
           },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _checkForUpdatesManually() async {
+    final result = await _updateService.checkForUpdates(manual: true);
+    if (!mounted) return;
+    if (result.hasUpdate && result.update != null) {
+      await showAppDialog<bool>(
+        context: context,
+        builder: (_) => AppUpdateDialog(
+          info: result.update!,
+          service: _updateService,
+        ),
+      );
+      return;
+    }
+    if (result.status == AppUpdateCheckStatus.error) {
+      _showSnack(
+        result.errorMessage ?? 'Nie udało się sprawdzić aktualizacji.',
+      );
+      return;
+    }
+    _showSnack(
+      'Masz najnowszą wersję aplikacji (v${_updateService.currentVersion}).',
+    );
+  }
+
+  Future<void> _openAvailableUpdateDialog() async {
+    final update = _updateService.availableUpdate;
+    if (update == null) return;
+    await showAppDialog<bool>(
+      context: context,
+      builder: (_) => AppUpdateDialog(
+        info: update,
+        service: _updateService,
+      ),
+    );
+  }
+
+  Widget _buildUpdatesSection(ColorScheme scheme, TextTheme textTheme) {
+    final sem = AppSemanticColors.of(context);
+    final updater = _updateService;
+    final update = updater.availableUpdate;
+    final isBusy = updater.isChecking || updater.isDownloading;
+
+    final String statusText;
+    if (updater.isChecking) {
+      statusText = 'Sprawdzanie dostępnych aktualizacji w GitHub Releases...';
+    } else if (update != null) {
+      statusText =
+          'Dostępna nowa wersja: v${update.version} (aktualnie v${updater.currentVersion}).';
+    } else if (updater.lastError != null) {
+      statusText = updater.lastError!;
+    } else if (updater.lastCheckWasUpToDate && updater.lastCheckedAt != null) {
+      final t = updater.lastCheckedAt!;
+      statusText =
+          'Aplikacja jest aktualna (sprawdzono ${AppFormatters.formatDotDate(t)} '
+          '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}).';
+    } else {
+      statusText =
+          'Automatyczne pobieranie aktualizacji z GitHub Releases z weryfikacją sumy SHA-256.';
+    }
+
+    final leadingBlock = Row(
+      children: [
+        Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: update != null
+                ? sem.infoContainer
+                : scheme.surfaceContainerHighest.withValues(alpha: 0.8),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(
+            update != null
+                ? Icons.system_update_alt_rounded
+                : Icons.update_rounded,
+            color: update != null
+                ? sem.onInfoContainer
+                : scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text('Aktualizacje aplikacji', style: textTheme.titleMedium),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: update != null
+                          ? sem.infoContainer
+                          : scheme.secondaryContainer.withValues(alpha: 0.78),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      update != null
+                          ? 'v${updater.currentVersion} → v${update.version}'
+                          : 'v${updater.currentVersion}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: update != null
+                            ? sem.onInfoContainer
+                            : scheme.onSecondaryContainer,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                statusText,
+                style: textTheme.bodySmall?.copyWith(
+                  color: updater.lastError != null
+                      ? scheme.error
+                      : scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final actionButtons = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        OutlinedButton.icon(
+          onPressed: isBusy ? null : _checkForUpdatesManually,
+          icon: updater.isChecking
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.refresh_rounded, size: 18),
+          label: Text(
+            updater.isChecking ? 'Sprawdzanie...' : 'Sprawdź aktualizacje',
+          ),
+        ),
+        if (update != null)
+          FilledButton.icon(
+            onPressed: isBusy ? null : _openAvailableUpdateDialog,
+            icon: const Icon(Icons.download_rounded, size: 18),
+            label: Text('Zainstaluj v${update.version}'),
+          ),
+      ],
+    );
+
+    return Card(
+      key: const ValueKey('settings_updates_card'),
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(22),
+        side: BorderSide(
+          color: update != null
+              ? sem.infoBorder
+              : scheme.outlineVariant.withValues(alpha: 0.7),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            LayoutBuilder(
+              builder: (context, constraints) {
+                if (constraints.maxWidth >= 760) {
+                  return Row(
+                    children: [
+                      Expanded(child: leadingBlock),
+                      const SizedBox(width: 12),
+                      actionButtons,
+                    ],
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    leadingBlock,
+                    const SizedBox(height: 14),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: actionButtons,
+                    ),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 8),
+            Divider(
+              height: 1,
+              color: scheme.outlineVariant.withValues(alpha: 0.55),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                'Sprawdzaj aktualizacje automatycznie przy starcie',
+                style: textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              value: updater.autoCheckEnabled,
+              onChanged: (value) => updater.setAutoCheckEnabled(value),
+            ),
+          ],
         ),
       ),
     );

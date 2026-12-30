@@ -66,7 +66,7 @@ jobs:
 
       - name: Build Windows Release
         run: |
-          flutter build windows --release --build-name=${{ steps.meta.outputs.version }} --build-number=${{ steps.meta.outputs.build_number }}
+          flutter build windows --release --build-name=${{ steps.meta.outputs.version }} --build-number=${{ steps.meta.outputs.build_number }} --dart-define=APP_VERSION=${{ steps.meta.outputs.version }}
 
       - name: Build Inno Setup Installer (.exe)
         shell: pwsh

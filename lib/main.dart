@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'dialogs/add_truck.dart';
+import 'dialogs/app_update_dialog.dart';
 import 'dialogs/quick_jump_dialog.dart';
 import 'pages/active_prices_page.dart';
 import 'pages/panel.dart';
@@ -15,6 +17,7 @@ import 'pages/settings_page.dart';
 import 'pages/sledzik_page.dart';
 import 'pages/sync_page.dart';
 import 'pages/trucks.dart';
+import 'services/app_update_service.dart';
 import 'services/database_backup_service.dart';
 import 'services/database_config_store.dart';
 import 'services/sledzik_store.dart';
@@ -124,6 +127,8 @@ class _MyHomePageState extends State<MyHomePage>
   late final Animation<double> _tabFadeAnimation;
   late final Animation<Offset> _tabSlideAnimation;
   int? _lastActiveTabIndex;
+  Timer? _updateCheckTimer;
+  bool _updateDialogShown = false;
 
   AppNavigationController get _nav =>
       widget.navigationController ?? AppNavigationController.instance;
@@ -150,6 +155,27 @@ class _MyHomePageState extends State<MyHomePage>
       end: Offset.zero,
     ).animate(curved);
     _lastActiveTabIndex = _nav.activeTabIndex;
+    _scheduleStartupUpdateCheck();
+  }
+
+  void _scheduleStartupUpdateCheck() {
+    if (!Platform.isWindows || Platform.environment['FLUTTER_TEST'] == 'true') {
+      return;
+    }
+    _updateCheckTimer = Timer(const Duration(seconds: 3), () async {
+      final updater = AppUpdateService.instance;
+      await updater.loadPreferences();
+      if (!mounted || !updater.autoCheckEnabled) return;
+      final result = await updater.checkForUpdates(manual: false);
+      if (!mounted || !result.hasUpdate || _updateDialogShown) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
+      _updateDialogShown = true;
+      await showAppDialog<bool>(
+        context: context,
+        builder: (_) => AppUpdateDialog(info: result.update!),
+      );
+    });
   }
 
   @override
@@ -162,6 +188,7 @@ class _MyHomePageState extends State<MyHomePage>
 
   @override
   void dispose() {
+    _updateCheckTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
     _tabTransitionController.dispose();
@@ -665,12 +692,52 @@ class _GroupedNavigationRail extends StatelessWidget {
                             onPressed: onOpenSync,
                           ),
                           const SizedBox(height: 6),
-                          _FooterRailIconButton(
-                            tooltip: 'Ustawienia',
-                            selected: showingSettings,
-                            icon: Icons.settings_outlined,
-                            selectedIcon: Icons.settings,
-                            onPressed: onOpenSettings,
+                          ListenableBuilder(
+                            listenable: AppUpdateService.instance,
+                            builder: (context, _) {
+                              final update =
+                                  AppUpdateService.instance.availableUpdate;
+                              return Stack(
+                                clipBehavior: Clip.none,
+                                children: [
+                                  _FooterRailIconButton(
+                                    tooltip: update != null
+                                        ? 'Ustawienia (dostępna aktualizacja v${update.version})'
+                                        : 'Ustawienia',
+                                    selected: showingSettings,
+                                    icon: Icons.settings_outlined,
+                                    selectedIcon: Icons.settings,
+                                    onPressed: onOpenSettings,
+                                  ),
+                                  if (update != null)
+                                    Positioned(
+                                      top: -1,
+                                      right: -1,
+                                      child: IgnorePointer(
+                                        child: Container(
+                                          key: const ValueKey(
+                                            'sidebar_update_dot',
+                                          ),
+                                          width: 10,
+                                          height: 10,
+                                          decoration: BoxDecoration(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .primary,
+                                            shape: BoxShape.circle,
+                                            border: Border.all(
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .surfaceContainerLow,
+                                              width: 1.5,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              );
+                            },
                           ),
                         ],
                       ),

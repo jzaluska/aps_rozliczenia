@@ -2,7 +2,7 @@
 ; Preserves per-user encrypted configuration in %APPDATA%\aps_rozliczenia.
 
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.5.0"
 #endif
 
 #define AppName "APS Rozliczenia"
@@ -61,3 +61,10 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; Flags: nowait skipifnotsilent; Check: ShouldRelaunchAfterUpdate
+
+[Code]
+function ShouldRelaunchAfterUpdate(): Boolean;
+begin
+  Result := ExpandConstant('{param:APS_RELAUNCH|0}') = '1';
+end;
