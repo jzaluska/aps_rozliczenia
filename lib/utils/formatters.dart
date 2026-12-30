@@ -17,7 +17,7 @@ class AppFormatters {
   static const Set<String> boolColumns = {
     'dok',
     'sad',
-    'zc_299_291',
+    'zc',
     'dojechalo',
     'czy_kg',
     'vat_transport',

@@ -59,7 +59,7 @@ class DatabaseService {
     'dok',
     'fv_od_agencji',
     'sad',
-    'zc_299_291',
+    'zc',
     'dojechalo',
     'uwagi',
     'czy_kg',
@@ -282,6 +282,21 @@ class DatabaseService {
         'ALTER TABLE trucks ADD COLUMN vat_transport TINYINT(1) NOT NULL DEFAULT 0',
       );
     }
+    if (truckCols.contains('zc_299_291') && !truckCols.contains('zc')) {
+      // Rename in place to preserve every existing 0/1 value across MySQL 5.7+/8+/MariaDB.
+      await conn.query(
+        'ALTER TABLE trucks CHANGE COLUMN zc_299_291 zc TINYINT(1) NOT NULL DEFAULT 0',
+      );
+    } else if (truckCols.contains('zc_299_291') && truckCols.contains('zc')) {
+      await conn.query(
+        'UPDATE trucks SET zc = 1 WHERE zc_299_291 = 1 AND zc = 0',
+      );
+      await conn.query('ALTER TABLE trucks DROP COLUMN zc_299_291');
+    } else if (!truckCols.contains('zc')) {
+      await conn.query(
+        'ALTER TABLE trucks ADD COLUMN zc TINYINT(1) NOT NULL DEFAULT 0',
+      );
+    }
     if (!truckCols.contains('nr_pz')) {
       await conn.query(
         'ALTER TABLE trucks ADD COLUMN nr_pz VARCHAR(255) NULL',
@@ -326,7 +341,7 @@ class DatabaseService {
         'ALTER TABLE trucks ADD COLUMN dojechalo TINYINT(1) NOT NULL DEFAULT 0',
       );
       await conn.query(
-        'UPDATE trucks SET dojechalo = 1 WHERE sad = 1 AND zc_299_291 = 1 AND anulowane = 0',
+        'UPDATE trucks SET dojechalo = 1 WHERE sad = 1 AND zc = 1 AND anulowane = 0',
       );
     }
     if (!truckCols.contains('sezon')) {
@@ -814,7 +829,7 @@ class DatabaseService {
       await conn.query(
         'UPDATE trucks SET '
         'data_zaladunku = ?, dostawca = ?, firma_transportowa = ?, nr_rej_auta = ?, uwagi = ?, '
-        'data_rozladunku = ?, fv_za_transport = ?, dok = ?, sad = ?, zc_299_291 = ?, dojechalo = ?, anulowane = ? '
+        'data_rozladunku = ?, fv_za_transport = ?, dok = ?, sad = ?, zc = ?, dojechalo = ?, anulowane = ? '
         'WHERE id = ? AND sezon = ?',
         [
           AppFormatters.toSqlDate(dataZaladunku),
@@ -998,7 +1013,7 @@ class DatabaseService {
             'data_zaladunku = ?, dostawca = ?, firma_transportowa = ?, '
             'stawka_za_fracht_euro = ?, koszt_agencji = ?, nr_rej_auta = ?, '
             'fv_za_transport = ?, data_rozladunku = ?, agencja_celna = ?, dok = ?, '
-            'fv_od_agencji = ?, sad = ?, zc_299_291 = ?, dojechalo = ?, uwagi = ?, czy_kg = ?, '
+            'fv_od_agencji = ?, sad = ?, zc = ?, dojechalo = ?, uwagi = ?, czy_kg = ?, '
             'vat_transport = ?, anulowane = ?, kurs_eur = ?, ilosc_kg_auto = ?, nr_pz = ?, '
             'korekta = ?, korekta_notatka = ?, zysk_reczny = ?, zysk_reczny_notatka = ? '
             'WHERE id = ? AND sezon = ?',
@@ -1116,17 +1131,37 @@ class DatabaseService {
     String? season,
   }) async {
     final activeSeason = _resolveSeason(season);
+    await restoreMultipleSeasonsSnapshot({activeSeason: snapshotTrucks});
+  }
+
+  /// Replaces database contents for every season key in [trucksBySeason]
+  /// atomically inside a single MySQL transaction, leaving unlisted seasons
+  /// completely untouched.
+  Future<void> restoreMultipleSeasonsSnapshot(
+    Map<String, List<Truck>> trucksBySeason,
+  ) async {
+    if (trucksBySeason.isEmpty) return;
+    final normalized = <String, List<Truck>>{};
+    for (final entry in trucksBySeason.entries) {
+      if (!SeasonHelper.isValidSeasonId(entry.key)) continue;
+      normalized[SeasonHelper.normalizeOrDefault(entry.key)] = entry.value;
+    }
+    if (normalized.isEmpty) return;
+
     await _withConnection((conn) async {
       await _ensurePricingSchema(conn);
       await conn.transaction((tx) async {
-        await tx.query(
-          'INSERT IGNORE INTO seasons (sezon) VALUES (?)',
-          [activeSeason],
-        );
-        await tx.query('DELETE FROM goods WHERE sezon = ?', [activeSeason]);
-        await tx.query('DELETE FROM trucks WHERE sezon = ?', [activeSeason]);
-        for (final truck in snapshotTrucks) {
-          await _insertTruckFull(tx, truck, season: activeSeason);
+        for (final entry in normalized.entries) {
+          final season = entry.key;
+          await tx.query(
+            'INSERT IGNORE INTO seasons (sezon) VALUES (?)',
+            [season],
+          );
+          await tx.query('DELETE FROM goods WHERE sezon = ?', [season]);
+          await tx.query('DELETE FROM trucks WHERE sezon = ?', [season]);
+          for (final truck in entry.value) {
+            await _insertTruckFull(tx, truck, season: season);
+          }
         }
       });
     });
@@ -1141,7 +1176,7 @@ class DatabaseService {
       'INSERT INTO trucks ('
       'sezon, id, data_zaladunku, dostawca, firma_transportowa, stawka_za_fracht_euro, '
       'koszt_agencji, nr_rej_auta, fv_za_transport, data_rozladunku, agencja_celna, '
-      'dok, fv_od_agencji, sad, zc_299_291, dojechalo, uwagi, czy_kg, vat_transport, anulowane, kurs_eur, '
+      'dok, fv_od_agencji, sad, zc, dojechalo, uwagi, czy_kg, vat_transport, anulowane, kurs_eur, '
       'ilosc_kg_auto, nr_pz, korekta, korekta_notatka, zysk_reczny, zysk_reczny_notatka'
       ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [

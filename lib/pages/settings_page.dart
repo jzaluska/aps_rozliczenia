@@ -6,10 +6,13 @@ import '../dialogs/google_sheets_setup_wizard_dialog.dart';
 import '../dialogs/microsoft_excel_setup_wizard_dialog.dart';
 import '../dialogs/settings_transfer_dialogs.dart';
 import '../dialogs/sledzik_settings_dialog.dart';
+import '../dialogs/sync_dialogs.dart';
 import '../models/season.dart';
 import '../models/sledzik.dart';
+import '../services/database_backup_service.dart';
 import '../services/database_config_store.dart';
 import '../services/database_service.dart';
+import '../services/desktop_file_dialog_service.dart';
 import '../services/google_sheets_sync_service.dart';
 import '../services/imap_client.dart';
 import '../services/microsoft_excel_sync_service.dart';
@@ -38,12 +41,14 @@ class SettingsPage extends StatefulWidget {
     this.symfoniaService,
     this.sledzikStore,
     this.sledzikImapClient,
+    this.backupService,
     this.dbConnectionTester,
     this.symfoniaConnectionTester,
     this.onDatabaseSaved,
     this.onSymfoniaSaved,
     this.pickExportFilePath,
     this.pickImportFilePath,
+    this.pickBackupExportFilePath,
     this.onSeasonChanged,
   });
 
@@ -55,6 +60,7 @@ class SettingsPage extends StatefulWidget {
   final SymfoniaPzService? symfoniaService;
   final SledzikStore? sledzikStore;
   final SledzikImapClient? sledzikImapClient;
+  final DatabaseBackupService? backupService;
   final Future<void> Function(DatabaseConfig config)? dbConnectionTester;
   final Future<void> Function(SymfoniaOdbcConfig config)?
       symfoniaConnectionTester;
@@ -62,6 +68,7 @@ class SettingsPage extends StatefulWidget {
   final Future<void> Function(SymfoniaOdbcConfig config)? onSymfoniaSaved;
   final Future<String?> Function()? pickExportFilePath;
   final Future<String?> Function()? pickImportFilePath;
+  final Future<String?> Function(String extension)? pickBackupExportFilePath;
   final Future<void> Function(String season)? onSeasonChanged;
 
   @override
@@ -84,6 +91,8 @@ class _SettingsPageState extends State<SettingsPage> {
       widget.sledzikStore ?? SledzikStore.instance;
   SledzikImapClient get _sledzikImapClient =>
       widget.sledzikImapClient ?? const DartImapClient();
+  DatabaseBackupService get _backupService =>
+      widget.backupService ?? DatabaseBackupService.instance;
 
   // Google Sheets form state
   final TextEditingController _urlController = TextEditingController();
@@ -115,6 +124,9 @@ class _SettingsPageState extends State<SettingsPage> {
   final TextEditingController _symDriverController = TextEditingController();
 
   bool _isTransferringSettings = false;
+  bool _isBusyBackup = false;
+  BackupSnapshotMeta? _latestBackup;
+  int _autoBackupCount = 0;
   bool _isSwitchingSeason = false;
   late String _lastKnownSeason;
 
@@ -165,10 +177,12 @@ class _SettingsPageState extends State<SettingsPage> {
     _store.addListener(_onExternalSyncConfigChanged);
     _dbStore.addListener(_onExternalDbConfigChanged);
     _sledzikStore.addListener(_onExternalSledzikChanged);
+    _backupService.addListener(_refreshBackupMeta);
     if (widget.symfoniaService == null) {
       PzListRepository.instance.addListener(_onExternalSymfoniaChanged);
     }
     _loadConfig();
+    _refreshBackupMeta();
   }
 
   @override
@@ -177,6 +191,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _store.removeListener(_onExternalSyncConfigChanged);
     _dbStore.removeListener(_onExternalDbConfigChanged);
     _sledzikStore.removeListener(_onExternalSledzikChanged);
+    _backupService.removeListener(_refreshBackupMeta);
     if (widget.symfoniaService == null) {
       PzListRepository.instance.removeListener(_onExternalSymfoniaChanged);
     }
@@ -1304,6 +1319,10 @@ class _SettingsPageState extends State<SettingsPage> {
                             _buildTransferSection(scheme, textTheme),
                             const SizedBox(height: 18),
 
+                            // Section 0.25: Database backups (daily JSON+CSV & manual XLSX/JSON)
+                            _buildBackupSection(scheme, textTheme),
+                            const SizedBox(height: 18),
+
                             // Section 0.5: Active season selector & creation (Sep–Aug)
                             _buildSeasonSection(scheme, textTheme),
                             const SizedBox(height: 18),
@@ -1419,6 +1438,276 @@ class _SettingsPageState extends State<SettingsPage> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             if (constraints.maxWidth >= 680) {
+              return Row(
+                children: [
+                  Expanded(child: leadingBlock),
+                  const SizedBox(width: 12),
+                  actionButtons,
+                ],
+              );
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                leadingBlock,
+                const SizedBox(height: 14),
+                Align(alignment: Alignment.centerRight, child: actionButtons),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _refreshBackupMeta() async {
+    try {
+      final list = await _backupService.listBackups();
+      if (!mounted) return;
+      setState(() {
+        _latestBackup = list.isNotEmpty ? list.first : null;
+        _autoBackupCount =
+            list.where((b) => b.kind == BackupKind.autoDaily).length;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _exportBackupAs(String ext) async {
+    if (_isBusyBackup) return;
+    final now = DateTime.now();
+    final stamp = '${now.year}'
+        '${now.month.toString().padLeft(2, '0')}'
+        '${now.day.toString().padLeft(2, '0')}_'
+        '${now.hour.toString().padLeft(2, '0')}'
+        '${now.minute.toString().padLeft(2, '0')}';
+    final isXlsx = ext == 'xlsx';
+    final isCsv = ext == 'csv';
+    final formatLabel = isXlsx ? 'XLSX' : (isCsv ? 'CSV' : 'JSON');
+    final defaultName = 'aps_kopia_$stamp.$ext';
+
+    final path = widget.pickBackupExportFilePath != null
+        ? await widget.pickBackupExportFilePath!(ext)
+        : await DesktopFileDialogService.pickSaveFile(
+            title: isXlsx
+                ? 'Utwórz kopię zapasową jako Excel (.xlsx)'
+                : (isCsv
+                    ? 'Utwórz kopię zapasową jako CSV (.csv)'
+                    : 'Utwórz kopię zapasową jako JSON (.json)'),
+            defaultFileName: defaultName,
+            defaultExtension: ext,
+            filters: [
+              FileDialogFilter(
+                label: isXlsx
+                    ? 'Skoroszyt Excel (.xlsx)'
+                    : (isCsv
+                        ? 'Plik CSV (Excel, UTF-8)'
+                        : 'Plik JSON (nieskompresowany)'),
+                extensions: [ext],
+              ),
+            ],
+          );
+    if (path == null || path.trim().isEmpty || !mounted) return;
+
+    setState(() => _isBusyBackup = true);
+    try {
+      final snap = await _backupService.exportBackupToFile(filePath: path);
+      if (!mounted) return;
+      _showSnack(
+        'Zapisano kopię $formatLabel: '
+        '${snap.totalTruckCount} aut, ${snap.seasonKeys.length} sez.',
+      );
+    } catch (e) {
+      if (!mounted) return;
+      _showSnack(
+        'Nie udało się zapisać kopii: ${AppFormatters.cleanErrorMessage(e)}',
+      );
+    } finally {
+      if (mounted) setState(() => _isBusyBackup = false);
+    }
+  }
+
+  Future<void> _openBackupsDialogFromSettings() async {
+    await showAppDialog<void>(
+      context: context,
+      builder: (context) => BackupsDialog(
+        store: _store,
+        backupService: _backupService,
+        activeSeason: _settings.activeSeason,
+        onRestoreSnapshot: (request) async {
+          await _backupService.restoreBackup(
+            snapshot: request.snapshot,
+            seasonsToRestore: request.seasonsToRestore,
+            legacyTargetSeason: request.legacyTargetSeason,
+            restoreSupplierPresets: request.restoreSupplierPresets,
+          );
+          final refreshedSeasons = await DatabaseService.instance.fetchSeasons();
+          await _settings.mergeDatabaseSeasons(refreshedSeasons);
+          await TruckRepository.instance.refresh();
+          await _refreshBackupMeta();
+          if (!mounted) return;
+          _showSnack(
+            'Przywrócono kopię zapasową (poprzedni stan zapisano jako kopię bezpieczeństwa).',
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _openBackupsFolder() async {
+    try {
+      final dir = _backupService.backupsDirectory;
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      if (Platform.isWindows) {
+        await Process.run('explorer.exe', [dir.path]);
+      } else if (Platform.isMacOS) {
+        await Process.run('open', [dir.path]);
+      } else if (Platform.isLinux) {
+        await Process.run('xdg-open', [dir.path]);
+      }
+    } catch (_) {
+      _showSnack('Nie udało się otworzyć folderu kopii zapasowych.');
+    }
+  }
+
+  Widget _buildBackupSection(ColorScheme scheme, TextTheme textTheme) {
+    final busy = _isBusyBackup;
+    final latest = _latestBackup;
+    final latestLabel = latest == null
+        ? 'Brak zapisanych kopii lokalnych.'
+        : 'Ostatnia kopia: '
+            '${AppFormatters.formatDotDate(latest.createdAt)} '
+            '${latest.createdAt.hour.toString().padLeft(2, '0')}:'
+            '${latest.createdAt.minute.toString().padLeft(2, '0')} '
+            '• ${latest.truckCount} aut'
+            '${latest.seasons.isNotEmpty ? ' • ${latest.seasons.length} sez.' : ''}';
+
+    final leadingBlock = Row(
+      children: [
+        Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: scheme.secondaryContainer.withValues(alpha: 0.85),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(
+            Icons.backup_outlined,
+            color: scheme.onSecondaryContainer,
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Kopia zapasowa',
+                style: textTheme.titleMedium,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '$latestLabel\nAutomatycznie raz dziennie (JSON + CSV, ostatnie $_autoBackupCount/${DatabaseBackupService.maxAutoDailyBackups} kopii).',
+                style: textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final actionButtons = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        OutlinedButton.icon(
+          onPressed: busy ? null : _openBackupsDialogFromSettings,
+          icon: const Icon(Icons.history_rounded, size: 18),
+          label: const Text('Przywróć'),
+        ),
+        PopupMenuButton<String>(
+          enabled: !busy,
+          tooltip: 'Zapisz kopię wszystkich sezonów do pliku XLSX, CSV lub JSON',
+          onSelected: _exportBackupAs,
+          itemBuilder: (context) => const [
+            PopupMenuItem(
+              value: 'xlsx',
+              child: Row(
+                children: [
+                  Icon(Icons.table_chart_outlined, size: 18),
+                  SizedBox(width: 10),
+                  Text('Excel (.xlsx)'),
+                ],
+              ),
+            ),
+            PopupMenuItem(
+              value: 'csv',
+              child: Row(
+                children: [
+                  Icon(Icons.table_rows_outlined, size: 18),
+                  SizedBox(width: 10),
+                  Text('CSV (.csv)'),
+                ],
+              ),
+            ),
+            PopupMenuItem(
+              value: 'json',
+              child: Row(
+                children: [
+                  Icon(Icons.data_object_rounded, size: 18),
+                  SizedBox(width: 10),
+                  Text('JSON (.json)'),
+                ],
+              ),
+            ),
+          ],
+          child: IgnorePointer(
+            child: FilledButton.tonalIcon(
+              onPressed: busy ? null : () {},
+              icon: busy
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.backup_rounded, size: 18),
+              label: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('Utwórz kopię'),
+                  SizedBox(width: 2),
+                  Icon(Icons.arrow_drop_down, size: 18),
+                ],
+              ),
+            ),
+          ),
+        ),
+        IconButton.filledTonal(
+          onPressed: busy ? null : _openBackupsFolder,
+          tooltip: 'Otwórz folder lokalnych kopii (JSON / CSV)',
+          icon: const Icon(Icons.folder_open_rounded, size: 19),
+        ),
+      ],
+    );
+
+    return Card(
+      key: const ValueKey('settings_backup_card'),
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(22),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            if (constraints.maxWidth >= 780) {
               return Row(
                 children: [
                   Expanded(child: leadingBlock),

@@ -186,16 +186,15 @@ class _ShowTruckDialogState extends State<ShowTruckDialog> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final truck = _truck;
-    final previewStatus = truck
-        ?.copyWith(
-          dok: _dok,
-          sad: _sad,
-          zc299291: _zc299291,
-          dojechalo: _dojechalo,
-          fvZaTransport: _fvTransportController.text,
-          anulowane: _anulowane,
-        )
-        .status;
+    final previewTruck = truck?.copyWith(
+      dok: _dok,
+      sad: _sad,
+      zc299291: _zc299291,
+      dojechalo: _dojechalo,
+      fvZaTransport: _fvTransportController.text,
+      anulowane: _anulowane,
+    );
+    final previewStatus = previewTruck?.status;
     final pzCodes = truck == null
         ? const <String>[]
         : (parseStoredPzCodes(truck.nrPz).isNotEmpty
@@ -208,29 +207,31 @@ class _ShowTruckDialogState extends State<ShowTruckDialog> {
         title: ExpressiveDialogHeader(
           icon: previewStatus == TruckStatus.cancelled
               ? Icons.cancel_outlined
-              : Icons.local_shipping_outlined,
+              : (previewTruck?.isArrivedAwaitingAgencyDocs == true
+                  ? Icons.hourglass_top_rounded
+                  : Icons.local_shipping_outlined),
           title: 'Auto ${widget.truckId}',
           subtitle: truck != null
               ? '${truck.goods.length} ${AppFormatters.pluralizePl(truck.goods.length, one: 'towar', few: 'towary', many: 'towarów')} • ${truck.totalPalettes} palet łącznie'
               : null,
-          badgeColor: previewStatus?.containerColor(scheme),
-          badgeIconColor: previewStatus?.onContainerColor(scheme),
-          trailing: previewStatus != null
+          badgeColor: previewTruck?.visualStatusContainerColor(scheme),
+          badgeIconColor: previewTruck?.visualStatusOnContainerColor(scheme),
+          trailing: previewTruck != null
               ? Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 6,
                   ),
                   decoration: BoxDecoration(
-                    color: previewStatus.containerColor(scheme),
+                    color: previewTruck.visualStatusContainerColor(scheme),
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
-                    previewStatus.label,
+                    previewTruck.visualStatusLabel,
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
-                      color: previewStatus.onContainerColor(scheme),
+                      color: previewTruck.visualStatusOnContainerColor(scheme),
                     ),
                   ),
                 )
@@ -362,7 +363,7 @@ class _ShowTruckDialogState extends State<ShowTruckDialog> {
                                   onSelected: (v) => setState(() => _sad = v),
                                 ),
                                 ExpressiveTogglePill(
-                                  label: 'ZC 299/291',
+                                  label: 'ZC',
                                   subtitle: _zc299291 ? 'Gotowe' : 'Oczekuje',
                                   selected: _zc299291,
                                   compact: true,

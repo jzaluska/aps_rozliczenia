@@ -798,7 +798,7 @@ class GoogleSheetsSyncService {
     compareBool('DOK', before.dok, after.dok);
     compareText('FV od agencji', before.fvOdAgencji, after.fvOdAgencji);
     compareBool('SAD', before.sad, after.sad);
-    compareBool('ZC 299/291 (429)', before.zc299291, after.zc299291);
+    compareBool('ZC', before.zc299291, after.zc299291);
     compareText('Uwagi', before.uwagi, after.uwagi);
 
     final beforeGoodsSig = _goodsSignature(before.goods);
@@ -910,7 +910,7 @@ class GoogleSheetsSyncService {
     return map;
   }
 
-  /// Parses spreadsheet status flags (`DOK`, `SAD`, `ZC 299/429`).
+  /// Parses spreadsheet status flags (`DOK`, `SAD`, `ZC`).
   /// Any non-empty cell (e.g. `TAK`, `PRAWDA`, `XXX`, `XX`, `WNT`, notes,
   /// dates) evaluates to `true` unless the cell is empty or explicitly false
   /// (`NIE`, `NO`, `FALSE`, `FAŁSZ`, `0`).

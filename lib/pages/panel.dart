@@ -26,6 +26,7 @@ class InfoCard extends StatelessWidget {
     required this.icon,
     this.isSelected = false,
     this.inlineLayout = false,
+    this.compact = false,
     this.onTap,
     super.key,
   });
@@ -37,12 +38,13 @@ class InfoCard extends StatelessWidget {
   final IconData icon;
   final bool isSelected;
   final bool inlineLayout;
+  final bool compact;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final radius = BorderRadius.circular(isSelected ? 12 : 18);
+    final radius = BorderRadius.circular(isSelected ? 12 : (compact ? 14 : 18));
 
     final countWidget = AnimatedSwitcher(
       duration: const Duration(milliseconds: 180),
@@ -52,7 +54,7 @@ class InfoCard extends StatelessWidget {
         style: Theme.of(context).textTheme.headlineSmall?.copyWith(
               color: onContainerColor,
               fontWeight: FontWeight.w800,
-              height: 1.1,
+              height: 1.05,
             ),
       ),
     );
@@ -77,26 +79,29 @@ class InfoCard extends StatelessWidget {
             onTap: onTap,
             child: Padding(
               padding: inlineLayout
-                  ? const EdgeInsets.symmetric(horizontal: 18, vertical: 15)
+                  ? (compact
+                      ? const EdgeInsets.symmetric(horizontal: 10, vertical: 8)
+                      : const EdgeInsets.symmetric(horizontal: 14, vertical: 8))
                   : const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
               child: inlineLayout
                   ? Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(icon, size: 20, color: onContainerColor),
-                        const SizedBox(width: 8),
+                        Icon(icon, size: 18, color: onContainerColor),
+                        const SizedBox(width: 6),
                         Flexible(
                           child: Text(
                             title,
-                            maxLines: 1,
+                            maxLines: compact ? 2 : 1,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.titleSmall?.copyWith(
                                   color: onContainerColor,
                                   fontWeight: FontWeight.w700,
+                                  height: 1.15,
                                 ),
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        SizedBox(width: compact ? 8 : 10),
                         countWidget,
                       ],
                     )
@@ -239,6 +244,7 @@ class _PanelWidgetState extends State<PanelWidget> {
     int gotoweWDrodze = 0;
 
     for (final t in trucks) {
+      if (t.isArrivedAwaitingAgencyDocs) continue;
       switch (t.status) {
         case TruckStatus.missingDocs:
           autaWDrodze++;
@@ -276,11 +282,14 @@ class _PanelWidgetState extends State<PanelWidget> {
     final filtered = trucks.where((t) {
       final matchesStatus = switch (_filter) {
         _DashboardFilter.all => true,
-        _DashboardFilter.inTransit => t.isInTransit,
+        _DashboardFilter.inTransit =>
+          t.isInTransit && !t.isArrivedAwaitingAgencyDocs,
         _DashboardFilter.missingDocs => t.status == TruckStatus.missingDocs,
         _DashboardFilter.missingTransportInvoice =>
           t.status == TruckStatus.missingTransportInvoice,
-        _DashboardFilter.readyInTransit => t.status == TruckStatus.readyInTransit,
+        _DashboardFilter.readyInTransit =>
+          t.status == TruckStatus.readyInTransit &&
+              !t.isArrivedAwaitingAgencyDocs,
       };
       if (!matchesStatus) return false;
       if (q.isEmpty) return true;
@@ -434,11 +443,12 @@ class _PanelWidgetState extends State<PanelWidget> {
                         onContainerColor: scheme.onPrimaryContainer,
                         isSelected: _filter == _DashboardFilter.inTransit,
                         inlineLayout: true,
+                        compact: true,
                         onTap: () => _toggleFilter(_DashboardFilter.inTransit),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 6),
                   IntrinsicHeight(
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -453,11 +463,13 @@ class _PanelWidgetState extends State<PanelWidget> {
                               .onContainerColor(scheme),
                           isSelected:
                               _filter == _DashboardFilter.missingTransportInvoice,
+                          inlineLayout: true,
+                          compact: true,
                           onTap: () => _toggleFilter(
                             _DashboardFilter.missingTransportInvoice,
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 6),
                         InfoCard(
                           title: 'Niewysłane dokumenty',
                           count: brakDokumentow,
@@ -467,10 +479,12 @@ class _PanelWidgetState extends State<PanelWidget> {
                           onContainerColor:
                               TruckStatus.missingDocs.onContainerColor(scheme),
                           isSelected: _filter == _DashboardFilter.missingDocs,
+                          inlineLayout: true,
+                          compact: true,
                           onTap: () =>
                               _toggleFilter(_DashboardFilter.missingDocs),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 6),
                         InfoCard(
                           title: 'Gotowe, w drodze',
                           count: gotoweWDrodze,
@@ -481,13 +495,15 @@ class _PanelWidgetState extends State<PanelWidget> {
                               .onContainerColor(scheme),
                           isSelected:
                               _filter == _DashboardFilter.readyInTransit,
+                          inlineLayout: true,
+                          compact: true,
                           onTap: () =>
                               _toggleFilter(_DashboardFilter.readyInTransit),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
                   Expanded(
                     child: Card(
                       clipBehavior: Clip.antiAlias,
@@ -758,18 +774,18 @@ class _PanelWidgetState extends State<PanelWidget> {
               child: Row(
                 children: [
                   Tooltip(
-                    message: status.label,
+                    message: truck.visualStatusLabel,
                     child: Container(
                       width: 40,
                       height: 40,
                       decoration: BoxDecoration(
-                        color: status.containerColor(scheme),
+                        color: truck.visualStatusContainerColor(scheme),
                         borderRadius: BorderRadius.circular(12),
                       ),
                       child: Icon(
-                        status.icon,
+                        truck.visualStatusIcon,
                         size: 20,
-                        color: status.onContainerColor(scheme),
+                        color: truck.visualStatusOnContainerColor(scheme),
                       ),
                     ),
                   ),

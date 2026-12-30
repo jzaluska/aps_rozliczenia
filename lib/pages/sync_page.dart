@@ -359,6 +359,7 @@ class _SyncPageState extends State<SyncPage> {
           _repo.trucks,
           reason:
               'Automatyczna kopia przed importem z „${plan.sheetName}” (sezon $_activeSeason)',
+          season: _activeSeason,
         );
 
         final toInsert =
@@ -424,16 +425,19 @@ class _SyncPageState extends State<SyncPage> {
       context: context,
       builder: (context) => BackupsDialog(
         store: _store,
+        activeSeason: _activeSeason,
         onRestore: (meta) async {
+          final targetSeason =
+              meta.seasons.isNotEmpty ? meta.seasons.first : _activeSeason;
           final snapshot = await _store.loadBackup(meta.filePath);
-          await _db.restoreSnapshot(snapshot, season: _activeSeason);
+          await _db.restoreSnapshot(snapshot, season: targetSeason);
           await _repo.refresh();
           if (!mounted) return;
           _rebuildPlanFromCache();
           setState(() {
             _lastSuccessBanner =
                 'Przywrócono kopię zapasową z ${_dateTimeFmt.format(meta.createdAt)} '
-                '(${meta.truckCount} aut).';
+                '(${meta.truckCount} aut, sezon $targetSeason).';
           });
           _showSnack('Przywrócono kopię zapasową bazy danych.');
         },

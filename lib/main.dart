@@ -15,6 +15,7 @@ import 'pages/settings_page.dart';
 import 'pages/sledzik_page.dart';
 import 'pages/sync_page.dart';
 import 'pages/trucks.dart';
+import 'services/database_backup_service.dart';
 import 'services/database_config_store.dart';
 import 'services/sledzik_store.dart';
 import 'services/supplier_settlement_store.dart';
@@ -32,8 +33,20 @@ Future<void> main() async {
   await DatabaseConfigStore.instance.load();
   await SupplierSettlementStore.instance.load();
   await SledzikStore.instance.load();
-  // Warm up MySQL shipments asynchronously and poll silently for external changes.
-  unawaited(TruckRepository.instance.loadTrucks());
+  // Warm up MySQL shipments asynchronously, run daily JSON+CSV backup once
+  // ready, and poll silently for external changes.
+  unawaited(
+    TruckRepository.instance.loadTrucks().then((_) {
+      if (DatabaseConfigStore.instance.current.isConfigured &&
+          TruckRepository.instance.hasLoadedOnce) {
+        unawaited(
+          DatabaseBackupService.instance
+              .runDailyAutoBackupIfNeeded()
+              .catchError((_) => null),
+        );
+      }
+    }),
+  );
   TruckRepository.instance.startBackgroundSync();
   // Wait 1 second after startup before querying Symfonia ODBC so startup and
   // primary MySQL warm-up finish cleanly without transient ODBC errors.

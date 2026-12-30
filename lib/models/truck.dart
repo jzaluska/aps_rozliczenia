@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 /// Semantic delivery & customs status of a truck, used for dashboard counters,
 /// calendar color-coding, and table filtering.
 enum TruckStatus {
-  /// SAD, ZC 299/291 customs documents, and truck arrival (`dojechalo`) are all completed.
+  /// SAD, ZC customs documents, and truck arrival (`dojechalo`) are all completed.
   completed,
 
   /// In transit, but base shipping documents (`dok`) have not been sent yet.
@@ -210,6 +210,46 @@ class Truck {
     return TruckStatus.readyInTransit;
   }
 
+  /// True when the truck has arrived (`dojechalo`) with base docs and transport
+  /// invoice ready, but still awaits customs agency documents (`!sad || !zc299291`).
+  ///
+  /// Used strictly for dark-grey visual styling so it isn't mistaken for green
+  /// "Gotowe, w drodze" without altering status counters or filters.
+  bool get isArrivedAwaitingAgencyDocs =>
+      !anulowane &&
+      dojechalo &&
+      dok &&
+      hasTransportInvoice &&
+      (!sad || !zc299291);
+
+  String get visualStatusLabel => isArrivedAwaitingAgencyDocs
+      ? 'Dojechało, brak dok. od agencji'
+      : status.label;
+
+  static Color arrivedAwaitingAgencyBg(ColorScheme scheme) =>
+      scheme.brightness == Brightness.dark
+          ? const Color(0xFF3E444D)
+          : const Color(0xFF4A5058);
+
+  static Color arrivedAwaitingAgencyFg(ColorScheme scheme) =>
+      scheme.brightness == Brightness.dark
+          ? const Color(0xFFE5E7EB)
+          : const Color(0xFFF3F4F6);
+
+  Color visualStatusContainerColor(ColorScheme scheme) =>
+      isArrivedAwaitingAgencyDocs
+          ? arrivedAwaitingAgencyBg(scheme)
+          : status.containerColor(scheme);
+
+  Color visualStatusOnContainerColor(ColorScheme scheme) =>
+      isArrivedAwaitingAgencyDocs
+          ? arrivedAwaitingAgencyFg(scheme)
+          : status.onContainerColor(scheme);
+
+  IconData get visualStatusIcon => isArrivedAwaitingAgencyDocs
+      ? Icons.hourglass_top_rounded
+      : status.icon;
+
   String get goodsSummary => _goodsSummaryCache[this] ??=
       goods.map((g) => g.towar).where((t) => t.isNotEmpty).join(', ');
 
@@ -260,7 +300,7 @@ class Truck {
       dataRozladunku: parseNullableDate(row['data_rozladunku']),
       dok: parseBool(row['dok']),
       sad: parseBool(row['sad']),
-      zc299291: parseBool(row['zc_299_291']),
+      zc299291: parseBool(row['zc'] ?? row['zc_299_291']),
       dojechalo: parseBool(row['dojechalo']),
       czyKg: parseBool(row['czy_kg']),
       vatTransport: parseBool(row['vat_transport'] ?? row['czy_wnt']),
@@ -295,7 +335,7 @@ class Truck {
         dataRozladunku != null ? dataRozladunku!.toIso8601String().split('T').first : '',
       'dok' => dok ? '1' : '0',
       'sad' => sad ? '1' : '0',
-      'zc_299_291' => zc299291 ? '1' : '0',
+      'zc' || 'zc_299_291' => zc299291 ? '1' : '0',
       'dojechalo' => dojechalo ? '1' : '0',
       'czy_kg' => czyKg ? '1' : '0',
       'vat_transport' || 'czy_wnt' => vatTransport ? '1' : '0',
@@ -400,7 +440,7 @@ class Truck {
         }(),
       'dok' => copyWith(dok: parseBool(value)),
       'sad' => copyWith(sad: parseBool(value)),
-      'zc_299_291' => copyWith(zc299291: parseBool(value)),
+      'zc' || 'zc_299_291' => copyWith(zc299291: parseBool(value)),
       'dojechalo' => copyWith(dojechalo: parseBool(value)),
       'czy_kg' => copyWith(czyKg: parseBool(value)),
       'vat_transport' || 'czy_wnt' => copyWith(vatTransport: parseBool(value)),

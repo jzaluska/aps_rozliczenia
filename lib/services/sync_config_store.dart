@@ -201,7 +201,37 @@ class SyncConfig {
   }
 }
 
-/// Metadata for a local pre-sync JSON backup snapshot.
+/// Origin / retention category for a local backup snapshot file.
+enum BackupKind {
+  autoDaily('Automatyczna'),
+  manual('Ręczna'),
+  preImport('Przed importem'),
+  preRestore('Przed przywróceniem');
+
+  const BackupKind(this.label);
+
+  final String label;
+
+  static BackupKind fromStorage(String? raw, {String? fileName}) {
+    switch (raw?.trim()) {
+      case 'autoDaily':
+        return BackupKind.autoDaily;
+      case 'manual':
+        return BackupKind.manual;
+      case 'preImport':
+        return BackupKind.preImport;
+      case 'preRestore':
+        return BackupKind.preRestore;
+    }
+    final name = (fileName ?? '').toLowerCase();
+    if (name.startsWith('auto_backup_')) return BackupKind.autoDaily;
+    if (name.startsWith('manual_backup_')) return BackupKind.manual;
+    if (name.startsWith('pre_restore_')) return BackupKind.preRestore;
+    return BackupKind.preImport;
+  }
+}
+
+/// Metadata for a local JSON backup snapshot.
 class BackupSnapshotMeta {
   const BackupSnapshotMeta({
     required this.filePath,
@@ -209,13 +239,21 @@ class BackupSnapshotMeta {
     required this.truckCount,
     required this.goodCount,
     required this.reason,
+    this.csvFilePath,
+    this.seasons = const [],
+    this.kind = BackupKind.preImport,
+    this.sizeBytes = 0,
   });
 
   final String filePath;
+  final String? csvFilePath;
   final DateTime createdAt;
   final int truckCount;
   final int goodCount;
   final String reason;
+  final List<String> seasons;
+  final BackupKind kind;
+  final int sizeBytes;
 }
 
 /// Stores sync configuration and pre-import JSON backups in the user's app data
@@ -228,7 +266,7 @@ class SyncConfigStore with ChangeNotifier {
 
   final Directory? _overrideBaseDir;
 
-  static const int _maxBackupsToKeep = 15;
+  static const int _maxBackupsToKeep = 5;
 
   Directory _resolveBaseDir() =>
       AppDataPaths.resolveBaseDir(overrideBaseDir: _overrideBaseDir);
@@ -500,12 +538,14 @@ class SyncConfigStore with ChangeNotifier {
   Future<BackupSnapshotMeta> saveBackup(
     List<Truck> trucks, {
     String reason = 'Automatyczna kopia przed importem',
+    String? season,
   }) async {
     final dir = _backupsDir;
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
 
+    final targetSeason = _resolveSeason(season);
     final now = DateTime.now();
     final stamp = '${now.year}'
         '${now.month.toString().padLeft(2, '0')}'
@@ -517,14 +557,23 @@ class SyncConfigStore with ChangeNotifier {
 
     final goodCount = trucks.fold<int>(0, (sum, t) => sum + t.goods.length);
     final payload = {
+      'format': 'aps_backup_v2',
+      'kind': BackupKind.preImport.name,
       'createdAt': now.toIso8601String(),
       'reason': reason,
+      'season': targetSeason,
       'truckCount': trucks.length,
       'goodCount': goodCount,
+      'seasons': {
+        targetSeason: {
+          'trucks': trucks.map(truckToBackupJson).toList(),
+        },
+      },
       'trucks': trucks.map(truckToBackupJson).toList(),
     };
 
-    await file.writeAsString(const JsonEncoder.withIndent('  ').convert(payload));
+    final encoded = const JsonEncoder.withIndent('  ').convert(payload);
+    await file.writeAsString(encoded);
     await _pruneOldBackups();
 
     return BackupSnapshotMeta(
@@ -533,6 +582,9 @@ class SyncConfigStore with ChangeNotifier {
       truckCount: trucks.length,
       goodCount: goodCount,
       reason: reason,
+      seasons: [targetSeason],
+      kind: BackupKind.preImport,
+      sizeBytes: encoded.length,
     );
   }
 
@@ -551,15 +603,39 @@ class SyncConfigStore with ChangeNotifier {
       try {
         final decoded = jsonDecode(await file.readAsString());
         if (decoded is! Map<String, dynamic>) continue;
+        final fileName = file.uri.pathSegments.isNotEmpty
+            ? file.uri.pathSegments.last
+            : file.path.split(Platform.pathSeparator).last;
         final createdAt = DateTime.tryParse(decoded['createdAt']?.toString() ?? '') ??
             (await file.stat()).modified;
+        final seasons = <String>[];
+        if (decoded['seasons'] is Map<String, dynamic>) {
+          seasons.addAll(
+            (decoded['seasons'] as Map<String, dynamic>).keys.where(
+                  SeasonHelper.isValidSeasonId,
+                ),
+          );
+          seasons.sort((a, b) => b.compareTo(a));
+        } else if (decoded['season'] is String &&
+            SeasonHelper.isValidSeasonId(decoded['season'] as String)) {
+          seasons.add(decoded['season'] as String);
+        }
+        final pairedCsvPath = file.path.replaceFirst(RegExp(r'\.json$'), '.csv');
+        final hasCsv = await File(pairedCsvPath).exists();
         metas.add(
           BackupSnapshotMeta(
             filePath: file.path,
+            csvFilePath: hasCsv ? pairedCsvPath : null,
             createdAt: createdAt,
             truckCount: parseNullableInt(decoded['truckCount']) ?? 0,
             goodCount: parseNullableInt(decoded['goodCount']) ?? 0,
             reason: decoded['reason']?.toString() ?? 'Kopia zapasowa',
+            seasons: seasons,
+            kind: BackupKind.fromStorage(
+              decoded['kind']?.toString(),
+              fileName: fileName,
+            ),
+            sizeBytes: await file.length(),
           ),
         );
       } catch (_) {
@@ -577,18 +653,35 @@ class SyncConfigStore with ChangeNotifier {
       throw StateError('Plik kopii zapasowej nie istnieje.');
     }
     final decoded = jsonDecode(await file.readAsString());
-    if (decoded is! Map<String, dynamic> || decoded['trucks'] is! List) {
+    if (decoded is! Map<String, dynamic>) {
       throw const FormatException('Nieprawidłowy format pliku kopii zapasowej.');
     }
-    final list = decoded['trucks'] as List;
-    return list
-        .whereType<Map<String, dynamic>>()
-        .map(truckFromBackupJson)
-        .toList();
+    if (decoded['trucks'] is List) {
+      final list = decoded['trucks'] as List;
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(truckFromBackupJson)
+          .toList();
+    }
+    if (decoded['seasons'] is Map<String, dynamic>) {
+      final seasonsMap = decoded['seasons'] as Map<String, dynamic>;
+      final active = _resolveSeason(null);
+      final chosen = seasonsMap[active] ??
+          (seasonsMap.values.isNotEmpty ? seasonsMap.values.first : null);
+      if (chosen is Map<String, dynamic> && chosen['trucks'] is List) {
+        return (chosen['trucks'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(truckFromBackupJson)
+            .toList();
+      }
+    }
+    throw const FormatException('Nieprawidłowy format pliku kopii zapasowej.');
   }
 
   Future<void> _pruneOldBackups() async {
-    final metas = await listBackups();
+    final metas = (await listBackups())
+        .where((m) => m.kind == BackupKind.preImport)
+        .toList();
     if (metas.length <= _maxBackupsToKeep) return;
     for (final old in metas.skip(_maxBackupsToKeep)) {
       try {
@@ -603,7 +696,7 @@ class SyncConfigStore with ChangeNotifier {
         'data_rozladunku': AppFormatters.toSqlDate(t.dataRozladunku),
         'dok': t.dok,
         'sad': t.sad,
-        'zc_299_291': t.zc299291,
+        'zc': t.zc299291,
         'dojechalo': t.dojechalo,
         'czy_kg': t.czyKg,
         'vat_transport': t.vatTransport,

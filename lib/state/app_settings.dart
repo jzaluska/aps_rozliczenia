@@ -251,7 +251,7 @@ class AppSettingsController extends ChangeNotifier {
   static final AppSettingsController instance = AppSettingsController();
 
   static const Color defaultSeedColor = Color(0xFF263180);
-  static const double defaultPanelSplitRatio = 0.45;
+  static const double defaultPanelSplitRatio = 0.38;
   static const double minPanelSplitRatio = 0.24;
   static const double maxPanelSplitRatio = 0.72;
 

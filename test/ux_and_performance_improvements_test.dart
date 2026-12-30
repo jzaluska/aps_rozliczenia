@@ -559,7 +559,7 @@ void main() {
 
       final dokY = tester.getCenter(find.text('Dokumenty')).dy;
       final sadY = tester.getCenter(find.text('Odprawa SAD')).dy;
-      final zcY = tester.getCenter(find.text('ZC 299/291')).dy;
+      final zcY = tester.getCenter(find.text('ZC')).dy;
       final arrivedY = tester.getCenter(find.text('Dojechało')).dy;
       expect((sadY - dokY).abs(), lessThan(2.0));
       expect((zcY - dokY).abs(), lessThan(2.0));
@@ -580,7 +580,7 @@ void main() {
       await tester.tap(sadPill);
       await tester.pumpAndSettle();
 
-      final zcPill = find.text('ZC 299/291');
+      final zcPill = find.text('ZC');
       await tester.ensureVisible(zcPill);
       await tester.tap(zcPill);
       await tester.pumpAndSettle();

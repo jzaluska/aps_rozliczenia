@@ -94,11 +94,11 @@ class _CustomDataTableState extends State<CustomDataTable> {
       flex: 0,
       isFixed: true,
     ),
-    'zc_299_291': _TableColumnSpec(
-      minWidth: 62,
-      baseWidth: 66,
-      wideWidth: 70,
-      maxWidth: 70,
+    'zc': _TableColumnSpec(
+      minWidth: 50,
+      baseWidth: 54,
+      wideWidth: 58,
+      maxWidth: 58,
       flex: 0,
       isFixed: true,
     ),

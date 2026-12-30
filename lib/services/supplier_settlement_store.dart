@@ -120,6 +120,24 @@ class SupplierSettlementStore {
     await _persist();
   }
 
+  /// Replaces all remembered supplier presets (used when restoring a backup).
+  Future<void> replaceAllPresets(
+    Map<String, SupplierSettlementPreset> next,
+  ) async {
+    _presets.clear();
+    for (final entry in next.entries) {
+      final key = normalizeSupplierKey(entry.key);
+      if (key.isEmpty) continue;
+      _presets[key] = entry.value;
+    }
+    await _persist();
+  }
+
+  /// Serializes current supplier presets for embedding in a backup JSON file.
+  Map<String, Map<String, dynamic>> exportPresetsJson() => {
+        for (final entry in _presets.entries) entry.key: entry.value.toJson(),
+      };
+
   Future<void> _persist() async {
     if (!persistToDisk) return;
     try {

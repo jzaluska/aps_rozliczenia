@@ -26,7 +26,7 @@ class TrucksPage extends StatelessWidget {
     'dok': 'Dok',
     'fv_od_agencji': 'FV agencja',
     'sad': 'SAD',
-    'zc_299_291': 'ZC 299/1',
+    'zc': 'ZC',
     'dojechalo': 'Dojechało',
     'uwagi': 'Uwagi',
     'towar': 'Towary',
